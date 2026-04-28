@@ -27,6 +27,8 @@ _sessions: dict[str, dict] = {}
 _sessions_lock = asyncio.Lock()
 
 RESULTS_DIR = Path("results")
+SKILL_DONE_FOOTER = "好，就这样定了。\n────────────────────────────────────────"
+REVISION_PROMPT = "需要调整哪里吗？"
 
 
 def _ensure_results_dir() -> None:
@@ -53,6 +55,46 @@ def get_result(session_id: str) -> str | None:
     return result_file.read_text(encoding="utf-8")
 
 
+def _append_chunk(chunks: list[str], text: str) -> None:
+    """Append non-empty text while skipping duplicated trailing chunks."""
+    normalized = text.rstrip()
+    if not normalized:
+        return
+    if chunks and chunks[-1] == normalized:
+        return
+    chunks.append(normalized)
+
+
+def _strip_done_footer(text: str) -> str:
+    return text.replace(SKILL_DONE_FOOTER, "").strip()
+
+
+def _normalize_output(text: str) -> str:
+    """Remove the fixed completion footer and trailing revision prompt."""
+    normalized = _strip_done_footer(text).strip()
+    if normalized.endswith(REVISION_PROMPT):
+        normalized = normalized[: -len(REVISION_PROMPT)].rstrip()
+    return normalized
+
+
+def _is_substantive_output(text: str) -> bool:
+    """Heuristic to distinguish full article output from short clarification turns."""
+    normalized = _normalize_output(text)
+    if not normalized:
+        return False
+    return REVISION_PROMPT in text or len(normalized) >= 120 or "\n" in normalized
+
+
+def _resolve_persisted_output(current_text: str, previous_output: str | None) -> str:
+    """Choose the best final artifact to persist for a completed session."""
+    normalized_current = _normalize_output(current_text)
+    if _is_substantive_output(current_text):
+        return normalized_current
+    if previous_output:
+        return previous_output
+    return normalized_current
+
+
 async def _collect_response(client: ClaudeSDKClient) -> dict:
     """Stream response from client and collect into structured output."""
     chunks: list[str] = []
@@ -67,8 +109,7 @@ async def _collect_response(client: ClaudeSDKClient) -> dict:
             for block in msg.content:
                 if isinstance(block, TextBlock):
                     text = block.text.replace(SKILL_DONE_MARKER, "").rstrip()
-                    if text:
-                        chunks.append(text)
+                    _append_chunk(chunks, text)
                     if SKILL_DONE_MARKER in block.text:
                         done = True
                 elif isinstance(block, ToolUseBlock):
@@ -76,8 +117,7 @@ async def _collect_response(client: ClaudeSDKClient) -> dict:
                         skill_loaded = True
         elif isinstance(msg, ResultMessage):
             result = msg.result.replace(SKILL_DONE_MARKER, "").rstrip()
-            if result:
-                chunks.append(result)
+            _append_chunk(chunks, result)
             if SKILL_DONE_MARKER in msg.result:
                 done = True
             session_id = msg.session_id
@@ -109,6 +149,7 @@ async def run_skill(
     session_id = result.get("session_id")
     if session_id:
         now = datetime.now(timezone.utc)
+        latest_output = _normalize_output(result.get("text", "")) if _is_substantive_output(result.get("text", "")) else None
         async with _sessions_lock:
             _sessions[session_id] = {
                 "skill_name": skill_name,
@@ -117,9 +158,13 @@ async def run_skill(
                 "created_at": now,
                 "last_active_at": now,
                 "status": "active",
+                "latest_output": latest_output,
             }
         if result.get("done"):
-            save_result(session_id, result.get("text", ""))
+            save_result(
+                session_id,
+                _resolve_persisted_output(result.get("text", ""), latest_output),
+            )
             async with _sessions_lock:
                 if session_id in _sessions:
                     _sessions[session_id]["status"] = "completed"
@@ -147,9 +192,17 @@ async def chat(session_id: str, feedback: str) -> dict:
     async with _sessions_lock:
         if session_id in _sessions:
             _sessions[session_id]["last_active_at"] = datetime.now(timezone.utc)
+            if _is_substantive_output(result.get("text", "")):
+                _sessions[session_id]["latest_output"] = _normalize_output(result.get("text", ""))
             if result.get("done"):
                 _sessions[session_id]["status"] = "completed"
-                save_result(session_id, result.get("text", ""))
+                save_result(
+                    session_id,
+                    _resolve_persisted_output(
+                        result.get("text", ""),
+                        _sessions[session_id].get("latest_output"),
+                    ),
+                )
 
     return result
 

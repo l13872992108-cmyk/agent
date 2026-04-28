@@ -12,7 +12,11 @@ _src = Path(__file__).resolve().parent.parent
 if str(_src) not in sys.path:
     sys.path.insert(0, str(_src))
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+
+load_dotenv(_src.parent / ".env")
 
 from api.models import (
     SkillRunRequest,
@@ -49,6 +53,14 @@ app = FastAPI(
     description="AI Agent Skill 服务端运行时平台",
     version="0.1.0",
     lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
