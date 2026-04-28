@@ -1,0 +1,14 @@
+[project]
+name = "agent-skill-platform"
+version = "0.1.0"
+description = "AI Agent Skill 服务端运行时平台，支持 Skill 的执行、管理与规范验证"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=0.88.0",
+    "claude-agent-sdk>=0.1.54",
+    "python-dotenv>=1.2.2",
+    "prompt-toolkit>=3.0.43",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+]
