@@ -6,3 +6,12 @@ skills = [
     "skills/conversation-style",
     "external/ysinsight-knowledge-qa",
 ]
+
+[project.datavibe]
+name = "datavibe"
+model = "claude-sonnet-4-6"
+claude = "claude/conversation.md"
+skills = [
+    "skills/datavibe",
+    "external/ysinsight-knowledge-qa",
+]
