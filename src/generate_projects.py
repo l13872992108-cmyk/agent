@@ -102,8 +102,15 @@ def generate_project(
         ensure_symlink(skill_src, skill_dst, dry_run)
 
 
-def regenerate_all(clean: bool = False, dry_run: bool = False, project: str | None = None) -> None:
-    """重新生成 projects/ 目录。供 CLI 和 API lifespan 共用。"""
+def regenerate_all(clean: bool = False, dry_run: bool = False, project: str | None = None, interactive: bool = True) -> None:
+    """重新生成 projects/ 目录。供 CLI 和 API lifespan 共用。
+
+    Args:
+        clean: 先删除 projects/ 再重建
+        dry_run: 只打印操作，不实际创建
+        project: 只生成指定项目
+        interactive: 是否在 clean 时要求用户确认（API 应传 False）
+    """
     skills_lib = get_skills_lib_root()
     metadata_file = skills_lib / "metadata.toml"
     projects_root = get_projects_root()
@@ -168,7 +175,7 @@ def main() -> None:
             return
 
     try:
-        regenerate_all(clean=args.clean, dry_run=args.dry_run, project=args.project)
+        regenerate_all(clean=args.clean, dry_run=args.dry_run, project=args.project, interactive=True)
     except RuntimeError as exc:
         print(f"错误: {exc}")
         sys.exit(1)

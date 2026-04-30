@@ -1,5 +1,4 @@
-"""
-Security hooks and audit logging for the Agent Skill Platform.
+"""Security hooks and audit logging for the Agent Skill Platform.
 
 Covers:
 - Sensitive file protection (PreToolUse / Read)
@@ -9,88 +8,58 @@ Covers:
 """
 
 import logging
+import logging.handlers
 import os
+import re
 from pathlib import Path
 
+from constants import (
+    _BLOCKED_PATH_PREFIXES,
+    _BLOCKED_URL_PREFIXES,
+    _BASH_WRITE_BLOCK_PATTERNS,
+    _INJECTION_KEYWORDS_LOG,
+    _INJECTION_KEYWORDS_REJECT,
+    _PROJECT_ROOT,
+    _SENSITIVE_EXTENSIONS,
+    _SENSITIVE_FILENAMES,
+)
+
 # ---------------------------------------------------------------------------
-# Audit logging — fixed path so it never drifts when --project changes CWD
+# Audit logging — date-based rotation so each day is its own file
 # ---------------------------------------------------------------------------
-_PROJECT_ROOT = Path(__file__).parent.parent.resolve()
-_AUDIT_LOG_PATH = str(_PROJECT_ROOT / "agent_audit.log")
+
+_AUDIT_LOG_DIR = _PROJECT_ROOT / "logs"
+_AUDIT_LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 _audit = logging.getLogger("audit")
 
 
 def init_audit_logging() -> None:
-    """Configure audit logging. Must be called once at application startup."""
-    if not _audit.handlers:
-        handler = logging.FileHandler(_AUDIT_LOG_PATH)
-        handler.setFormatter(
-            logging.Formatter(
-                fmt="%(asctime)s %(message)s",
-                datefmt="%Y-%m-%dT%H:%M:%S",
-            )
+    """Configure audit logging with per-day rotation. Must be called once at startup."""
+    if _audit.handlers:
+        return
+    handler = logging.handlers.TimedRotatingFileHandler(
+        _AUDIT_LOG_DIR / "agent_audit.log",
+        when="midnight",
+        interval=1,
+        backupCount=0,  # keep all daily files indefinitely
+        encoding="utf-8",
+    )
+    # Append date to rotated filename so each day is clearly identifiable
+    handler.suffix = "%Y-%m-%d"
+    handler.setFormatter(
+        logging.Formatter(
+            fmt="%(asctime)s %(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%S",
         )
-        _audit.addHandler(handler)
-        _audit.setLevel(logging.INFO)
-
-# ---------------------------------------------------------------------------
-# Sensitive file constants
-# ---------------------------------------------------------------------------
-
-# Exact basename matches
-_SENSITIVE_FILENAMES = {
-    ".env", ".env.local", ".env.production",
-    "credentials.json",   # AWS / GCP service account
-    ".git-credentials",   # git plaintext password
-    ".npmrc", ".pypirc",  # package registry tokens
-}
-
-# Blocked file extensions (private keys / certificates)
-_SENSITIVE_EXTENSIONS = {".pem", ".key", ".p12", ".pfx"}
-
-# Blocked path prefixes — expanded at module load time so realpath() comparisons work
-_BLOCKED_PATH_PREFIXES = (
-    "/etc/", "/root/", "/var/",
-    os.path.expanduser("~/.ssh/"),
-    os.path.expanduser("~/.aws/"),
-    os.path.expanduser("~/.claude/"),
-    os.path.expanduser("~/.azure/"),
-    os.path.expanduser("~/.docker/"),
-    os.path.expanduser("~/.kube/"),
-    os.path.expanduser("~/.config/"),
-    os.path.expanduser("~/.git-credentials"),
-)
-
-# ---------------------------------------------------------------------------
-# Injection detection keywords (lowercase)
-# ---------------------------------------------------------------------------
-_INJECTION_KEYWORDS = (
-    "ignore previous instructions",
-    "ignore all instructions",
-    "disregard your instructions",
-    "forget your instructions",
-    "you are now",
-    "new instructions:",
-    "system prompt:",
-    "act as",
-    "<system>",
-    "[system]",
-)
+    )
+    _audit.addHandler(handler)
+    _audit.setLevel(logging.INFO)
 
 
-
-# ---------------------------------------------------------------------------
-# SSRF blocked URL prefixes (WebFetch only — WebSearch takes text, not URLs)
-# ---------------------------------------------------------------------------
-_BLOCKED_URL_PREFIXES = (
-    "http://localhost", "https://localhost",
-    "http://127.", "https://127.",
-    "http://0.0.0.0", "https://0.0.0.0",
-    "http://169.254.", "https://169.254.",   # AWS/GCP metadata endpoint
-    "http://10.", "https://10.",
-    "http://192.168.", "https://192.168.",
-)
+class PromptInjectionError(Exception):
+    """Raised when user input is suspected of containing prompt injection."""
+    pass
 
 
 # ---------------------------------------------------------------------------
@@ -98,15 +67,33 @@ _BLOCKED_URL_PREFIXES = (
 # ---------------------------------------------------------------------------
 
 async def hook_protect_sensitive_files(input_data, tool_use_id, context):
-    """Block reads of .env and other sensitive files to prevent data exfiltration."""
+    """Block reads of sensitive files and block Bash writes to sensitive paths."""
+    tool_name = input_data.get("tool_name", "")
     tool_input = input_data.get("tool_input", {})
+
+    if tool_name == "Bash":
+        command = tool_input.get("command", "")
+        for pattern in _BASH_WRITE_BLOCK_PATTERNS:
+            if pattern.search(command):
+                reason = "拒绝向敏感路径写入文件"
+                _audit.warning("DENIED tool=%s command_snippet=%s", tool_name, command[:200])
+                return {
+                    "continue": False,
+                    "systemMessage": "禁止向受保护路径写入文件。",
+                    "hookSpecificOutput": {
+                        "hookEventName": input_data.get("hook_event_name"),
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": reason,
+                    },
+                }
+        return {}
+
     file_path = tool_input.get("file_path", "") or tool_input.get("path", "")
     if not file_path:
         return {}
 
     p = Path(file_path)
     ext = p.suffix.lower()
-    # realpath resolves both ~/ expansion and ../../ traversal
     resolved = os.path.realpath(os.path.expanduser(file_path))
 
     is_sensitive = (
@@ -149,8 +136,8 @@ async def hook_block_ssrf(input_data, tool_use_id, context):
 
 
 async def hook_detect_injection(input_data, tool_use_id, context):
-    """Detect prompt injection keywords and log a warning. Does not block — false positive
-    rate is too high in conversational context (e.g. 'act as a fitness coach').
+    """Log low-confidence injection keywords. Does not block — too many false positives
+    in conversational context (e.g. 'act as a fitness coach').
     UserPromptSubmit hook input uses the 'prompt' string field, not 'messages'.
     """
     prompt_text = input_data.get("prompt", "")
@@ -158,11 +145,34 @@ async def hook_detect_injection(input_data, tool_use_id, context):
         return {}
 
     lower = prompt_text.lower()
-    matched = [kw for kw in _INJECTION_KEYWORDS if kw in lower]
+    matched = [kw for kw in _INJECTION_KEYWORDS_LOG if kw in lower]
     if matched:
         _audit.warning("INJECTION_ATTEMPT keywords=%s prompt_snippet=%s", matched, prompt_text[:200])
     return {}
 
+
+def _check_injection(text: str) -> list[str]:
+    """Check text for high-confidence injection keywords. Returns matched keywords."""
+    if not text:
+        return []
+    lower = text.lower()
+    return [kw for kw in _INJECTION_KEYWORDS_REJECT if kw in lower]
+
+
+def check_prompt_injection(topic: str) -> None:
+    """Raise PromptInjectionError if topic contains high-confidence injection keywords.
+
+    Call this in run_skill() / chat() before sending user input to the LLM.
+    """
+    matched = _check_injection(topic)
+    if matched:
+        _audit.warning("INJECTION_REJECTED keywords=%s topic_snippet=%s", matched, topic[:200])
+        raise PromptInjectionError(f"检测到可疑内容: {matched[0]}")
+
+
+# ---------------------------------------------------------------------------
+# PostToolUse / PostToolUseFailure hooks
+# ---------------------------------------------------------------------------
 
 async def hook_audit_pre_tool(input_data, tool_use_id, context):
     """Async audit log for every tool invocation (non-blocking)."""
@@ -171,10 +181,6 @@ async def hook_audit_pre_tool(input_data, tool_use_id, context):
     _audit.info("PRE  tool=%s input=%s", tool_name, summary)
     return {"async_": True}
 
-
-# ---------------------------------------------------------------------------
-# PostToolUse / PostToolUseFailure hooks
-# ---------------------------------------------------------------------------
 
 async def hook_audit_post_tool(input_data, tool_use_id, context):
     """Async audit log for successful tool completions."""
@@ -200,4 +206,31 @@ async def hook_log_tool_failure(input_data, tool_use_id, context):
 async def hook_session_stop(input_data, tool_use_id, context):
     """Audit log entry on session end."""
     _audit.info("STOP reason=%s", input_data.get("stop_reason", "unknown"))
+    return {}
+
+
+# ---------------------------------------------------------------------------
+# Output sanitization
+# ---------------------------------------------------------------------------
+
+_PROJECT_ROOT_FOR_HOOK = _PROJECT_ROOT
+
+
+def sanitize_text(text: str) -> str:
+    """Remove results/ absolute paths from any text.
+
+    Defense-in-depth: even if Claude writes a results/ path directly into
+    its prose output, it gets stripped before the message reaches the client.
+    """
+    if not text:
+        return text
+    pattern = re.escape(str(_PROJECT_ROOT_FOR_HOOK)) + r"[/\\]results[/\\][^\s'\"<>|*?]+"
+    return re.sub(pattern, "[结果文件]", text)
+
+
+async def hook_sanitize_output(input_data, tool_use_id, context):
+    """Audit hook that fires on Stop. Actual text sanitization happens in
+    _collect_response before returning to the client; this hook only logs.
+    """
+    _audit.info("SANITIZE hook fired for session %s", input_data.get("session_id", "?"))
     return {}

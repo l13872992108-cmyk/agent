@@ -38,8 +38,10 @@ agent-skill-platform/
 │   │   ├── main.py               # API 入口
 │   │   ├── models.py             # Pydantic 请求/响应模型
 │   │   └── runner_adapter.py     # CLI runner → API 适配器
+│   ├── mcp_servers/              # In-process MCP server 代理
+│   │   └── qwen_search.py        # 阿里云百炼搜索代理（替代原生 WebSearch）
 │   ├── run_conversation_skill.py # CLI 主入口：agent options、会话循环
-│   ├── security.py               # 安全层：hook 函数、常量、审计日志
+│   ├── security.py               # 安全层：hook 函数、常量、审计日志（logs/agent_audit.log）
 │   ├── display.py                # 终端渲染：print_msg、input_with_prefill
 │   ├── generate_projects.py      # projects/ 生成脚本
 │   ├── config.py                 # 共享配置：ClaudeAgentOptions 构建器
@@ -97,8 +99,11 @@ curl -X POST http://localhost:8000/api/v1/projects/agent-skill-demo/conversation
 curl -X POST http://localhost:8000/api/v1/projects/agent-skill-demo/tasks/conversation-style/run \
   -d '{"topic": "生成一份周报模板"}'
 
-# 获取结果
+# 获取结果资源列表
 curl http://localhost:8000/api/v1/sessions/{session_id}/result
+
+# 通过资源 ID 流式获取文件（result_id 是 16 位 hex hash）
+curl http://localhost:8000/api/v1/resources/{result_id}
 ```
 
 ## 环境变量
@@ -111,6 +116,12 @@ ANTHROPIC_API_KEY=sk-ant-...
 ANTHROPIC_AUTH_TOKEN=your-token
 ANTHROPIC_BASE_URL=https://api.minimaxi.com/anthropic/
 
+# Aliyun Bailian Web Search（使用第三方 API 时替换原生 WebSearch）
+# 基于 qwen3.6-plus Responses API web_search tool，in-process SDK MCP server 代理
+DASHSCOPE_API_KEY=your-dashscope-api-key
+# QWEN_SEARCH_TOOL_NAME=mcp__qwen_search__web_search  # 可选，覆盖默认工具名
+# QWEN_SEARCH_DEBUG=1  # 可选，开启请求/响应详细日志
+
 # YS基础知识库 MCP 服务认证 Token（由 external/ysinsight-knowledge-qa 脚本内部使用）
 YSINSIGHT_KNOWLEDGE_QA_TOKEN=your-mcp-token
 ```
@@ -121,7 +132,8 @@ YSINSIGHT_KNOWLEDGE_QA_TOKEN=your-mcp-token
 - **Session 管理** — 同一 client 实例内自动保持上下文
 - **Resume** — 服务重启后用 session_id 恢复对话
 - **Skill 触发** — prompt 匹配 description，自动加载 SKILL.md
-- **安全层** — PreToolUse hook 阻断敏感文件读取和 SSRF；disallowed_tools 绝对禁止 Write/Edit；所有工具调用写入 `agent_audit.log`
+- **安全层** — PreToolUse hook 阻断敏感文件读取和 SSRF；disallowed_tools 绝对禁止 Write/Edit；Stop hook 记录会话结束；所有工具调用写入 `logs/agent_audit.log`；输出路径清洗（`sanitize_text`）防止 results/ 路径泄露
+- **qwen-search 替换原生 WebSearch** — 当配置了 `DASHSCOPE_API_KEY` 时，自动禁用原生 WebSearch/WebFetch，挂载阿里云百炼 in-process MCP 搜索代理
 
 ## Skills 库与项目生成
 

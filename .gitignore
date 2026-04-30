@@ -19,3 +19,5 @@ projects/
 agent_audit.log
 .claude-merged.md
 results
+*.log
+*.log.*

@@ -1,137 +1,94 @@
-"""Runner adapter for API — wraps ClaudeSDKClient for server-side execution.
+"""Runner adapter for the API.
 
-Reuses the same ClaudeAgentOptions and security hooks as the CLI runner,
-but collects output as structured data instead of printing to terminal.
+Thin orchestration layer that wires together csip, session, resource,
+and chat submodules.
+
+See docs/csip-protocol.md for the protocol contract.
 """
 
-import asyncio
+import logging
+import platform
+import subprocess
+import shutil
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from claude_agent_sdk import (
-    ClaudeSDKClient,
-    AssistantMessage,
-    ResultMessage,
-    TextBlock,
-    ToolUseBlock,
-)
+from claude_agent_sdk import ClaudeSDKClient
 
-from config import build_agent_options
-from constants import SKILL_DONE_MARKER
+from config import get_project_root
+from security import check_prompt_injection
+
+from . import chat as chat_mod
+from . import csip
+from . import resource as resource_mod
+from . import session as session_mod
+from .resource import _get_dirs
+
+logger = logging.getLogger(__name__)
+
 
 # ---------------------------------------------------------------------------
-# In-memory session store (MVP — replace with persistent storage later)
+# Session directory isolation (copy-on-run)
 # ---------------------------------------------------------------------------
-_sessions: dict[str, dict] = {}
-_sessions_lock = asyncio.Lock()
 
-RESULTS_DIR = Path("results")
-SKILL_DONE_FOOTER = "好，就这样定了。\n────────────────────────────────────────"
-REVISION_PROMPT = "需要调整哪里吗？"
-
-
-def _ensure_results_dir() -> None:
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+def _get_session_dir(session_id: str) -> Path:
+    results_dir, _ = _get_dirs()
+    session_dir = results_dir / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+    return session_dir
 
 
-def _result_path(session_id: str) -> Path:
-    return RESULTS_DIR / session_id / "output.md"
+def _provision_session_dir(project_name: str) -> tuple[Path, str]:
+    provisional_id = str(uuid.uuid4())[:8]
+    results_dir, _ = _get_dirs()
+    session_dir = results_dir / provisional_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+    workspace = session_dir / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+
+    source = get_project_root() / "projects" / project_name
+    # --dereference (GNU) = -L (BSD/macOS); use -L for macOS compatibility
+    deref_flag = "-L" if platform.system() == "Darwin" else "--dereference"
+    subprocess.run(
+        ["cp", "-R", deref_flag, str(source) + "/", str(workspace)],
+        check=True,
+    )
+    return session_dir, provisional_id
 
 
-def save_result(session_id: str, text: str) -> None:
-    """Persist final output to results/{session_id}/output.md."""
-    _ensure_results_dir()
-    result_file = _result_path(session_id)
-    result_file.parent.mkdir(parents=True, exist_ok=True)
-    result_file.write_text(text, encoding="utf-8")
+def _finalize_session_dir(provisional_id: str, real_session_id: str) -> Path:
+    results_dir, _ = _get_dirs()
+    provisional_dir = results_dir / provisional_id
+    final_dir = results_dir / real_session_id
+
+    if provisional_dir == final_dir:
+        return final_dir
+
+    if final_dir.exists():
+        for item in provisional_dir.rglob("*"):
+            if item.is_file():
+                rel = item.relative_to(provisional_dir)
+                dest = final_dir / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, dest)
+        shutil.rmtree(provisional_dir)
+    else:
+        provisional_dir.rename(final_dir)
+    return final_dir
 
 
-def get_result(session_id: str) -> str | None:
-    """Read persisted result for the given session."""
-    result_file = _result_path(session_id)
-    if not result_file.exists():
-        return None
-    return result_file.read_text(encoding="utf-8")
+def _resolve_workspace_dir(session: dict, session_id: str) -> str:
+    workspace_dir = session.get("workspace_dir")
+    if workspace_dir:
+        return str(workspace_dir)
+    return str(_get_session_dir(session_id) / "workspace")
 
 
-def _append_chunk(chunks: list[str], text: str) -> None:
-    """Append non-empty text while skipping duplicated trailing chunks."""
-    normalized = text.rstrip()
-    if not normalized:
-        return
-    if chunks and chunks[-1] == normalized:
-        return
-    chunks.append(normalized)
-
-
-def _strip_done_footer(text: str) -> str:
-    return text.replace(SKILL_DONE_FOOTER, "").strip()
-
-
-def _normalize_output(text: str) -> str:
-    """Remove the fixed completion footer and trailing revision prompt."""
-    normalized = _strip_done_footer(text).strip()
-    if normalized.endswith(REVISION_PROMPT):
-        normalized = normalized[: -len(REVISION_PROMPT)].rstrip()
-    return normalized
-
-
-def _is_substantive_output(text: str) -> bool:
-    """Heuristic to distinguish full article output from short clarification turns."""
-    normalized = _normalize_output(text)
-    if not normalized:
-        return False
-    return REVISION_PROMPT in text or len(normalized) >= 120 or "\n" in normalized
-
-
-def _resolve_persisted_output(current_text: str, previous_output: str | None) -> str:
-    """Choose the best final artifact to persist for a completed session."""
-    normalized_current = _normalize_output(current_text)
-    if _is_substantive_output(current_text):
-        return normalized_current
-    if previous_output:
-        return previous_output
-    return normalized_current
-
-
-async def _collect_response(client: ClaudeSDKClient) -> dict:
-    """Stream response from client and collect into structured output."""
-    chunks: list[str] = []
-    skill_loaded = False
-    done = False
-    session_id: Optional[str] = None
-    duration_ms: Optional[int] = None
-    cost_usd: Optional[float] = None
-
-    async for msg in client.receive_response():
-        if isinstance(msg, AssistantMessage):
-            for block in msg.content:
-                if isinstance(block, TextBlock):
-                    text = block.text.replace(SKILL_DONE_MARKER, "").rstrip()
-                    _append_chunk(chunks, text)
-                    if SKILL_DONE_MARKER in block.text:
-                        done = True
-                elif isinstance(block, ToolUseBlock):
-                    if block.name == "Skill":
-                        skill_loaded = True
-        elif isinstance(msg, ResultMessage):
-            result = msg.result.replace(SKILL_DONE_MARKER, "").rstrip()
-            _append_chunk(chunks, result)
-            if SKILL_DONE_MARKER in msg.result:
-                done = True
-            session_id = msg.session_id
-            duration_ms = msg.duration_ms
-            cost_usd = msg.total_cost_usd
-
-    return {
-        "text": "\n".join(chunks),
-        "session_id": session_id,
-        "skill_loaded": skill_loaded,
-        "done": done,
-        "duration_ms": duration_ms,
-        "cost_usd": cost_usd,
-    }
+# ---------------------------------------------------------------------------
+# Public entry points
+# ---------------------------------------------------------------------------
 
 
 async def run_skill(
@@ -139,97 +96,109 @@ async def run_skill(
     topic: str,
     project_name: str,
 ) -> dict:
-    """Start a new skill session. Returns structured response with session_id."""
-    options = build_agent_options(project_name=project_name)
+    logger.info("[SKILL run_skill start] skill=%s project=%s", skill_name, project_name)
+    check_prompt_injection(topic)
+
+    provisional_dir, provisional_id = _provision_session_dir(project_name)
+    cwd = str(provisional_dir / "workspace")
+
+    capture = csip._CsipCapture()
+    options = csip._build_options(project_name, capture, cwd_override=cwd)
+    resolved_model = getattr(options, "model", None)
 
     async with ClaudeSDKClient(options=options) as client:
+        logger.info("[SKILL run_skill query] skill=%s cwd=%s", skill_name, cwd)
         await client.query(f"Use the {skill_name} skill to: {topic}")
-        result = await _collect_response(client)
+        result = await chat_mod._collect_response(client, capture)
 
     session_id = result.get("session_id")
+    if not session_id:
+        session_id = provisional_id
+        logger.warning("[SKILL run_skill] no session_id from SDK, using provisional=%s", provisional_id)
+
+    logger.info(
+        "[SKILL run_skill end] skill=%s session_id=%s done=%s compliance=%s status=%s",
+        skill_name, session_id, result.get("done"), result.get("protocol_compliance"),
+        result.get("session_state", {}).get("status") if result.get("session_state") else None,
+    )
+
     if session_id:
         now = datetime.now(timezone.utc)
-        latest_output = _normalize_output(result.get("text", "")) if _is_substantive_output(result.get("text", "")) else None
-        async with _sessions_lock:
-            _sessions[session_id] = {
+        async with session_mod._sessions_lock:
+            session_mod._sessions[session_id] = {
                 "skill_name": skill_name,
                 "project_name": project_name,
-                "model": options.model,
+                "model": resolved_model,
                 "created_at": now,
                 "last_active_at": now,
-                "status": "active",
-                "latest_output": latest_output,
+                "status": "completed" if result.get("done") else "active",
+                "session_state": result.get("session_state"),
+                "workspace_dir": cwd,
             }
-        if result.get("done"):
-            save_result(
-                session_id,
-                _resolve_persisted_output(result.get("text", ""), latest_output),
+        logger.info("[SESSION stored] session_id=%s status=%s", session_id, "completed" if result.get("done") else "active")
+        if result.get("done") and result.get("message"):
+            raw_msg = result["message"]
+            _, resources = resource_mod.save_result(session_id, raw_msg, result.get("artifacts"))
+            clean_summary = await chat_mod._generate_clean_summary(raw_msg, model=resolved_model)
+            result["message"] = clean_summary
+            result["resources"] = resource_mod.list_session_resources(session_id)
+            logger.info(
+                "[RESULT saved] session_id=%s artifacts=%d attachments=%d",
+                session_id, len(resources.artifacts), len(resources.attachments),
             )
-            async with _sessions_lock:
-                if session_id in _sessions:
-                    _sessions[session_id]["status"] = "completed"
 
     return result
 
 
 async def chat(session_id: str, feedback: str) -> dict:
-    """Continue an existing session with user feedback."""
-    async with _sessions_lock:
-        if session_id not in _sessions:
-            raise ValueError(f"Session not found: {session_id}")
-        session = _sessions[session_id]
+    logger.info("[SKILL chat start] session_id=%s feedback=%.30s...", session_id, feedback)
+    check_prompt_injection(feedback)
 
-    options = build_agent_options(
-        project_name=session.get("project_name"),
+    async with session_mod._sessions_lock:
+        if session_id not in session_mod._sessions:
+            logger.warning("[SKILL chat error] session_id=%s not_found", session_id)
+            raise ValueError(f"Session not found: {session_id}")
+        session = session_mod._sessions[session_id].copy()
+
+    capture = csip._CsipCapture()
+    cwd = _resolve_workspace_dir(session, session_id)
+    options = csip._build_options(
+        session.get("project_name"),
+        capture,
         model=session.get("model"),
         resume=session_id,
+        cwd_override=cwd,
     )
 
+    result: Optional[dict] = None
     async with ClaudeSDKClient(options=options) as client:
+        logger.info("[SKILL chat query] session_id=%s", session_id)
         await client.query(feedback)
-        result = await _collect_response(client)
+        result = await chat_mod._collect_response(client, capture)
 
-    async with _sessions_lock:
-        if session_id in _sessions:
-            _sessions[session_id]["last_active_at"] = datetime.now(timezone.utc)
-            if _is_substantive_output(result.get("text", "")):
-                _sessions[session_id]["latest_output"] = _normalize_output(result.get("text", ""))
-            if result.get("done"):
-                _sessions[session_id]["status"] = "completed"
-                save_result(
-                    session_id,
-                    _resolve_persisted_output(
-                        result.get("text", ""),
-                        _sessions[session_id].get("latest_output"),
-                    ),
-                )
+        async with session_mod._sessions_lock:
+            if session_id in session_mod._sessions:
+                session_mod._sessions[session_id]["last_active_at"] = datetime.now(timezone.utc)
+                session_mod._sessions[session_id]["session_state"] = result.get("session_state")
+                if result.get("done"):
+                    session_mod._sessions[session_id]["status"] = "completed"
+                    if result.get("message"):
+                        raw_msg = result["message"]
+                        _, resources = resource_mod.save_result(session_id, raw_msg, result.get("artifacts"))
+                        clean_summary = await chat_mod._generate_clean_summary(raw_msg, model=session.get("model"))
+                        result["message"] = clean_summary
+                        result["resources"] = resource_mod.list_session_resources(session_id)
+                        logger.info(
+                            "[RESULT saved] session_id=%s artifacts=%d attachments=%d",
+                            session_id, len(resources.artifacts), len(resources.attachments),
+                        )
 
+    # client is closed; log the final outcome
+    logger.info(
+        "[SKILL chat end] session_id=%s done=%s compliance=%s status=%s",
+        session_id,
+        result.get("done"),
+        result.get("protocol_compliance"),
+        result.get("session_state", {}).get("status") if result.get("session_state") else None,
+    )
     return result
-
-
-async def close_session(session_id: str) -> bool:
-    """Close a session and remove it from memory."""
-    async with _sessions_lock:
-        if session_id not in _sessions:
-            return False
-        _sessions[session_id]["status"] = "closed"
-        del _sessions[session_id]
-        return True
-
-
-def get_session(session_id: str) -> Optional[dict]:
-    """Get session metadata."""
-    return _sessions.get(session_id)
-
-
-def list_sessions() -> list[dict]:
-    """List all active sessions."""
-    return [
-        {
-            "session_id": sid,
-            **meta,
-            "created_at": meta["created_at"].isoformat(),
-            "last_active_at": meta["last_active_at"].isoformat(),
-        }
-        for sid, meta in _sessions.items()
-    ]

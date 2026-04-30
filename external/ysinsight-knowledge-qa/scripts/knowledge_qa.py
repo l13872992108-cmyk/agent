@@ -22,8 +22,12 @@ def main() -> None:
     parser.add_argument("--cwd", default=None, help="工作目录路径（可选）")
     args = parser.parse_args()
 
-    base_url = os.environ.get("YSINSIGHT_KNOWLEDGE_QA_URL", "http://localhost:9000")
-    token = os.environ.get("YSINSIGHT_KNOWLEDGE_QA_TOKEN", "")
+    try:
+        base_url = os.environ["YSINSIGHT_KNOWLEDGE_QA_URL"]
+        token = os.environ["YSINSIGHT_KNOWLEDGE_QA_TOKEN"]
+    except KeyError as e:
+        print(f"Error: environment variable {e.args[0]} is not set", file=sys.stderr)
+        sys.exit(1)
     timeout = int(os.environ.get("YSINSIGHT_KNOWLEDGE_QA_TIMEOUT", "600"))
 
     url = base_url.rstrip("/") + "/api/v1/qa"

@@ -17,15 +17,53 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - `permission_mode=dontAsk` + `allowed_tools` — 白名单外工具静默拒绝
 - `hook_protect_sensitive_files` — 阻止 Read 访问 `.env`、`~/.ssh/`、`/etc/` 等
 - `hook_block_ssrf` — 阻止 WebFetch 访问内网地址
+- `hook_sanitize_output` + `sanitize_text()` — 输出路径清洗，防止 results/ 绝对路径泄露到前端
 - `max_turns=50` — 防止无限循环
 
-**仅告警（WARNING 日志，不中断）：** prompt 注入检测；全部工具调用写入 `agent_audit.log`
+**仅告警（WARNING 日志，不中断）：** prompt 注入检测；全部工具调用写入 `logs/agent_audit.log`；Stop hook 会话结束记录
 
 ## Doc Maintenance
 
-**修改 `src/` 文件后，必须同步更新以下内容（无需用户提醒）：**
-- `CLAUDE.md` → Security 说明
-- `docs/architecture.md` → Key Files 列表、命令列表
-- `README.md` → 项目结构树
+**修改 `src/` 文件后，必须同步更新以下内容（无需用户提醒）。**
 
-判断标准：文件新增/删除/职责变化 → 更新对应文档；行为准则优化经验 → 更新 `.claude/behavior-guidelines.md`。
+### 代码文件 → 文档映射表
+
+| 代码文件 | 必读文档 | 更新触发条件 |
+|----------|----------|-------------|
+| `src/api/main.py` | `docs/06.api-integration-guide.md`（第9节）| 新增/删除端点；修改请求/响应模型；修改 CORS/lifespan 行为 |
+| `src/api/runner_adapter.py` | `docs/05.api-runtime-protocol.md`、`docs/06.api-integration-guide.md` | CSIP 行为变化；资源注册逻辑变化；session 生命周期变化 |
+| `src/api/models.py` | `docs/06.api-integration-guide.md` | 新增/修改字段；字段语义变化 |
+| `src/api/chat.py` | `docs/05.api-runtime-protocol.md`（_collect_response / clean_summary 逻辑） | chat 消息处理逻辑变化 |
+| `src/api/csip.py` | `docs/02.csip-protocol.md`、`docs/05.api-runtime-protocol.md` | CSIP 工具注册；状态验证规则；status/gate 枚举变化 |
+| `src/api/session.py` | `docs/05.api-runtime-protocol.md`（Session 生命周期） | session 存储逻辑变化；TTL 策略变化 |
+| `src/api/resource.py` | `docs/05.api-runtime-protocol.md`（资源注册）、`docs/08.implementation-reference.md` | 资源路径解析；registry 持久化；media_type 逻辑变化 |
+| `src/api/pool.py` | `docs/05.api-runtime-protocol.md`（Client 池） | SDK client 池策略变化 |
+| `src/api/results.py` | `docs/08.implementation-reference.md` | RESULTS_DIR / REGISTRY_FILE 路径；清理策略 |
+| `src/config.py` | `docs/08.implementation-reference.md`、`docs/03.skill-execution-protocol.md` | 工具白名单变化；MCP server 挂载变化；模型解析优先级变化 |
+| `src/constants.py` | `docs/08.implementation-reference.md` | 路径安全策略变化 |
+| `src/security.py` | `docs/08.implementation-reference.md` | 新增 hook；安全策略变化 |
+| `src/mcp_servers/*.py` | `docs/03.skill-execution-protocol.md`、`docs/08.implementation-reference.md` | 新增 MCP server |
+| `src/generate_projects.py` | `docs/07.architecture.md`、`docs/03.skill-execution-protocol.md` | 项目生成逻辑变化；metadata.toml 解析变化 |
+| `skills_lib/skills/*/SKILL.md` | `docs/04.skill-integration-guide.md`、`docs/02.csip-protocol.md` | 新增 skill；stage/gate 结构变化 |
+| `skills_lib/metadata.toml` | `docs/04.skill-integration-guide.md` | 项目注册变化；extra_prompt 行为变化 |
+
+### 新增文档归属规则
+
+| 新增类型 | 归属位置 |
+|----------|----------|
+| 面向 Skill 作者的规范/教程 | `docs/04.skill-integration-guide.md` 扩展 或 新建 `docs/04.skill-*.md` |
+| 面向前端/客户端的 API 说明 | `docs/06.api-integration-guide.md` |
+| 面向平台内部实现的机制说明 | `docs/05.api-runtime-protocol.md` 或 `docs/08.implementation-reference.md` |
+| 协议规范（跨 Skill 的约定） | `docs/02.csip-protocol.md` |
+
+**禁止在文档中写绝对路径**，使用相对路径或环境变量占位符（如 `$RESULTS_DIR`）。
+
+### 文档更新优先级
+
+修改代码后，按以下顺序检查相关文档是否需要同步：
+
+1. **协议层**（02.csip-protocol.md）变更 → 同步 05.api-runtime-protocol.md → 06.api-integration-guide.md
+2. **工具机制**（03.skill-execution-protocol.md）变更 → 同步 04.skill-integration-guide.md
+3. **API 模型**（models.py / main.py 端点）变更 → 同步 06.api-integration-guide.md 第9节端点速查
+4. **实现细节**（config.py / security.py / constants.py）变更 → 同步 08.implementation-reference.md
+5. **架构决策**（generate_projects.py 逻辑）变更 → 同步 07.architecture.md
