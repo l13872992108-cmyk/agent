@@ -9,7 +9,6 @@ from api.pool import (
     _pool_metadata,
     POOL_TTL_SECONDS,
     _get_pooled_client,
-    _release_pooled_client,
     _close_pool,
 )
 
@@ -48,7 +47,7 @@ def test_get_pooled_client_first_call_creates_client():
         mock_client = _make_mock_client()
         MockSDK.return_value = mock_client
 
-        client, capture, resolved_model = _run(_get_pooled_client("radar", None))
+        client, _, resolved_model = _run(_get_pooled_client("radar", None, None))
 
         MockSDK.assert_called_once()
         mock_client.connect.assert_called_once()
@@ -70,8 +69,8 @@ def test_get_pooled_client_returns_fresh_capture_per_call():
         mock_client = _make_mock_client()
         MockSDK.return_value = mock_client
 
-        _, cap1, _ = _run(_get_pooled_client("radar", None))
-        _, cap2, _ = _run(_get_pooled_client("radar", None))
+        _, cap1, _ = _run(_get_pooled_client("radar", None, None))
+        _, cap2, _ = _run(_get_pooled_client("radar", None, None))
 
         assert cap1 is not cap2
         assert mock_csip._CsipCapture.call_count == 2
@@ -90,8 +89,8 @@ def test_get_pooled_client_model_none_key():
         mock_client = _make_mock_client()
         MockSDK.return_value = mock_client
 
-        _run(_get_pooled_client("radar", None))
-        _run(_get_pooled_client("radar", None))
+        _run(_get_pooled_client("radar", None, None))
+        _run(_get_pooled_client("radar", None, None))
 
         assert MockSDK.call_count == 1
 
@@ -110,8 +109,8 @@ def test_get_pooled_client_different_project_different_client():
         client2 = _make_mock_client()
         MockSDK.side_effect = [client1, client2]
 
-        c1, _, _ = _run(_get_pooled_client("radar", None))
-        c2, _, _ = _run(_get_pooled_client("spyglass", None))
+        c1, _, _ = _run(_get_pooled_client("radar", None, None))
+        c2, _, _ = _run(_get_pooled_client("spyglass", None, None))
 
         assert c1 is client1
         assert c2 is client2
@@ -136,8 +135,8 @@ def test_get_pooled_client_reuses_within_ttl():
         mock_client = _make_mock_client()
         MockSDK.return_value = mock_client
 
-        c1, _, _ = _run(_get_pooled_client("radar", None))
-        c2, _, _ = _run(_get_pooled_client("radar", None))
+        c1, _, _ = _run(_get_pooled_client("radar", None, None))
+        c2, _, _ = _run(_get_pooled_client("radar", None, None))
 
         assert c1 is c2
         assert MockSDK.call_count == 1
@@ -165,7 +164,7 @@ def test_get_pooled_client_evicts_on_ttl_expiry():
         new_client = _make_mock_client()
         MockSDK.return_value = new_client
 
-        client, _, _ = _run(_get_pooled_client("radar", None))
+        client, _, _ = _run(_get_pooled_client("radar", None, None))
 
         assert client is new_client
         old_client.disconnect.assert_called_once()
@@ -192,56 +191,11 @@ def test_get_pooled_client_within_ttl_not_evicted():
         mock_client = _make_mock_client()
         MockSDK.return_value = mock_client
 
-        client, _, _ = _run(_get_pooled_client("radar", None))
+        client, _, _ = _run(_get_pooled_client("radar", None, None))
 
         # Should reuse the old client
         assert client is old_client
         MockSDK.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
-# _release_pooled_client
-# ---------------------------------------------------------------------------
-
-
-def test_release_pooled_client_refreshes_ttl():
-    """_release_pooled_client updates last_accessed so next call reuses client."""
-    _pool.clear()
-    _pool_metadata.clear()
-
-    key = ("radar", None)
-    old_client = _make_mock_client()
-
-    # Set client just under TTL boundary
-    past = datetime.now(timezone.utc) - timedelta(seconds=POOL_TTL_SECONDS - 1)
-    _pool[key] = (old_client, past)
-    _pool_metadata[key] = "claude-3-5"
-
-    # Release refreshes TTL
-    _release_pooled_client(key)
-
-    # Now it should be fresh enough to reuse without creating new client
-    with patch("api.pool.csip") as mock_csip, \
-         patch("api.pool.ClaudeSDKClient") as MockSDK:
-        mock_csip._CsipCapture.return_value = MagicMock()
-        mock_csip._build_options.return_value = MagicMock(model=None)
-
-        mock_client = _make_mock_client()
-        MockSDK.return_value = mock_client
-
-        client, _, _ = _run(_get_pooled_client("radar", None))
-
-        # Should reuse the OLD client (still in _pool after release)
-        assert client is old_client
-        MockSDK.assert_not_called()
-
-
-def test_release_pooled_client_unknown_key_is_noop():
-    """Unknown key does not raise."""
-    _pool.clear()
-    _pool_metadata.clear()
-    # Should not raise
-    _release_pooled_client(("ghost", None))
 
 
 # ---------------------------------------------------------------------------

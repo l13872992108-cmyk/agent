@@ -21,3 +21,4 @@ agent_audit.log
 results
 *.log
 *.log.*
+docs/superpowers/*

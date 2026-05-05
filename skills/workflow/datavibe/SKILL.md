@@ -8,6 +8,26 @@ description: |
 trigger: /datavibe
 csip:
   mode: conversation
+  stages:
+    - id: requirement_clarification
+      label: Stage 1
+      gate: gate_summary
+    - id: research_outline
+      label: Stage 2
+      gate: gate_outline
+    - id: web_hypothesis_research
+      label: Stage 3
+      gate: gate_hypothesis
+    - id: knowledge_query
+      label: Stage 3.5
+      gate: gate_knowledge_fallback
+    - id: social_deep_dive
+      label: Stage 4
+    - id: evidence_report
+      label: Stage 5
+    - id: final_report
+      label: Stage 6
+      gate: gate_report
 ---
 
 # /datavibe
@@ -32,60 +52,6 @@ csip:
 证据（Evidence） ≠ 假设（Hypothesis） ≠ 解读（Interpretation） ≠ 建议（Recommendation）
 ```
 不得把这四层合并成一段叙述。
-
----
-
-## CSIP 状态报告（必须）
-
-每一轮回复在输出正文之后，必须调用 `report_session_state` 工具一次，声明当前阶段与状态。**每轮只调一次，调用必须在正文之后**。
-
-**Stage / Gate ID 映射：**
-
-| 阶段 | `stage_id` | `stage_label` |
-|---|---|---|
-| 需求澄清 | `requirement_clarification` | `Stage 1` |
-| 研究大纲 | `research_outline` | `Stage 2` |
-| 网络假设研究 | `web_hypothesis_research` | `Stage 3` |
-| 知识库查询 | `knowledge_query` | `Stage 3.5` |
-| 社媒深潜 | `social_deep_dive` | `Stage 4` |
-| 证据报告 | `evidence_report` | `Stage 5` |
-| 最终报告 | `final_report` | `Stage 6` |
-
-| 确认门 | `gate_id` | `gate_label` |
-|---|---|---|
-| 摘要确认 | `gate_summary` | `Gate 1` |
-| 大纲确认 | `gate_outline` | `Gate 2` |
-| 假设确认 | `gate_hypothesis` | `Gate 3` |
-| 知识库无数据 | `gate_knowledge_fallback` | `Gate 3.5` |
-| 报告确认 | `gate_report` | `Gate 4` |
-
-**调用模板：**
-
-```
-report_session_state(
-  stage_id="research_outline",
-  stage_label="Stage 2",
-  gate_id="gate_outline",          # 仅在确认门处填
-  gate_label="Gate 2",              # 仅在确认门处填
-  status="waiting_for_confirmation",
-  user_action_required="confirm",
-)
-```
-
-**status 选用：**
-
-- 正常推进：`in_progress`，`user_action_required` 视情况填 `provide_info` / `none`
-- 到达确认门：`waiting_for_confirmation`，`user_action_required="confirm"`，必须带 `gate_id`
-- Gate 3.5 知识库无数据让用户在 A/B/C/D 选择：`waiting_for_choice`，`user_action_required="choose"`，`gate_id="gate_knowledge_fallback"`，`blocking_reason="knowledge_base_no_results"`
-- 工具硬失败：`blocked`，`blocking_reason` 填短码
-- 最终报告通过 Gate 4 后：`status="completed"`，`user_action_required="none"`
-
-**正文里禁止出现：**
-
-- 任何形如 `[DATAVIBE_*]`、`[SKILL_DONE]` 的控制标记
-- 「好，就这样定了。」之类的固定收尾文案
-- JSON 字段或工具调用的回声
-- 运行时资源标识符（`session_id`、`result_id`、`artifact_id` 等）——这些是 API 元数据，绝不属于用户可见内容
 
 ---
 
@@ -460,17 +426,10 @@ Stage 7: 报告后行动层
 
 > **→ Gate 4：呈现最终报告后停止。等待用户确认、修改请求或打包请求后，关闭工作流。**
 
-**Gate 4 处于"等待确认"时的状态调用：**
+**Gate 4 处于"等待确认"时的状态标记：**
 
 ```
-report_session_state(
-  stage_id="final_report",
-  stage_label="Stage 6",
-  gate_id="gate_report",
-  gate_label="Gate 4",
-  status="waiting_for_confirmation",
-  user_action_required="confirm",
-)
+[STATE: stage=final_report status=waiting_for_confirmation user_action=confirm gate=gate_report]
 ```
 
 **Gate 4 通过后的完成规则：**
@@ -479,25 +438,9 @@ report_session_state(
   - 正文按业务自然结束，**不要**输出任何固定收尾文案
   - 正文**只包含结论文本和关键发现摘要**，绝不出现文件路径、URL、`resource://` 等运行时标识符
   - HTML 报告路径通过 `artifacts` 传递，不在正文中提及
-  - 调用：
-
+  - 状态标记：
 ```
-report_session_state(
-  stage_id="final_report",
-  stage_label="Stage 6",
-  gate_id="gate_report",
-  gate_label="Gate 4",
-  status="completed",
-  user_action_required="none",
-  summary="桌面研究完成，报告已就绪",
-  artifacts=[
-    {
-      "type": "file",
-      "title": "研究分析报告",
-      "path": "<HTML报告在项目中的绝对路径>"
-    }
-  ]
-)
+[STATE: stage=final_report status=completed user_action=none]
 ```
 
 - **正文示例（正确）：**

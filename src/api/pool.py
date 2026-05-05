@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from claude_agent_sdk import ClaudeSDKClient
 
@@ -18,13 +18,20 @@ POOL_TTL_SECONDS = 180
 
 
 async def _get_pooled_client(
-    project_name: str, model: Optional[str]
+    project_name: str,
+    model: Optional[str],
+    options: Any = None,
 ) -> tuple[ClaudeSDKClient, csip._CsipCapture, Optional[str]]:
-    """Return a cached (client, capture) for new sessions, creating if needed or TTL expired.
+    """Return a cached connected client, creating if needed or TTL expired.
 
     Each call gets its own _CsipCapture bound to a per-request MCP server —
     the client subprocess is shared across sessions; per-request state is isolated
     through the capture. TTL is refreshed on each access (sliding window).
+
+    Args:
+        project_name: project identifier for pool key
+        model: model hint for pool key (None = any model)
+        options: pre-built ClaudeAgentOptions. If None, builds internally.
     """
     key = (project_name, model)
     now = datetime.now(timezone.utc)
@@ -35,6 +42,7 @@ async def _get_pooled_client(
             age = (now - last_accessed).total_seconds()
             if age < POOL_TTL_SECONDS:
                 logger.info("[POOL hit] key=%s age=%.0fs", key, age)
+                _pool[key] = (client, datetime.now(timezone.utc))  # refresh TTL
                 capture = csip._CsipCapture()
                 return client, capture, _pool_metadata.get(key)
             logger.info("[POOL evict] key=%s age=%.0fs (TTL exceeded)", key, age)
@@ -43,7 +51,8 @@ async def _get_pooled_client(
             _pool_metadata.pop(key, None)
 
     capture = csip._CsipCapture()
-    options = csip._build_options(project_name, capture)
+    if options is None:
+        options = csip._build_options(project_name, capture)
     client = ClaudeSDKClient(options=options)
     await client.connect()
     resolved_model = options.model
@@ -60,13 +69,3 @@ async def _close_pool() -> None:
         for key, (client, _) in list(_pool.items()):
             asyncio.create_task(client.disconnect())
         _pool.clear()
-
-
-def _release_pooled_client(key: tuple[str, Optional[str]]) -> None:
-    """Refresh the TTL of a pooled client after request completion.
-
-    Called from run_skill() once the skill execution turn is done —
-    so the TTL window reflects idle time, not busy time.
-    """
-    if key in _pool:
-        _pool[key] = (_pool[key][0], datetime.now(timezone.utc))

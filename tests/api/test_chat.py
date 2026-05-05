@@ -1,16 +1,13 @@
 """Unit tests for the chat/response module."""
 
 import asyncio
-from importlib import import_module
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from api.chat import _append_chunk
+import pytest
+
+from api.chat import _append_chunk, _collect_response, _generate_clean_summary
 from api import csip as csip_mod
-
-
-def _chat():
-    return import_module("api.chat")
 
 
 def _run(coro):
@@ -70,29 +67,23 @@ def test_append_chunk_whitespace_only_skipped():
 
 def test_generate_clean_summary_disabled_returns_raw(monkeypatch):
     """When SUMMARY_ENABLED is false, raw output is returned without any HTTP call."""
-    chat_mod = _chat()
-    monkeypatch.setattr(chat_mod, "_SUMMARY_ENABLED", False)
-    result = _run(chat_mod._generate_clean_summary("原始输出内容"))
+    import api.chat as chat_mod
+    config = chat_mod.SummaryConfig(api_key="", auth_token="", timeout=-1)
+    result = _run(chat_mod._generate_clean_summary("原始输出内容", config=config))
     assert result == "原始输出内容"
 
 
 def test_generate_clean_summary_no_credentials_returns_raw(monkeypatch):
     """When neither API key is set, raw output is returned (no HTTP call)."""
-    chat_mod = _chat()
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_KEY", "")
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_AUTH_TOKEN", "")
-    result = _run(chat_mod._generate_clean_summary("原始内容"))
+    import api.chat as chat_mod
+    config = chat_mod.SummaryConfig(api_key="", auth_token="", timeout=30)
+    result = _run(chat_mod._generate_clean_summary("原始内容", config=config))
     assert result == "原始内容"
 
 
 def test_generate_clean_summary_api_key_preferred_over_auth_token(monkeypatch):
-    """ANTHROPIC_API_KEY is checked before ANTHROPIC_AUTH_TOKEN."""
-    chat_mod = _chat()
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_KEY", "sk-ant-testkey")
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_BASE", "https://api.anthropic.com")
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_AUTH_TOKEN", "should-not-be-used")
-    monkeypatch.setattr(chat_mod, "_MINIMAX_BASE", "https://api.minimaxi.com/anthropic/")
-    monkeypatch.setattr(chat_mod, "_SUMMARY_ENABLED", True)
+    """api_key is checked before auth_token."""
+    import api.chat as chat_mod
 
     captured_auth = []
     mock_resp = MagicMock()
@@ -108,21 +99,24 @@ def test_generate_clean_summary_api_key_preferred_over_auth_token(monkeypatch):
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock()
 
+    config = chat_mod.SummaryConfig(
+        api_key="sk-ant-testkey",
+        auth_token="should-not-be-used",
+        base_url="https://api.anthropic.com",
+        timeout=30,
+    )
+
     with patch.object(chat_mod.httpx, "AsyncClient") as MockClient:
         MockClient.return_value = mock_client
-        result = _run(chat_mod._generate_clean_summary("原始内容"))
+        result = _run(chat_mod._generate_clean_summary("原始内容", config=config))
 
     assert result == "精炼摘要"
     assert captured_auth[0] == "Bearer sk-ant-testkey"
 
 
 def test_generate_clean_summary_auth_token_used_when_no_api_key(monkeypatch):
-    """ANTHROPIC_AUTH_TOKEN is used when ANTHROPIC_API_KEY is empty."""
-    chat_mod = _chat()
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_KEY", "")
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_AUTH_TOKEN", "minimax-token")
-    monkeypatch.setattr(chat_mod, "_MINIMAX_BASE", "https://api.minimaxi.com/anthropic/")
-    monkeypatch.setattr(chat_mod, "_SUMMARY_ENABLED", True)
+    """auth_token is used when api_key is empty."""
+    import api.chat as chat_mod
 
     captured_auth = []
     mock_resp = MagicMock()
@@ -138,9 +132,16 @@ def test_generate_clean_summary_auth_token_used_when_no_api_key(monkeypatch):
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock()
 
+    config = chat_mod.SummaryConfig(
+        api_key="",
+        auth_token="minimax-token",
+        base_url="https://api.minimaxi.com/anthropic/",
+        timeout=30,
+    )
+
     with patch.object(chat_mod.httpx, "AsyncClient") as MockClient:
         MockClient.return_value = mock_client
-        result = _run(chat_mod._generate_clean_summary("原始"))
+        result = _run(chat_mod._generate_clean_summary("原始", config=config))
 
     assert result == "摘要"
     assert captured_auth[0] == "Bearer minimax-token"
@@ -148,10 +149,7 @@ def test_generate_clean_summary_auth_token_used_when_no_api_key(monkeypatch):
 
 def test_generate_clean_summary_http_error_falls_back_to_raw(monkeypatch):
     """On HTTP error, raw output is returned — no exception propagates."""
-    chat_mod = _chat()
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_KEY", "sk-ant-testkey")
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_BASE", "https://api.anthropic.com")
-    monkeypatch.setattr(chat_mod, "_SUMMARY_ENABLED", True)
+    import api.chat as chat_mod
 
     async def fake_post(*args, **kwargs):
         raise RuntimeError("network error")
@@ -161,23 +159,22 @@ def test_generate_clean_summary_http_error_falls_back_to_raw(monkeypatch):
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock()
 
+    config = chat_mod.SummaryConfig(
+        api_key="sk-ant-testkey",
+        base_url="https://api.anthropic.com",
+        timeout=30,
+    )
+
     with patch.object(chat_mod.httpx, "AsyncClient") as MockClient:
         MockClient.return_value = mock_client
-        result = _run(chat_mod._generate_clean_summary("原始内容"))
+        result = _run(chat_mod._generate_clean_summary("原始内容", config=config))
 
     assert result == "原始内容"
 
 
 def test_generate_clean_summary_truncates_long_output(monkeypatch):
-    """Input longer than 8000 chars is truncated before sending to API.
-
-    The prompt template adds ~254 chars of prefix, so total content = 8000 + 254.
-    We verify the raw_output segment embedded in the prompt is at most 8000 chars.
-    """
-    chat_mod = _chat()
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_KEY", "sk-ant-testkey")
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_BASE", "https://api.anthropic.com")
-    monkeypatch.setattr(chat_mod, "_SUMMARY_ENABLED", True)
+    """Input longer than 8000 chars is truncated before sending to API."""
+    import api.chat as chat_mod
 
     captured_raw = []
     mock_resp = MagicMock()
@@ -193,13 +190,16 @@ def test_generate_clean_summary_truncates_long_output(monkeypatch):
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock()
 
+    config = chat_mod.SummaryConfig(
+        api_key="sk-ant-testkey",
+        base_url="https://api.anthropic.com",
+        timeout=30,
+    )
+
     with patch.object(chat_mod.httpx, "AsyncClient") as MockClient:
         MockClient.return_value = mock_client
-        _run(chat_mod._generate_clean_summary("x" * 20000))
+        _run(chat_mod._generate_clean_summary("x" * 20000, config=config))
 
-    # Find the "原始输出：" marker and verify the raw segment is reasonably bounded.
-    # It must be at most 8000, but trailing whitespace/newlines account for ~28 chars
-    # of overage so we use a pragmatic threshold that still catches gross truncation bugs.
     content = captured_raw[0]
     idx = content.index("原始输出：\n") + len("原始输出：\n")
     raw_segment = content[idx:]
@@ -207,12 +207,8 @@ def test_generate_clean_summary_truncates_long_output(monkeypatch):
 
 
 def test_generate_clean_summary_model_override(monkeypatch):
-    """model parameter overrides the default SUMMARY_MODEL."""
-    chat_mod = _chat()
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_KEY", "sk-ant-testkey")
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_BASE", "https://api.anthropic.com")
-    monkeypatch.setattr(chat_mod, "_SUMMARY_MODEL", "claude-3-5-sonnet")
-    monkeypatch.setattr(chat_mod, "_SUMMARY_ENABLED", True)
+    """model parameter overrides the SummaryConfig model."""
+    import api.chat as chat_mod
 
     captured_model = []
     mock_resp = MagicMock()
@@ -228,9 +224,16 @@ def test_generate_clean_summary_model_override(monkeypatch):
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock()
 
+    config = chat_mod.SummaryConfig(
+        api_key="sk-ant-testkey",
+        base_url="https://api.anthropic.com",
+        model="claude-3-5-sonnet",
+        timeout=30,
+    )
+
     with patch.object(chat_mod.httpx, "AsyncClient") as MockClient:
         MockClient.return_value = mock_client
-        _run(chat_mod._generate_clean_summary("原始", model="claude-opus-4-7"))
+        _run(chat_mod._generate_clean_summary("原始", model="claude-opus-4-7", config=config))
 
     assert captured_model[0] == "claude-opus-4-7"
 
@@ -239,15 +242,11 @@ def test_generate_clean_summary_strips_sanitize_output(monkeypatch):
     """Summary text goes through sanitize_text, stripping results paths."""
     import security as sec_mod
 
-    chat_mod = _chat()
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_KEY", "sk-ant-testkey")
-    monkeypatch.setattr(chat_mod, "_ANTHROPIC_BASE", "https://api.anthropic.com")
-    monkeypatch.setattr(chat_mod, "_SUMMARY_ENABLED", True)
+    import api.chat as chat_mod
 
     # Patch the security hook's project root to a known value
     monkeypatch.setattr(sec_mod, "_PROJECT_ROOT_FOR_HOOK", Path("/fake/project"))
 
-    # Use a path under that fake project's results/ dir
     mock_resp = MagicMock()
     mock_resp.raise_for_status = MagicMock()
     mock_resp.json.return_value = {
@@ -262,9 +261,15 @@ def test_generate_clean_summary_strips_sanitize_output(monkeypatch):
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock()
 
+    config = chat_mod.SummaryConfig(
+        api_key="sk-ant-testkey",
+        base_url="https://api.anthropic.com",
+        timeout=30,
+    )
+
     with patch.object(chat_mod.httpx, "AsyncClient") as MockClient:
         MockClient.return_value = mock_client
-        result = _run(chat_mod._generate_clean_summary("原始"))
+        result = _run(chat_mod._generate_clean_summary("原始", config=config))
 
     assert "results/" not in result
 
@@ -290,7 +295,7 @@ def _result_msg(session_id, result_text, duration_ms=100, cost=0.001):
 
 def test_collect_response_structured_session(monkeypatch):
     """Valid CSIP capture → protocol_compliance='structured' and done=True."""
-    chat_mod = _chat()
+    import api.chat as chat_mod
 
     capture = csip_mod._CsipCapture()
     csip_mod.apply_csip_args(capture, {
@@ -316,7 +321,7 @@ def test_collect_response_structured_session(monkeypatch):
 
 def test_collect_response_unstructured_fallback(monkeypatch):
     """No CSIP call → protocol_compliance='unstructured'."""
-    chat_mod = _chat()
+    import api.chat as chat_mod
     capture = csip_mod._CsipCapture()
 
     async def mock_messages():
@@ -335,7 +340,7 @@ def test_collect_response_unstructured_fallback(monkeypatch):
 
 def test_collect_response_validation_error_is_unstructured(monkeypatch):
     """CSIP validation failure degrades to unstructured."""
-    chat_mod = _chat()
+    import api.chat as chat_mod
     capture = csip_mod._CsipCapture()
     csip_mod.apply_csip_args(capture, {
         "stage_id": "x",
@@ -357,7 +362,7 @@ def test_collect_response_validation_error_is_unstructured(monkeypatch):
 
 def test_collect_response_no_result_message_session_id_none(monkeypatch):
     """If no ResultMessage is emitted, session_id is None."""
-    chat_mod = _chat()
+    import api.chat as chat_mod
     capture = csip_mod._CsipCapture()
 
     async def mock_messages():
@@ -375,7 +380,7 @@ def test_collect_response_no_result_message_session_id_none(monkeypatch):
 
 def test_collect_response_skill_loaded_flag(monkeypatch):
     """skill_loaded is True when a Skill tool call is observed."""
-    chat_mod = _chat()
+    import api.chat as chat_mod
     capture = csip_mod._CsipCapture()
 
     async def mock_messages():
@@ -396,7 +401,7 @@ def test_collect_response_skill_loaded_flag(monkeypatch):
 
 def test_collect_response_waiting_for_confirmation_not_done(monkeypatch):
     """status=waiting_for_confirmation → done is False."""
-    chat_mod = _chat()
+    import api.chat as chat_mod
     capture = csip_mod._CsipCapture()
     csip_mod.apply_csip_args(capture, {
         "stage_id": "outline_review",
@@ -415,3 +420,27 @@ def test_collect_response_waiting_for_confirmation_not_done(monkeypatch):
 
     assert result["done"] is False
     assert result["protocol_compliance"] == "structured"
+
+
+def test_collect_response_timeout_raises_timeout_error(monkeypatch):
+    """When receive_response hangs beyond timeout, TimeoutError propagates to caller.
+
+    Callers (run_skill, chat) are responsible for handling TimeoutError appropriately.
+    """
+    import api.chat as chat_mod
+    capture = csip_mod._CsipCapture()
+
+    # Stream some TextBlock before hanging
+    async def mock_messages():
+        from claude_agent_sdk import AssistantMessage, TextBlock
+        yield AssistantMessage(content=[TextBlock(text="部分输出...")], model="claude-3-5")
+        await asyncio.sleep(999)  # simulates hang
+        yield _result_msg("sess_abc", "完整输出", duration_ms=100, cost=0.001)
+
+    mock_client = MagicMock()
+    mock_client.receive_response = mock_messages
+
+    # Very short timeout (1 second) to trigger fast
+    # TimeoutError is raised rather than returned as a dict
+    with pytest.raises(TimeoutError):
+        _run(chat_mod._collect_response(mock_client, capture, timeout=1))

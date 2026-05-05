@@ -134,17 +134,17 @@ def test_is_path_safe_rejects_parent_traversal_from_results(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# _ResourceEntry round-trip
+# ResourceEntry round-trip
 # ---------------------------------------------------------------------------
 
 
 def test_resource_entry_serialization(tmp_path):
-    from api.resource import _ResourceEntry, _ensure_results_dir
+    from api.resource import ResourceEntry, _ensure_results_dir
 
     # Patch RESULTS_DIR to tmp_path so from_dict path validation passes
     with patch("api.resource.RESULTS_DIR", tmp_path):
         _ensure_results_dir()
-        entry = _ResourceEntry(
+        entry = ResourceEntry(
             role="artifact",
             path=tmp_path / "report.md",
             session_id="abc123",
@@ -152,7 +152,7 @@ def test_resource_entry_serialization(tmp_path):
             media_type="text/markdown",
         )
         data = entry.to_dict()
-        restored = _ResourceEntry.from_dict(data)
+        restored = ResourceEntry.from_dict(data)
         assert restored is not None
         assert restored.role == "artifact"
         assert restored.session_id == "abc123"
@@ -160,10 +160,10 @@ def test_resource_entry_serialization(tmp_path):
 
 
 def test_resource_entry_rejects_path_traversal():
-    from api.resource import RESULTS_DIR, _ResourceEntry
+    from api.resource import RESULTS_DIR, ResourceEntry
 
     # Path outside RESULTS_DIR — should be rejected
-    entry = _ResourceEntry.from_dict({
+    entry = ResourceEntry.from_dict({
         "role": "artifact",
         "path": "/etc/passwd",
         "session_id": "abc",
@@ -224,31 +224,6 @@ def test_extract_file_paths_ignores_nonexistent():
 # ---------------------------------------------------------------------------
 # Pool TTL logic
 # ---------------------------------------------------------------------------
-
-
-def test_pool_ttl_refreshed_on_release():
-    import asyncio
-    from api.pool import _pool, _pool_lock, _pool_metadata, _release_pooled_client
-    from claude_agent_sdk import ClaudeSDKClient
-
-    async def _setup():
-        async with _pool_lock:
-            _pool.clear()
-            _pool_metadata.clear()
-
-        key = ("test_project", None)
-        mock_client = MagicMock(spec=ClaudeSDKClient)
-        old_time = datetime(2000, 1, 1, tzinfo=timezone.utc)
-        async with _pool_lock:
-            _pool[key] = (mock_client, old_time)
-        return key
-
-    key = asyncio.run(_setup())
-
-    _release_pooled_client(key)
-    _, last_accessed = _pool[key]
-    age = (datetime.now(timezone.utc) - last_accessed).total_seconds()
-    assert age < 5, f"TTL should be refreshed to now, got age={age}s"
 
 
 def test_pool_evicts_expired_client():
@@ -523,7 +498,7 @@ def test_save_result_registers_artifacts_and_attachments(tmp_path, monkeypatch):
 
     with patch("api.resource.RESULTS_DIR", tmp_path):
         monkeypatch.setattr(_res_mod, "_save_registry", lambda: _res_mod._save_registry_to(tmp_path / "_registry.json"))
-        monkeypatch.setattr(_res_mod, "_project_root", lambda: tmp_path)
+        monkeypatch.setattr("config.get_project_root", lambda: tmp_path)
 
         scratch_dir = tmp_path / "scratch"
         scratch_dir.mkdir()
@@ -550,7 +525,7 @@ def test_save_result_single_registry_write(tmp_path, monkeypatch):
 
     with patch("api.resource.RESULTS_DIR", tmp_path):
         monkeypatch.setattr(_res_mod, "_save_registry", lambda: _res_mod._save_registry_to(tmp_path / "_registry.json"))
-        monkeypatch.setattr(_res_mod, "_project_root", lambda: tmp_path)
+        monkeypatch.setattr("config.get_project_root", lambda: tmp_path)
 
         scratch = tmp_path / "scratch"
         scratch.mkdir()

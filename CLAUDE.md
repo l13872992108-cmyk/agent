@@ -22,7 +22,20 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 
 **仅告警（WARNING 日志，不中断）：** prompt 注入检测；全部工具调用写入 `logs/agent_audit.log`；Stop hook 会话结束记录
 
-## Doc Maintenance
+## Agent skills
+
+### Issue tracker
+
+Issues tracked as local markdown under `.scratch/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Canonical triage labels used as-is. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context repo — one `CONTEXT.md` at repo root + `docs/adr/` for architectural decisions. See `docs/agents/domain.md`.
+
 
 **修改 `src/` 文件后，必须同步更新以下内容（无需用户提醒）。**
 
@@ -44,8 +57,8 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 | `src/security.py` | `docs/08.implementation-reference.md` | 新增 hook；安全策略变化 |
 | `src/mcp_servers/*.py` | `docs/03.skill-execution-protocol.md`、`docs/08.implementation-reference.md` | 新增 MCP server |
 | `src/generate_projects.py` | `docs/07.architecture.md`、`docs/03.skill-execution-protocol.md` | 项目生成逻辑变化；metadata.toml 解析变化 |
-| `skills_lib/skills/*/SKILL.md` | `docs/04.skill-integration-guide.md`、`docs/02.csip-protocol.md` | 新增 skill；stage/gate 结构变化 |
-| `skills_lib/metadata.toml` | `docs/04.skill-integration-guide.md` | 项目注册变化；extra_prompt 行为变化 |
+| `project_meta/metadata.toml` | `docs/04.skill-integration-guide.md` | 项目注册变化；extra_prompt 行为变化 |
+| `skills/workflow/`、`skills/tools/`、`skills/platform/` | `docs/04.skill-integration-guide.md`、`docs/02.csip-protocol.md` | 新增 skill；stage/gate 结构变化 |
 
 ### 新增文档归属规则
 

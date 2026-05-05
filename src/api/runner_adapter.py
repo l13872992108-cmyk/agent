@@ -11,17 +11,17 @@ import platform
 import subprocess
 import shutil
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
-
-from claude_agent_sdk import ClaudeSDKClient
 
 from config import get_project_root
 from security import check_prompt_injection
 
 from . import chat as chat_mod
 from . import csip
+from . import pool
 from . import resource as resource_mod
 from . import session as session_mod
 from .resource import _get_dirs
@@ -87,6 +87,41 @@ def _resolve_workspace_dir(session: dict, session_id: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Post-processing helpers
+# ---------------------------------------------------------------------------
+
+@dataclass
+class FinalizedResult:
+    """Result of post-processing a done=true skill run."""
+    message: str
+    resources: list
+
+
+async def _finalize_result(session_id: str, result: dict, model: Optional[str]) -> dict:
+    """Run post-processing for done=true: save files, generate clean summary, build resources.
+
+    All three steps are I/O-bound and must run outside any lock.
+    Returns the modified result dict with clean message, resources fields.
+    """
+    if not (result.get("done") and result.get("message")):
+        return result
+
+    raw_msg = result["message"]
+    _, resources = resource_mod.save_result(session_id, raw_msg, result.get("artifacts"))
+    clean_summary = await chat_mod._generate_clean_summary(raw_msg, model=model)
+    resource_list = resource_mod.list_session_resources(session_id)
+    logger.info(
+        "[RESULT saved] session_id=%s artifacts=%d attachments=%d",
+        session_id, len(resources.artifacts), len(resources.attachments),
+    )
+    return {
+        **result,
+        "message": clean_summary,
+        "resources": resource_list,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Public entry points
 # ---------------------------------------------------------------------------
 
@@ -106,10 +141,11 @@ async def run_skill(
     options = csip._build_options(project_name, capture, cwd_override=cwd)
     resolved_model = getattr(options, "model", None)
 
-    async with ClaudeSDKClient(options=options) as client:
-        logger.info("[SKILL run_skill query] skill=%s cwd=%s", skill_name, cwd)
-        await client.query(f"Use the {skill_name} skill to: {topic}")
-        result = await chat_mod._collect_response(client, capture)
+    client, capture, resolved_model = await pool._get_pooled_client(project_name, resolved_model, options)
+    logger.info("[SKILL run_skill query] skill=%s cwd=%s", skill_name, cwd)
+    prompt = csip._build_skill_prompt(skill_name, topic, cwd)
+    await client.query(prompt)
+    result = await chat_mod._collect_response(client, capture)
 
     session_id = result.get("session_id")
     if not session_id:
@@ -124,28 +160,18 @@ async def run_skill(
 
     if session_id:
         now = datetime.now(timezone.utc)
-        async with session_mod._sessions_lock:
-            session_mod._sessions[session_id] = {
-                "skill_name": skill_name,
-                "project_name": project_name,
-                "model": resolved_model,
-                "created_at": now,
-                "last_active_at": now,
-                "status": "completed" if result.get("done") else "active",
-                "session_state": result.get("session_state"),
-                "workspace_dir": cwd,
-            }
+        await session_mod.store_session_async(session_id, {
+            "skill_name": skill_name,
+            "project_name": project_name,
+            "model": resolved_model,
+            "created_at": now,
+            "last_active_at": now,
+            "status": "completed" if result.get("done") else "active",
+            "session_state": result.get("session_state"),
+            "workspace_dir": cwd,
+        })
         logger.info("[SESSION stored] session_id=%s status=%s", session_id, "completed" if result.get("done") else "active")
-        if result.get("done") and result.get("message"):
-            raw_msg = result["message"]
-            _, resources = resource_mod.save_result(session_id, raw_msg, result.get("artifacts"))
-            clean_summary = await chat_mod._generate_clean_summary(raw_msg, model=resolved_model)
-            result["message"] = clean_summary
-            result["resources"] = resource_mod.list_session_resources(session_id)
-            logger.info(
-                "[RESULT saved] session_id=%s artifacts=%d attachments=%d",
-                session_id, len(resources.artifacts), len(resources.attachments),
-            )
+        result = await _finalize_result(session_id, result, resolved_model)
 
     return result
 
@@ -171,27 +197,24 @@ async def chat(session_id: str, feedback: str) -> dict:
     )
 
     result: Optional[dict] = None
-    async with ClaudeSDKClient(options=options) as client:
-        logger.info("[SKILL chat query] session_id=%s", session_id)
-        await client.query(feedback)
-        result = await chat_mod._collect_response(client, capture)
+    client, capture, _ = await pool._get_pooled_client(
+        session.get("project_name"),
+        session.get("model"),
+        options,
+    )
+    logger.info("[SKILL chat query] session_id=%s", session_id)
+    await client.query(feedback)
+    result = await chat_mod._collect_response(client, capture)
 
-        async with session_mod._sessions_lock:
-            if session_id in session_mod._sessions:
-                session_mod._sessions[session_id]["last_active_at"] = datetime.now(timezone.utc)
-                session_mod._sessions[session_id]["session_state"] = result.get("session_state")
-                if result.get("done"):
-                    session_mod._sessions[session_id]["status"] = "completed"
-                    if result.get("message"):
-                        raw_msg = result["message"]
-                        _, resources = resource_mod.save_result(session_id, raw_msg, result.get("artifacts"))
-                        clean_summary = await chat_mod._generate_clean_summary(raw_msg, model=session.get("model"))
-                        result["message"] = clean_summary
-                        result["resources"] = resource_mod.list_session_resources(session_id)
-                        logger.info(
-                            "[RESULT saved] session_id=%s artifacts=%d attachments=%d",
-                            session_id, len(resources.artifacts), len(resources.attachments),
-                        )
+    # Post-processing: save files + generate clean summary (no lock held)
+    result = await _finalize_result(session_id, result, session.get("model"))
+
+    # Atomic session metadata update (uses lock internally)
+    await session_mod.update_session(session_id, {
+        "last_active_at": datetime.now(timezone.utc),
+        "session_state": result.get("session_state"),
+        "status": "completed" if result.get("done") else "active",
+        })
 
     # client is closed; log the final outcome
     logger.info(

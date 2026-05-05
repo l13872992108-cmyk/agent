@@ -5,10 +5,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Ensure src/ is on path before any api imports
+# pythonpath = ["src"] in pyproject.toml handles module resolution.
+# conftest.py runs before pytest config is applied, so ensure src/ is on path.
 _SRC = Path(__file__).resolve().parent.parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
+for p in [_SRC, str(_SRC)]:
+    if p not in sys.path:
+        sys.path.insert(0, str(_SRC))
+        break
 
 os.environ.setdefault("ANTHROPIC_API_KEY", "test-key")
 os.environ.setdefault("CORS_ALLOWED_ORIGINS", "http://localhost:3000")

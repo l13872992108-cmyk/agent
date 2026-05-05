@@ -12,6 +12,7 @@ import logging.handlers
 import os
 import re
 from pathlib import Path
+from typing import Optional
 
 from constants import (
     _BLOCKED_PATH_PREFIXES,
@@ -215,6 +216,20 @@ async def hook_session_stop(input_data, tool_use_id, context):
 
 _PROJECT_ROOT_FOR_HOOK = _PROJECT_ROOT
 
+_sanitize_pattern: Optional[re.Pattern] = None
+_sanitize_pattern_project_root: Optional[Path] = None
+
+
+def _get_sanitize_pattern() -> re.Pattern:
+    global _sanitize_pattern, _sanitize_pattern_project_root
+    current_root = _PROJECT_ROOT_FOR_HOOK
+    if _sanitize_pattern is None or _sanitize_pattern_project_root != current_root:
+        _sanitize_pattern_project_root = current_root
+        _sanitize_pattern = re.compile(
+            re.escape(str(current_root)) + r"[/\\]results[/\\][^\s'\"<>|*?]+"
+        )
+    return _sanitize_pattern
+
 
 def sanitize_text(text: str) -> str:
     """Remove results/ absolute paths from any text.
@@ -224,13 +239,4 @@ def sanitize_text(text: str) -> str:
     """
     if not text:
         return text
-    pattern = re.escape(str(_PROJECT_ROOT_FOR_HOOK)) + r"[/\\]results[/\\][^\s'\"<>|*?]+"
-    return re.sub(pattern, "[结果文件]", text)
-
-
-async def hook_sanitize_output(input_data, tool_use_id, context):
-    """Audit hook that fires on Stop. Actual text sanitization happens in
-    _collect_response before returning to the client; this hook only logs.
-    """
-    _audit.info("SANITIZE hook fired for session %s", input_data.get("session_id", "?"))
-    return {}
+    return _get_sanitize_pattern().sub("[结果文件]", text)

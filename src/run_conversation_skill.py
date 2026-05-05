@@ -104,10 +104,6 @@ async def main(skill_name: str, model: str | None = None, project_name: str | No
         while True:
             skill_done_this_round = False
 
-            def mark_done():
-                nonlocal skill_done_this_round
-                skill_done_this_round = True
-
             try:
                 print()
                 if next_feedback is not None:
@@ -154,7 +150,8 @@ async def main(skill_name: str, model: str | None = None, project_name: str | No
                             print("\n⏸ 中断中...")
                             await client.interrupt()
                         if not interrupted:
-                            print_msg(msg, skill_done_callback=mark_done)
+                            loaded = print_msg(msg)
+                            skill_done_this_round = skill_done_this_round or loaded
                         if isinstance(msg, ResultMessage):
                             if session_id is None:
                                 session_id = msg.session_id

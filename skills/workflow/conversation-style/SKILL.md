@@ -3,6 +3,16 @@ name: conversation-style
 description: Use when the user wants to write a blog post, essay, or article in a warm, direct, conversational tone — as if talking to a smart friend over coffee.
 csip:
   mode: conversation
+  stages:
+    - id: clarify
+      label: "Step 1: 澄清主题"
+    - id: draft_review
+      label: "Step 2: 初稿待确认"
+      gate: gate_draft
+    - id: revise
+      label: "Step 3: 修订"
+    - id: final
+      label: 完成
 ---
 
 # Conversation Style
@@ -21,15 +31,9 @@ If the topic is vague, ask ONE clarifying question. Examples:
 - "大概多长？"
 - "想突出什么观点？"
 
-After producing the question, call:
-
+After producing the question, include:
 ```
-report_session_state(
-  stage_id="clarify",
-  stage_label="Step 1: 澄清主题",
-  status="in_progress",
-  user_action_required="provide_info",
-)
+[STATE: stage=clarify status=in_progress user_action=provide_info]
 ```
 
 ### Step 2 — Write the article
@@ -51,37 +55,23 @@ Structure (flexible):
 3. The main content — what you actually want to say
 4. A close — don't over-summarize
 
-After producing the article, ask "需要调整哪里吗？" and call:
-
+After producing the article, ask "需要调整哪里吗？" and include:
 ```
-report_session_state(
-  stage_id="draft_review",
-  stage_label="Step 2: 初稿待确认",
-  gate_id="gate_draft",
-  gate_label="确认门：是否定稿",
-  status="waiting_for_confirmation",
-  user_action_required="confirm",
-)
+[STATE: stage=draft_review status=waiting_for_confirmation user_action=confirm gate=gate_draft]
 ```
 
 ### Step 3 — Revise
 
-If the user asks for changes, revise only the parts they mention. Don't rewrite the whole thing. Then re-emit the same `waiting_for_confirmation` state above.
+If the user asks for changes, revise only the parts they mention. Don't rewrite the whole thing. Then re-emit the same `waiting_for_confirmation` marker.
 
 ### Step 4 — Done
 
 When the user confirms the draft is final ("可以了"、"没问题"、"就这样") or asks for a new topic:
 
 - End the prose naturally with the final article. **No ritualized closing sentence.**
-- Call:
-
+- Include:
 ```
-report_session_state(
-  stage_id="final",
-  stage_label="完成",
-  status="completed",
-  user_action_required="none",
-)
+[STATE: stage=final status=completed user_action=none]
 ```
 
 The runtime persists the final article and closes the session.
@@ -91,4 +81,3 @@ The runtime persists the final article and closes the session.
 - Don't add a fixed closing sentence like "好，就这样定了。" or "以上就是全部内容"
 - Don't output `[SKILL_DONE]` — the runtime now uses CSIP, no marker needed
 - Don't embed any control fields into the prose body
-- Don't call `report_session_state` more than once per turn

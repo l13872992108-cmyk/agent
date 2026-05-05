@@ -6,8 +6,11 @@ This module handles the per-turn response loop and post-processing:
 - LLM-based clean summary (optional)
 """
 
+import asyncio
 import logging
 import os
+import re
+from dataclasses import dataclass
 from typing import Optional
 
 import httpx
@@ -25,15 +28,79 @@ from security import sanitize_text
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Clean summary
+# CSIP [STATE: ...] marker parser
 # ---------------------------------------------------------------------------
 
-_ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+STATE_MARKER_RE = re.compile(
+    r'\[STATE:\s*stage=(\S+)\s+status=(\S+)\s+user_action=(\S+)(?:\s+gate=(\S+))?\]'
+)
+
+def parse_state_marker(output: str) -> dict | None:
+    """Parse [STATE: ...] marker from Claude output. Returns dict or None."""
+    match = STATE_MARKER_RE.search(output)
+    if not match:
+        return None
+    return {
+        "stage_id": match.group(1),
+        "status": match.group(2),
+        "user_action": match.group(3),
+        "gate_id": match.group(4),
+    }
+
+def strip_marker(output: str) -> str:
+    """Remove [STATE: ...] marker from output text."""
+    return STATE_MARKER_RE.sub("", output).strip()
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+TIMEOUT_MESSAGE = "请求超时，LLM 响应未完成。"
+
+
+@dataclass
+class SummaryConfig:
+    """Configuration for clean summary generation.
+
+    Attributes:
+        api_key: Anthropic API key (overrides ANTHROPIC_API_KEY env var)
+        auth_token: Alternative auth token (ANTHROPIC_AUTH_TOKEN env var fallback)
+        base_url: API base URL (defaults to api.anthropic.com or minimaxi.com)
+        model: Model for summary generation (defaults to SUMMARY_MODEL env var)
+        timeout: HTTP request timeout in seconds (default 30)
+        max_tokens: Max tokens for summary (default 512)
+    """
+    api_key: str = ""
+    auth_token: str = ""
+    base_url: str = ""
+    model: str = ""
+    timeout: float = 30.0
+    max_tokens: int = 512
+
+    @classmethod
+    def from_env(cls) -> "SummaryConfig":
+        """Construct config from environment variables."""
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+        auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN", "")
+        base_url = os.environ.get("ANTHROPIC_BASE_URL", "")
+        model = os.environ.get("SUMMARY_MODEL", "claude-sonnet-4-6")
+        enabled = os.environ.get("SUMMARY_ENABLED", "true").lower() in ("true", "1", "yes")
+        timeout = float(os.environ.get("SUMMARY_TIMEOUT", "30"))
+        max_tokens = int(os.environ.get("SUMMARY_MAX_TOKENS", "512"))
+        if not enabled:
+            timeout = -1  # signals disabled
+        return cls(
+            api_key=api_key,
+            auth_token=auth_token,
+            base_url=base_url,
+            model=model,
+            timeout=timeout,
+            max_tokens=max_tokens,
+        )
+
+
 _ANTHROPIC_BASE = os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
-_ANTHROPIC_AUTH_TOKEN = os.environ.get("ANTHROPIC_AUTH_TOKEN", "")
 _MINIMAX_BASE = os.environ.get("ANTHROPIC_BASE_URL", "https://api.minimaxi.com/anthropic/")
-_SUMMARY_MODEL = os.environ.get("SUMMARY_MODEL", "claude-sonnet-4-6")
-_SUMMARY_ENABLED = os.environ.get("SUMMARY_ENABLED", "true").lower() in ("true", "1", "yes")
 
 _SUMMARY_PROMPT = """你是一个专业的研究报告编辑。请将以下原始输出精炼为一段面向终端用户的结论文本。
 
@@ -52,33 +119,40 @@ _SUMMARY_PROMPT = """你是一个专业的研究报告编辑。请将以下原�
 """
 
 
-async def _generate_clean_summary(raw_output: str, model: Optional[str] = None) -> str:
+async def _generate_clean_summary(raw_output: str, model: Optional[str] = None, config: Optional[SummaryConfig] = None) -> str:
     """Generate a clean summary from raw skill output using a direct API call.
 
-    Uses the same credentials as the main skill run (ANTHROPIC_API_KEY or
-    ANTHROPIC_AUTH_TOKEN + ANTHROPIC_BASE_URL). Falls back to raw output on
-    any error, so it never blocks the response.
+    Args:
+        raw_output: The raw skill output text
+        model: Override model (optional)
+        config: SummaryConfig instance. If None, loads from environment via SummaryConfig.from_env().
+
+    Falls back to raw output on any error, so it never blocks the response.
     """
-    if not _SUMMARY_ENABLED:
+    if config is None:
+        config = SummaryConfig.from_env()
+
+    # Disabled via env
+    if config.timeout < 0:
         return raw_output
 
-    if _ANTHROPIC_KEY:
-        auth_token = _ANTHROPIC_KEY
-        base_url = _ANTHROPIC_BASE
+    if config.api_key:
+        auth_token = config.api_key
+        base_url = config.base_url or _ANTHROPIC_BASE
         logger.info("[SUMMARY] Using ANTHROPIC_API_KEY with base=%s", base_url)
-    elif _ANTHROPIC_AUTH_TOKEN:
-        auth_token = _ANTHROPIC_AUTH_TOKEN
-        base_url = _MINIMAX_BASE
+    elif config.auth_token:
+        auth_token = config.auth_token
+        base_url = config.base_url or _MINIMAX_BASE
         logger.info("[SUMMARY] Using ANTHROPIC_AUTH_TOKEN with base=%s", base_url)
     else:
         logger.warning("[SUMMARY] No API credentials found, returning raw output")
         return raw_output
 
-    resolved_model = model or _SUMMARY_MODEL
+    resolved_model = model or config.model or "claude-sonnet-4-6"
     prompt = _SUMMARY_PROMPT.format(raw_output=raw_output[:8000])
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=config.timeout) as client:
             resp = await client.post(
                 f"{base_url.rstrip('/')}/v1/messages",
                 headers={
@@ -89,7 +163,7 @@ async def _generate_clean_summary(raw_output: str, model: Optional[str] = None) 
                 },
                 json={
                     "model": resolved_model,
-                    "max_tokens": 512,
+                    "max_tokens": config.max_tokens,
                     "messages": [{"role": "user", "content": prompt}],
                 },
             )
@@ -124,7 +198,16 @@ def _append_chunk(chunks: list[str], text: str) -> None:
     chunks.append(normalized)
 
 
-async def _collect_response(client: ClaudeSDKClient, capture: csip._CsipCapture) -> dict:
+async def _collect_response(client: ClaudeSDKClient, capture: csip._CsipCapture, timeout: Optional[int] = None) -> dict:
+    """Collect streaming response from SDK client with optional timeout.
+
+    Args:
+        client: connected ClaudeSDKClient
+        capture: _CsipCapture instance for CSIP state
+        timeout: seconds to wait before raising TimeoutError. None uses config default (300s).
+    """
+    from config import get_request_timeout
+
     chunks: list[str] = []
     skill_loaded = False
     session_id: Optional[str] = None
@@ -136,28 +219,37 @@ async def _collect_response(client: ClaudeSDKClient, capture: csip._CsipCapture)
     tool_count = 0
     logger.info("[RESPONSE collect start] waiting for messages...")
 
-    async for msg in client.receive_response():
-        msg_count += 1
-        if isinstance(msg, AssistantMessage):
-            for block in msg.content:
-                if isinstance(block, TextBlock):
-                    text_chunk_count += 1
-                    _append_chunk(chunks, block.text)
-                elif isinstance(block, ToolUseBlock):
-                    tool_count += 1
-                    logger.info("[RESPONSE tool] name=%s input_keys=%s", block.name, list((block.input or {}).keys()))
-                    if block.name == "Skill":
-                        skill_loaded = True
-        elif isinstance(msg, ResultMessage):
-            result_text = msg.result or ""
-            _append_chunk(chunks, result_text)
-            session_id = msg.session_id
-            duration_ms = msg.duration_ms
-            cost_usd = msg.total_cost_usd
-            logger.info(
-                "[RESPONSE result] session_id=%s duration_ms=%s cost_usd=%s",
-                session_id, duration_ms, cost_usd,
-            )
+    async def _consume_stream():
+        nonlocal msg_count, text_chunk_count, tool_count, session_id, duration_ms, cost_usd, skill_loaded
+        async for msg in client.receive_response():
+            msg_count += 1
+            if isinstance(msg, AssistantMessage):
+                for block in msg.content:
+                    if isinstance(block, TextBlock):
+                        text_chunk_count += 1
+                        _append_chunk(chunks, block.text)
+                    elif isinstance(block, ToolUseBlock):
+                        tool_count += 1
+                        logger.info("[RESPONSE tool] name=%s input_keys=%s", block.name, list((block.input or {}).keys()))
+                        if block.name == "Skill":
+                            skill_loaded = True
+            elif isinstance(msg, ResultMessage):
+                result_text = msg.result or ""
+                _append_chunk(chunks, result_text)
+                session_id = msg.session_id
+                duration_ms = msg.duration_ms
+                cost_usd = msg.total_cost_usd
+                logger.info(
+                    "[RESPONSE result] session_id=%s duration_ms=%s cost_usd=%s",
+                    session_id, duration_ms, cost_usd,
+                )
+
+    effective_timeout = timeout if timeout is not None else get_request_timeout()
+    try:
+        await asyncio.wait_for(_consume_stream(), timeout=effective_timeout)
+    except asyncio.TimeoutError:
+        logger.error("[RESPONSE timeout] exceeded %ds — raising TimeoutError", effective_timeout)
+        raise
 
     logger.info(
         "[RESPONSE collect end] msgs=%d text_chunks=%d tools=%d total_text_len=%d",
@@ -167,7 +259,27 @@ async def _collect_response(client: ClaudeSDKClient, capture: csip._CsipCapture)
     message = "\n".join(chunks).strip()
     message = sanitize_text(message)
 
-    if capture.state is not None and capture.validation_error is None:
+    # Option B: parse [STATE: ...] marker first (takes precedence over MCP capture)
+    marker_state = parse_state_marker(message)
+    if marker_state:
+        message = strip_marker(message)
+        session_state = {
+            "stage_id": marker_state["stage_id"],
+            "stage_label": None,
+            "gate_id": marker_state["gate_id"],
+            "gate_label": None,
+            "status": marker_state["status"],
+            "user_action_required": marker_state["user_action"],
+            "blocking_reason": None,
+            "summary": None,
+            "is_final": marker_state["status"] == "completed",
+        }
+        protocol_compliance = "structured"
+        logger.info(
+            "[CSIP Option B marker] status=%s stage_id=%s gate_id=%s",
+            session_state.get("status"), session_state.get("stage_id"), session_state.get("gate_id"),
+        )
+    elif capture.state is not None and capture.validation_error is None:
         session_state = capture.state
         protocol_compliance = "structured"
         logger.info(
@@ -179,7 +291,7 @@ async def _collect_response(client: ClaudeSDKClient, capture: csip._CsipCapture)
             logger.warning("CSIP validation failed: %s", capture.validation_error)
         session_state = csip._default_session_state()
         protocol_compliance = "unstructured"
-        logger.info("[CSIP unstructured] no valid state captured")
+        logger.info("[CSIP unstructured] no marker, no capture")
 
     done = session_state["status"] == "completed"
 

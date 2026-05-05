@@ -1,12 +1,104 @@
 """CSIP protocol implementation: capture, validation, and MCP server."""
 
 import logging
+import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
+
+import yaml
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from config import build_agent_options
+
+
+# ---------------------------------------------------------------------------
+# Stage manifest parser (Option B)
+# ---------------------------------------------------------------------------
+
+
+def parse_skills_stages(frontmatter: dict) -> list[dict]:
+    """Extract csip.stages[] from SKILL.md frontmatter. Returns [] if not Option B."""
+    csip = frontmatter.get("csip", {})
+    stages = csip.get("stages", [])
+    return [
+        {
+            "id": s["id"],
+            "label": s.get("label", s["id"]),
+            "gate": s.get("gate"),
+        }
+        for s in stages
+    ]
+
+
+def is_option_b(frontmatter: dict) -> bool:
+    """Check if skill uses Option B (has csip.stages[])."""
+    return "stages" in frontmatter.get("csip", {})
+
+
+STAGE_MANIFEST_TEMPLATE = """You are executing the {skill_name} skill.
+Stages (in order):
+{stage_list}
+
+IMPORTANT: After every assistant turn, include a state marker in your output:
+[STATE: stage=<current_stage_id> status=<status> user_action=<action> gate=<gate_id>]
+
+The Runtime reads the marker and reports state to the client directly.
+"""
+
+
+def build_stage_manifest_prompt(skill_name: str, stages: list[dict]) -> str:
+    """Build stage manifest prompt from skill name and stages list."""
+    stage_lines = []
+    for i, stage in enumerate(stages, 1):
+        gate_part = f" [gate: {stage['gate']}]" if stage["gate"] else ""
+        stage_lines.append(f"{i}. {stage['id']} — {stage['label']}{gate_part}")
+    stage_list = "\n".join(stage_lines)
+    return STAGE_MANIFEST_TEMPLATE.format(skill_name=skill_name, stage_list=stage_list)
+
+def _parse_frontmatter(skill_content: str) -> dict:
+    """Parse YAML frontmatter from SKILL.md content."""
+    match = re.match(r'^---\n(.*?)\n---', skill_content, re.DOTALL)
+    if not match:
+        return {}
+    return yaml.safe_load(match.group(1)) or {}
+
+
+def _extract_body(skill_content: str) -> str:
+    """Extract content after frontmatter."""
+    match = re.match(r'^---\n.*?\n---\n', skill_content, re.DOTALL)
+    if match:
+        return skill_content[match.end():]
+    return skill_content
+
+
+def _build_skill_prompt(
+    skill_name: str,
+    topic: str,
+    workspace_dir: str,
+) -> str:
+    """Build the full skill prompt with stage manifest (Option B) or raw SKILL.md.
+
+    Reads SKILL.md from workspace_dir/.claude/skills/{skill_name}/SKILL.md.
+    If Option B (csip.stages[] present), prepends stage manifest + SKILL.md body.
+    Otherwise returns simple query prompt.
+    """
+    skill_path = Path(workspace_dir) / ".claude" / "skills" / skill_name / "SKILL.md"
+    if not skill_path.exists():
+        return f"Use the {skill_name} skill to: {topic}"
+
+    content = skill_path.read_text()
+    frontmatter = _parse_frontmatter(content)
+    stages = parse_skills_stages(frontmatter)
+
+    if is_option_b(frontmatter):
+        manifest = build_stage_manifest_prompt(skill_name, stages)
+        body = _extract_body(content)
+        return f"{manifest}\n\n{body}\n\nUse the {skill_name} skill to: {topic}"
+    else:
+        return f"Use the {skill_name} skill to: {topic}"
+
 
 logger = logging.getLogger(__name__)
 

@@ -16,7 +16,8 @@ _sessions_lock = asyncio.Lock()
 
 
 def get_session(session_id: str) -> Optional[dict]:
-    return _sessions.get(session_id)
+    entry = _sessions.get(session_id)
+    return dict(entry) if entry is not None else None
 
 
 def list_sessions() -> list[dict]:
@@ -35,17 +36,34 @@ async def close_session(session_id: str) -> bool:
     async with _sessions_lock:
         if session_id not in _sessions:
             return False
-        _sessions[session_id]["status"] = "closed"
         del _sessions[session_id]
         return True
 
 
-def _store_session(session_id: str, data: dict) -> None:
-    """Store or update a session (called from runner_adapter)."""
-    _sessions[session_id] = data
+async def store_session_async(session_id: str, data: dict) -> None:
+    """Thread-safe session store — for brand new sessions only.
+
+    Deprecated: use update_session(session_id, data, upsert=True) instead.
+    """
+    await update_session(session_id, data, upsert=True)
 
 
-async def _cleanup_expired_sessions() -> int:
+async def update_session(session_id: str, updates: dict, upsert: bool = False) -> bool:
+    """Atomically update specific fields of an existing session.
+
+    Returns True if session existed and was updated, False otherwise.
+    When upsert=True, creates the session if it doesn't exist.
+    """
+    async with _sessions_lock:
+        if session_id not in _sessions:
+            if upsert:
+                _sessions[session_id] = updates
+            return False
+        _sessions[session_id].update(updates)
+        return True
+
+
+async def cleanup_expired_sessions() -> int:
     """Remove completed/closed sessions older than SESSION_TTL_HOURS.
 
     Returns the number of sessions evicted.

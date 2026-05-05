@@ -226,14 +226,15 @@ def test_run_skill_uses_fresh_client_and_stores_workspace_dir(tmp_path):
 
     mock_client = MagicMock()
     mock_client.query = AsyncMock()
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
     options = object()
+
+    async def mock_get_pooled(project_name, model, opts):
+        return mock_client, MagicMock(), model
 
     with patch("api.runner_adapter.check_prompt_injection"), \
          patch("api.runner_adapter._provision_session_dir", return_value=(provisional_dir, "prov1234")), \
          patch("api.runner_adapter.csip._build_options", return_value=options) as mock_build_options, \
-         patch("api.runner_adapter.ClaudeSDKClient", return_value=mock_client) as MockSDK, \
+         patch("api.runner_adapter.pool._get_pooled_client", side_effect=mock_get_pooled), \
          patch("api.runner_adapter.chat_mod._collect_response", new=AsyncMock(return_value={
              "message": "working",
              "session_id": "sdk-session",
@@ -247,7 +248,6 @@ def test_run_skill_uses_fresh_client_and_stores_workspace_dir(tmp_path):
     assert result["session_id"] == "sdk-session"
     mock_build_options.assert_called_once()
     assert mock_build_options.call_args.kwargs["cwd_override"] == str(workspace_dir)
-    MockSDK.assert_called_once_with(options=options)
     mock_client.query.assert_awaited_once_with("Use the datavibe skill to: research topic")
     assert session_mod._sessions["sdk-session"]["workspace_dir"] == str(workspace_dir)
     assert session_mod._sessions["sdk-session"]["created_at"].tzinfo == timezone.utc
@@ -270,13 +270,14 @@ def test_chat_uses_stored_workspace_dir(tmp_path):
 
     mock_client = MagicMock()
     mock_client.query = AsyncMock()
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
     options = object()
+
+    async def mock_get_pooled(project_name, model, opts):
+        return mock_client, MagicMock(), model
 
     with patch("api.runner_adapter.check_prompt_injection"), \
          patch("api.runner_adapter.csip._build_options", return_value=options) as mock_build_options, \
-         patch("api.runner_adapter.ClaudeSDKClient", return_value=mock_client), \
+         patch("api.runner_adapter.pool._get_pooled_client", side_effect=mock_get_pooled), \
          patch("api.runner_adapter.chat_mod._collect_response", new=AsyncMock(return_value={
              "message": "next",
              "session_id": "sess-123",

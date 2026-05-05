@@ -11,6 +11,12 @@ from typing import Any, Optional
 
 from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 
+
+class ProjectNotFoundError(ValueError):
+    """Raised when a project directory does not exist."""
+
+_REQUEST_TIMEOUT_SECONDS = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "300"))
+
 from mcp_servers.qwen_search import build_qwen_search_server
 from security import (
     hook_protect_sensitive_files,
@@ -20,7 +26,6 @@ from security import (
     hook_audit_post_tool,
     hook_log_tool_failure,
     hook_session_stop,
-    hook_sanitize_output,
 )
 
 # ---------------------------------------------------------------------------
@@ -38,15 +43,19 @@ _QWEN_SEARCH_TOOL_NAME = os.environ.get("QWEN_SEARCH_TOOL_NAME", "mcp__qwen_sear
 _metadata_cache: dict[str, Optional[str]] = {}
 
 
+def get_request_timeout() -> int:
+    return _REQUEST_TIMEOUT_SECONDS
+
+
 def get_project_root() -> Path:
-    """Return the repository root (the directory that contains src/, skills_lib/, etc.)."""
+    """Return the repository root (the directory that contains src/, project_meta/, etc.)."""
     return _REPO_ROOT
 
 
 def refresh_metadata_cache() -> None:
     """Reload metadata.toml into the process cache. Call after project regeneration."""
     global _metadata_cache
-    metadata_file = _REPO_ROOT / "skills_lib" / "metadata.toml"
+    metadata_file = _REPO_ROOT / "project_meta" / "metadata.toml"
     if not metadata_file.exists():
         _metadata_cache = {}
         return
@@ -74,12 +83,12 @@ def resolve_project_cwd(project_name: Optional[str] = None) -> Path:
     """Resolve the working directory for a skill run.
 
     Raises:
-        ValueError: If the requested project directory does not exist.
+        ProjectNotFoundError: If the requested project directory does not exist.
     """
     if project_name:
         runner_cwd = _REPO_ROOT / "projects" / project_name
         if not runner_cwd.exists():
-            raise ValueError(f"项目目录不存在: {runner_cwd}")
+            raise ProjectNotFoundError(f"项目目录不存在: {runner_cwd}")
         return runner_cwd
     return _REPO_ROOT
 
@@ -115,16 +124,16 @@ def build_agent_options(
     qwen_enabled = qwen_server is not None
 
     allowed_tools = ["Skill", "Read", "Bash"]
-    if not qwen_enabled:
-        allowed_tools.extend(["WebSearch", "WebFetch"])
+    disallowed_tools = ["Write", "Edit"]
+
     if qwen_enabled:
+        # Native WebSearch/WebFetch disabled when qwen is available
+        disallowed_tools.extend(["WebSearch", "WebFetch"])
         allowed_tools.append(_QWEN_SEARCH_TOOL_NAME)
+    else:
+        allowed_tools.extend(["WebSearch", "WebFetch"])
     if extra_allowed_tools:
         allowed_tools.extend(extra_allowed_tools)
-
-    disallowed_tools = ["Write", "Edit"]
-    if qwen_enabled:
-        disallowed_tools.extend(["WebSearch", "WebFetch"])
 
     mcp_servers: dict[str, Any] = {}
     if qwen_server:
@@ -156,7 +165,7 @@ def build_agent_options(
                 HookMatcher(hooks=[hook_detect_injection]),
             ],
             "Stop": [
-                HookMatcher(hooks=[hook_session_stop, hook_sanitize_output]),
+                HookMatcher(hooks=[hook_session_stop]),
             ],
         },
         model=resolved_model,

@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from config import get_project_root as _project_root
+from config import get_project_root
 import constants
+
+logger = logging.getLogger(__name__)
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +96,7 @@ def _media_type(filename: str) -> str:
 # ---------------------------------------------------------------------------
 
 @dataclass
-class _ResourceEntry:
+class ResourceEntry:
     role: str
     path: Path
     session_id: str
@@ -111,7 +113,7 @@ class _ResourceEntry:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> Optional["_ResourceEntry"]:
+    def from_dict(cls, data: dict) -> Optional["ResourceEntry"]:
         """Deserialize from JSON dict, validating path is inside RESULTS_DIR.
 
         Returns None if path escapes RESULTS_DIR (path traversal attempt).
@@ -164,7 +166,7 @@ def _load_registry() -> None:
     try:
         data = _json.loads(registry_file.read_text(encoding="utf-8"))
         for rid, entry_data in data.items():
-            entry = _ResourceEntry.from_dict(entry_data)
+            entry = ResourceEntry.from_dict(entry_data)
             if entry is not None:
                 _get_resources()[rid] = entry
         logger.info("[REGISTRY loaded] entries=%d", len(_get_resources()))
@@ -268,7 +270,7 @@ def register_file_resource(
     shutil.copy2(source_path, dest_path)
 
     resource_id = _make_resource_id(session_id, source_path.name)
-    _get_resources()[resource_id] = _ResourceEntry(
+    _get_resources()[resource_id] = ResourceEntry(
         role=role,
         path=dest_path,
         session_id=session_id,
@@ -281,8 +283,8 @@ def register_file_resource(
     return resource_id
 
 
-def get_resource_entry(resource_id: str) -> Optional[_ResourceEntry]:
-    """Return the _ResourceEntry for a resource_id, or None if not found."""
+def get_resource_entry(resource_id: str) -> Optional[ResourceEntry]:
+    """Return the ResourceEntry for a resource_id, or None if not found."""
     return _get_resources().get(resource_id)
 
 
@@ -368,14 +370,6 @@ def list_session_resources(session_id: str) -> list[dict]:
     return []
 
 
-def _get_project_root() -> Path:
-    """Return project root.
-
-    Tests patch api.config.get_project_root directly.
-    """
-    return _project_root()
-
-
 def save_result(
     session_id: str, text: str, artifacts: Optional[list] = None
 ) -> tuple[str, _ResultResources]:
@@ -402,7 +396,8 @@ def save_result(
                         result.artifacts.append(rid)
 
     # Extract and replace paths in text
-    project_root = _get_project_root()
+    from config import get_project_root
+    project_root = get_project_root()
     file_paths = sorted(
         _extract_file_paths(text, project_root),
         key=lambda p: len(str(p)),
@@ -422,7 +417,7 @@ def save_result(
         rid = register_file_resource(session_id, fp, role="attachment", save=False)
         if rid and rid not in result.attachments:
             result.attachments.append(rid)
-        text = text.replace(str(fp), f"resource://{rid}")
+            text = text.replace(str(fp), f"resource://{rid}")
 
     _save_registry()
     return text, result

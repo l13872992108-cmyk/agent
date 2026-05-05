@@ -81,11 +81,12 @@ class TestSessionsEndpoints:
         assert resp.status_code == 404
 
     def test_list_sessions_with_data(self, client):
-        """Sessions stored via _store_session are returned by the list endpoint."""
-        from api.session import _store_session
+        """Sessions stored via store_session_async are returned by the list endpoint."""
+        import asyncio
+        from api.session import store_session_async
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc)
-        _store_session("sess_test_1", {
+        asyncio.run(store_session_async("sess_test_1", {
             "skill_name": "datavibe",
             "project_name": "radar",
             "model": "claude-sonnet-4-6",
@@ -93,7 +94,7 @@ class TestSessionsEndpoints:
             "last_active_at": now,
             "status": "active",
             "session_state": None,
-        })
+        }))
         resp = client.get("/api/v1/sessions")
         assert resp.status_code == 200
         sessions = resp.json()["sessions"]

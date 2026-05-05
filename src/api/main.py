@@ -28,6 +28,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 load_dotenv(_src.parent / ".env")
 
+from config import ProjectNotFoundError
 from api.models import (
     ArtifactInfo,
     ChatRequest,
@@ -61,19 +62,19 @@ app_logger = logging.getLogger("api.main")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup: regenerate projects/, run initial cleanup, start background tasks."""
-    from generate_projects import regenerate_all
+    from generate_projects import regenerate_all, LambdaConfirmator
     from api.results import cleanup_expired_results
-    from api.session import _cleanup_expired_sessions
+    from api.session import cleanup_expired_sessions
 
     try:
-        await asyncio.to_thread(regenerate_all, clean=True)
+        await asyncio.to_thread(regenerate_all, clean=True, confirmator=LambdaConfirmator(True))
     except Exception as exc:
         print(f"[projects] regeneration warning: {exc}", file=sys.stderr)
 
     # Run initial cleanup on startup (evict stale results/sessions from previous runs)
     try:
         cleanup_expired_results()
-        await _cleanup_expired_sessions()
+        await cleanup_expired_sessions()
     except Exception as exc:
         print(f"[cleanup] startup cleanup warning: {exc}", file=sys.stderr)
 
@@ -86,18 +87,20 @@ async def lifespan(app: FastAPI):
         await cleanup_task
     except asyncio.CancelledError:
         pass
+    from api.pool import _close_pool
+    await _close_pool()
 
 
 async def _background_cleanup() -> None:
     """Periodically evict expired results and sessions."""
     from api.results import cleanup_expired_results
-    from api.session import _cleanup_expired_sessions
+    from api.session import cleanup_expired_sessions
 
     while True:
         await asyncio.sleep(3600)  # 1 hour
         try:
             cleanup_expired_results()
-            await _cleanup_expired_sessions()
+            await cleanup_expired_sessions()
         except Exception as exc:
             app_logger.warning("[cleanup] background cleanup error: %s", exc)
 
@@ -223,6 +226,8 @@ async def _run_handler(
             topic=req.topic,
             project_name=project_name,
         )
+    except ProjectNotFoundError as e:
+        raise _http_error(404, str(e), request_id)
     except ValueError as e:
         raise _http_error(400, str(e), request_id)
     except Exception as e:
