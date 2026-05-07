@@ -137,15 +137,15 @@ CSIP_TOOL_SCHEMA: dict[str, Any] = {
             "description": "Opaque skill-defined stage identifier (e.g. 'outline_review', 'stage_2', '3.5').",
         },
         "stage_label": {
-            "type": "string",
+            "type": ["string", "null"],
             "description": "Optional human display label (e.g. 'Stage 2: 研究大纲').",
         },
         "gate_id": {
-            "type": "string",
-            "description": "Opaque skill-defined gate identifier; omit when not at a gate.",
+            "type": ["string", "null"],
+            "description": "Opaque skill-defined gate identifier; omit (or pass null) when not at a gate.",
         },
         "gate_label": {
-            "type": "string",
+            "type": ["string", "null"],
             "description": "Optional human display label for the gate.",
         },
         "status": {
@@ -159,11 +159,11 @@ CSIP_TOOL_SCHEMA: dict[str, Any] = {
             "description": "Hint to clients about the next required user action.",
         },
         "blocking_reason": {
-            "type": "string",
+            "type": ["string", "null"],
             "description": "Short machine code when status is 'blocked' (e.g. 'knowledge_base_no_results').",
         },
         "summary": {
-            "type": "string",
+            "type": ["string", "null"],
             "description": "Optional one-line machine-friendly summary of the current state.",
         },
         "artifacts": {

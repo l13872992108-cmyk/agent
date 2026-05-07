@@ -22,3 +22,4 @@ results
 *.log
 *.log.*
 docs/superpowers/*
+.playwright-cli/

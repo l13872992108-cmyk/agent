@@ -59,7 +59,12 @@ async def update_session(session_id: str, updates: dict, upsert: bool = False) -
             if upsert:
                 _sessions[session_id] = updates
             return False
+        # DEBUG: log before and after session_state changes
+        before_state = _sessions[session_id].get("session_state")
         _sessions[session_id].update(updates)
+        after_state = _sessions[session_id].get("session_state")
+        if before_state != after_state:
+            logger.info("[DEBUG] session_id=%s session_state updated: %s -> %s", session_id, before_state, after_state)
         return True
 
 

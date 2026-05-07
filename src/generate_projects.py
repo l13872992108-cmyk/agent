@@ -4,20 +4,12 @@ projects/ 目录自动生成脚本。
 根据 project_meta/metadata.toml 定义，自动在 projects/ 下创建项目目录，
 软链 .claude/CLAUDE.md 和 .claude/skills/* 到 skills/ 源文件。
 
-Usage:
-    uv run src/generate_projects.py                    # 生成全部
-    uv run src/generate_projects.py --project agent-skill-demo  # 只生成指定项目
-    uv run src/generate_projects.py --clean            # 先删除 projects/ 再重建
-    uv run src/generate_projects.py --dry-run           # 只打印操作，不实际创建
-
 Requires: Python 3.12+
 """
 
-import argparse
 import logging
 import os
 import shutil
-import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -29,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Confirmator protocol (CLI/API seam extraction)
+# Confirmator protocol
 # ---------------------------------------------------------------------------
 
 class Confirmator(ABC):
@@ -41,14 +33,6 @@ class Confirmator(ABC):
         ...
 
 
-class IoConfirmator(Confirmator):
-    """Interactive confirmator for CLI use — reads from stdin."""
-
-    def confirm(self, message: str) -> bool:
-        reply = input(f"{message} (Y/n) ").strip().lower()
-        return reply in ("y", "yes", "")
-
-
 class LambdaConfirmator(Confirmator):
     """No-op confirmator for API use — always returns True."""
 
@@ -56,6 +40,7 @@ class LambdaConfirmator(Confirmator):
         self._always_yes = always_yes
 
     def confirm(self, message: str) -> bool:
+        _ = message  # unused in non-interactive mode
         return self._always_yes
 
 
@@ -140,15 +125,17 @@ def generate_project(
 
 
 def regenerate_all(clean: bool = False, dry_run: bool = False, project: str | None = None, confirmator: Confirmator | None = None) -> None:
-    """重新生成 projects/ 目录。供 CLI 和 API lifespan 共用。
+    """重新生成 projects/ 目录。
 
     Args:
         clean: 先删除 projects/ 再重建
         dry_run: 只打印操作，不实际创建
         project: 只生成指定项目
-        confirmator: Confirmation handler. IoConfirmator for CLI, LambdaConfirmator for API.
-                     If None, uses IoConfirmator (interactive CLI behavior).
+        confirmator: Confirmation handler. Must be provided; use LambdaConfirmator(True) for non-interactive use.
     """
+    if confirmator is None:
+        raise ValueError("confirmator is required; use LambdaConfirmator(True)")
+
     project_meta = get_project_meta_root()
     metadata_file = project_meta / "metadata.toml"
     projects_root = get_projects_root()
@@ -169,8 +156,6 @@ def regenerate_all(clean: bool = False, dry_run: bool = False, project: str | No
         target_projects = projects
 
     if clean and projects_root.exists() and not dry_run:
-        if confirmator is None:
-            confirmator = IoConfirmator()
         if not confirmator.confirm(f"将删除 {get_projects_root()}，确认？"):
             logger.info("已取消")
             return
@@ -191,38 +176,3 @@ def regenerate_all(clean: bool = False, dry_run: bool = False, project: str | No
         )
 
     logger.info("完成")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="根据 metadata.toml 生成 projects/ 目录")
-    parser.add_argument(
-        "--project",
-        help="只生成指定项目（默认生成全部）",
-    )
-    parser.add_argument(
-        "--clean",
-        action="store_true",
-        help="先删除 projects/ 再重建",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="只打印操作，不实际创建",
-    )
-    args = parser.parse_args()
-
-    if args.clean and not args.dry_run:
-        confirm = input(f"将删除 {get_projects_root()}，确认？(Y/n) ").strip().lower()
-        if confirm not in ("y", "yes", ""):
-            print("已取消")
-            return
-
-    try:
-        regenerate_all(clean=args.clean, dry_run=args.dry_run, project=args.project)
-    except RuntimeError as exc:
-        print(f"错误: {exc}")
-        sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()

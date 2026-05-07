@@ -183,7 +183,7 @@ Stage 7: 报告后行动层
 
 ## Stage 3.5：查询问题句生成 → YS 知识库查询 → 原始结果接收
 
-**目标：** 把已确认的网络假设翻译成自然语言问题，通过 `ysinsight-knowledge-qa` skill 查询 YS 内部社媒知识库，拿回原始内容后交给 Stage 4 分析。
+**目标：** 把已确认的网络假设翻译成自然语言问题，通过 `ysinsight-knowledge-qa` skill 查询 YS 内部社媒知识库（database指定使用通用社媒知识库），拿回原始内容后交给 Stage 4 分析。
 
 **调用方式：** 使用 `ysinsight-knowledge-qa` skill 执行查询。
 
@@ -415,6 +415,14 @@ Stage 7: 报告后行动层
 - 风险与不确定性区
 - 下一步行动入口
 
+**HTML 文件生成步骤（必须执行）：**
+1. 先用 Bash tool 执行 `mkdir -p output` 确保 output 目录存在
+2. 用 Write tool 将完整 HTML 内容写入 `output/report.html`
+3. 在 `report_session_state` 调用的 `artifacts` 字段中以如下格式报告 HTML 文件路径：
+   ```json
+   {"type": "file", "path": "output/report.html"}
+   ```
+
 **NEVER 在最终报告中：**
 - 用「研究表明」掩盖证据层级——应说「网络信源显示（暂定）」或「UGC 中高频出现」
 - 把建议写成好像有证据支持，但实际上只是推断——建议必须注明其依据层级
@@ -455,6 +463,21 @@ Stage 7: 报告后行动层
   ```
 - **NEVER** 在 Gate 4 未确认前调用 `status="completed"`
 - **NEVER** 在正文里输出 `[SKILL_DONE]` 或「好，就这样定了。」
+
+---
+
+### 强制落盘规则（适用于任何 `status=completed` 之前）
+
+任何路径下输出 `[STATE: ... status=completed ...]` 之前，**必须**用 Write tool 在工作目录下写入 `final_report.md`：
+
+- **路径**：相对路径 `final_report.md`（即 cwd 根，不放 `output/` 子目录）
+- **内容**：本次研究累积的完整 markdown 报告（包含已完成的 Stage 4 / 5 / 6 内容；fallback 路径下也要写，但要明确标注降级缘由 + 数据缺口）
+- **顺序**：先 Write 落盘 → 后输出正文与 marker；不能先 marker 后 Write
+- **正常路径**：内容应当至少包括 Stage 6 最终报告全文（综合发现、含义与判断、风险、建议行动）
+- **fallback 路径**（例：Gate 3.5 选 A 跳过、知识库全空、Gate 4 用户确认提前打包）：内容应当包含到目前为止可写的所有 Stage 输出，并在文件顶部用一段「研究范围与降级说明」标注哪些 Stage 因 fallback 被跳过、哪些方向因数据缺失结论降级
+- **NEVER** 跳过此步骤——缺失 `final_report.md` 等同于工作流未交付
+
+> 平台说明：API 返回的 `message` 字段会被精简为 3-5 条核心发现，原始完整报告由该文件承载。前端可通过会话 workspace 拿到该文件。
 
 ---
 

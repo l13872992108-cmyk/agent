@@ -12,8 +12,12 @@ Environment:
 import json
 import logging
 import os
+import re
 import time
+from html import unescape
 from typing import Any
+from urllib.parse import quote
+from xml.etree import ElementTree
 
 import httpx
 
@@ -23,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 _DASHSCOPE_API_KEY = os.environ.get("DASHSCOPE_API_KEY", "")
 _DASHSCOPE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/responses"
+_BING_SEARCH_RSS_URL = "https://www.bing.com/search?format=rss&q={query}"
 _DEBUG = os.environ.get("QWEN_SEARCH_DEBUG", "").lower() in ("1", "true", "yes")
 _TOOL_NAME = "web_search"
 _TOOL_DESCRIPTION = (
@@ -89,6 +94,66 @@ def _extract_search_result(data: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+def _strip_html(text: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _extract_bing_results(html_text: str, limit: int = 5) -> list[dict[str, str]]:
+    results: list[dict[str, str]] = []
+    pattern = re.compile(
+        r'<li class="b_algo".*?<h2[^>]*>\s*<a[^>]*href="(?P<url>[^"]+)"[^>]*>(?P<title>.*?)</a>\s*</h2>(?P<body>.*?)</li>',
+        re.DOTALL,
+    )
+    for match in pattern.finditer(html_text):
+        title = _strip_html(match.group("title"))
+        url = unescape(match.group("url"))
+        body = match.group("body")
+        snippet_match = re.search(r"<p[^>]*>(?P<snippet>.*?)</p>", body, re.DOTALL)
+        snippet = _strip_html(snippet_match.group("snippet")) if snippet_match else ""
+        if not title or not url:
+            continue
+        results.append({"title": title, "url": url, "snippet": snippet})
+        if len(results) >= limit:
+            break
+    return results
+
+
+async def _fallback_html_search(query: str) -> str:
+    url = _BING_SEARCH_RSS_URL.format(query=quote(query))
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+        )
+    }
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        resp = await client.get(url, headers=headers)
+        resp.raise_for_status()
+        root = ElementTree.fromstring(resp.text)
+
+    results: list[dict[str, str]] = []
+    for item in root.findall("./channel/item")[:5]:
+        title = (item.findtext("title") or "").strip()
+        result_url = (item.findtext("link") or "").strip()
+        snippet = (item.findtext("description") or "").strip()
+        if not title or not result_url:
+            continue
+        results.append({"title": title, "url": result_url, "snippet": snippet})
+
+    if not results:
+        return "Error: search fallback returned no parseable results."
+
+    lines = ["Fallback web search results:"]
+    for i, item in enumerate(results, 1):
+        lines.append(f"{i}. {item['title']}")
+        lines.append(f"   URL: {item['url']}")
+        if item["snippet"]:
+            lines.append(f"   Snippet: {item['snippet']}")
+    return "\n".join(lines)
+
+
 async def _call_qwen_search(query: str) -> str:
     """Call DashScope Responses API with web_search tool."""
     if not _DASHSCOPE_API_KEY:
@@ -113,17 +178,21 @@ async def _call_qwen_search(query: str) -> str:
         )
 
     start = time.monotonic()
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        resp = await client.post(
-            _DASHSCOPE_URL,
-            headers={
-                "Authorization": f"Bearer {_DASHSCOPE_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                _DASHSCOPE_URL,
+                headers={
+                    "Authorization": f"Bearer {_DASHSCOPE_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as exc:
+        logger.warning("[qwen-search] primary provider failed, falling back to Bing HTML search: %s", exc)
+        return await _fallback_html_search(query)
 
     elapsed_ms = (time.monotonic() - start) * 1000
 

@@ -34,6 +34,11 @@ from api.models import (
     ChatRequest,
     ChatResponse,
     ResourceInfo,
+    RunStartRequest,
+    RunStartResponse,
+    RunStatusResponse,
+    RunContinueRequest,
+    RunContinueResponse,
     SessionInfo,
     SessionState,
     SkillRunRequest,
@@ -41,6 +46,14 @@ from api.models import (
 )
 from api.runner_adapter import run_skill, chat
 from api.session import close_session, get_session, list_sessions
+from api.runs import (
+    start_run,
+    continue_run,
+    cancel_run,
+    get_run_status,
+    get_sdk_session_id,
+    RunStatus,
+)
 from api.resource import (
     get_resource_entry,
     get_resource_path,
@@ -51,6 +64,12 @@ from api.resource import (
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(name)-25s %(levelname)-8s %(message)s",
+    stream=sys.stdout,
+)
 
 app_logger = logging.getLogger("api.main")
 
@@ -115,7 +134,7 @@ _rate_limit_storage = os.getenv("RATE_LIMIT_STORAGE_URL", "")  # e.g. redis://lo
 limiter = Limiter(
     key_func=get_remote_address,
     storage_uri=_rate_limit_storage or None,
-    default_limits=["100/minute"],
+    default_limits=["1000/minute"],
 )
 
 # ---------------------------------------------------------------------------
@@ -305,6 +324,13 @@ def _resources_payload(session_id: str) -> dict:
     }
 
 
+def _run_resources_payload(run_id: str) -> Optional[dict]:
+    sdk_session_id = get_sdk_session_id(run_id)
+    if not sdk_session_id:
+        return None
+    return _resources_payload(sdk_session_id)
+
+
 @app.get("/api/v1/sessions/{session_id}/resources")
 @limiter.limit("100/minute")
 async def list_resources_endpoint(request: Request, session_id: str):
@@ -319,6 +345,17 @@ async def get_result_endpoint(request: Request, session_id: str):
     return _resources_payload(session_id)
 
 
+@app.get("/api/v1/runs/{run_id}/resources")
+@limiter.limit("100/minute")
+async def get_run_resources_endpoint(request: Request, run_id: str):
+    """Resolve a run_id to its SDK session and list downloadable resources."""
+    request_id = request.state.request_id
+    payload = _run_resources_payload(run_id)
+    if not payload:
+        raise _http_error(404, f"Run not found: {run_id}", request_id)
+    return payload
+
+
 @app.get("/api/v1/resources/{resource_id}")
 @limiter.limit("100/minute")
 async def download_resource(request: Request, resource_id: str):
@@ -330,15 +367,18 @@ async def download_resource(request: Request, resource_id: str):
             path=entry.path,
             media_type=entry.media_type,
             filename=entry.filename,
+            content_disposition_type="inline" if entry.media_type == "text/html" else "attachment",
         )
     # Fallback paths (post-restart, path-style, reverse-lookup)
     path = get_resource_path(resource_id)
     if not path or not path.exists():
         raise _http_error(404, f"Resource not found: {resource_id}", request_id)
+    mt = _media_type(path.name)
     return FileResponse(
         path=path,
-        media_type=_media_type(path.name),
+        media_type=mt,
         filename=path.name,
+        content_disposition_type="inline" if mt == "text/html" else "attachment",
     )
 
 
@@ -378,6 +418,65 @@ async def delete_session_endpoint(request: Request, session_id: str):
 async def list_sessions_endpoint(request: Request):
     """List all active sessions."""
     return {"sessions": list_sessions()}
+
+
+# ---------------------------------------------------------------------------
+# Runs API (async, stateless — caller manages conversation context)
+# ---------------------------------------------------------------------------
+
+@app.post("/api/v1/runs/{skill_name}/execute", response_model=RunStartResponse, status_code=202)
+@limiter.limit("20/minute")
+async def run_execute(request: Request, skill_name: str, req: RunStartRequest):
+    """Start a skill run in the background. Returns immediately with run_id."""
+    request_id = request.state.request_id
+    app_logger.info("[REQ %s] run_execute skill=%s project=%s", request_id, skill_name, req.project_name)
+    try:
+        result = await start_run(skill_name=skill_name, topic=req.topic, project_name=req.project_name)
+    except Exception as e:
+        app_logger.exception("[REQ %s] unhandled error", request_id)
+        raise _http_error(500, str(e), request_id)
+    return RunStartResponse(run_id=result["run_id"], status=result["status"])
+
+
+@app.get("/api/v1/runs/{run_id}", response_model=RunStatusResponse)
+@limiter.limit("300/minute")
+async def get_run(request: Request, run_id: str):
+    """Poll the status/result of a run."""
+    status = await get_run_status(run_id)
+    if not status:
+        raise _http_error(404, f"Run not found: {run_id}", request.state.request_id)
+    return RunStatusResponse(run_id=run_id, **status)
+
+
+@app.post("/api/v1/runs/{run_id}/continue", response_model=RunContinueResponse, status_code=202)
+@limiter.limit("60/minute")
+async def run_continue(request: Request, run_id: str, req: RunContinueRequest):
+    """Continue an existing run with user feedback."""
+    request_id = request.state.request_id
+    app_logger.info("[REQ %s] run_continue run_id=%s feedback_len=%d", request_id, run_id, len(req.feedback))
+    sdk_session = get_sdk_session_id(run_id)
+    if not sdk_session:
+        raise _http_error(404, f"Run not found: {run_id}", request_id)
+    try:
+        result = await continue_run(run_id=run_id, feedback=req.feedback)
+    except ValueError as e:
+        raise _http_error(404, str(e), request_id)
+    except Exception as e:
+        app_logger.exception("[REQ %s] unhandled error", request_id)
+        raise _http_error(500, str(e), request_id)
+    return RunContinueResponse(run_id=run_id, status=result["status"])
+
+
+@app.delete("/api/v1/runs/{run_id}")
+@limiter.limit("100/minute")
+async def delete_run(request: Request, run_id: str):
+    """Cancel a running or queued run."""
+    request_id = request.state.request_id
+    cancelled = await cancel_run(run_id)
+    if not cancelled:
+        raise _http_error(404, f"Run not found: {run_id}", request_id)
+    app_logger.info("[REQ %s] run cancelled: %s", request_id, run_id)
+    return {"message": "Run cancelled", "run_id": run_id}
 
 
 if __name__ == "__main__":

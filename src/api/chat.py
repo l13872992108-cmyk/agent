@@ -198,13 +198,19 @@ def _append_chunk(chunks: list[str], text: str) -> None:
     chunks.append(normalized)
 
 
-async def _collect_response(client: ClaudeSDKClient, capture: csip._CsipCapture, timeout: Optional[int] = None) -> dict:
+async def _collect_response(
+    client: ClaudeSDKClient,
+    capture: csip._CsipCapture,
+    timeout: Optional[int] = None,
+    project_name: Optional[str] = None,
+) -> dict:
     """Collect streaming response from SDK client with optional timeout.
 
     Args:
         client: connected ClaudeSDKClient
         capture: _CsipCapture instance for CSIP state
-        timeout: seconds to wait before raising TimeoutError. None uses config default (300s).
+        timeout: seconds to wait before raising TimeoutError.
+        project_name: optional project name for project-specific default timeout lookup.
     """
     from config import get_request_timeout
 
@@ -244,7 +250,7 @@ async def _collect_response(client: ClaudeSDKClient, capture: csip._CsipCapture,
                     session_id, duration_ms, cost_usd,
                 )
 
-    effective_timeout = timeout if timeout is not None else get_request_timeout()
+    effective_timeout = timeout if timeout is not None else get_request_timeout(project_name)
     try:
         await asyncio.wait_for(_consume_stream(), timeout=effective_timeout)
     except asyncio.TimeoutError:

@@ -86,3 +86,34 @@ class SessionInfo(BaseModel):
     last_active_at: datetime
     status: str = "active"  # active, completed, closed
     session_state: Optional[SessionState] = None
+
+
+# ---------------------------------------------------------------------------
+# Run models (async, stateless — caller manages conversation context)
+# ---------------------------------------------------------------------------
+
+class RunStartRequest(BaseModel):
+    topic: str = Field(..., max_length=4000, description="用户输入的任务描述")
+    project_name: str = Field(default="datavibe", description="项目名称")
+
+
+class RunStartResponse(BaseModel):
+    run_id: str
+    status: str = Field(default="queued", description="初始状态，始终为 queued")
+
+
+class RunStatusResponse(BaseModel):
+    run_id: str
+    status: str  # queued | running | done | error | cancelled
+    result: Optional[dict] = Field(default=None, description="done=true 时返回完整执行结果")
+    error: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class RunContinueRequest(BaseModel):
+    feedback: str = Field(..., max_length=4000, description="用户反馈或后续指令")
+
+
+class RunContinueResponse(BaseModel):
+    run_id: str
+    status: str = Field(default="queued")

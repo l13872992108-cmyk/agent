@@ -12,10 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from config import get_project_root
 import constants
-
-logger = logging.getLogger(__name__)
 
 logger = logging.getLogger(__name__)
 
@@ -371,7 +368,10 @@ def list_session_resources(session_id: str) -> list[dict]:
 
 
 def save_result(
-    session_id: str, text: str, artifacts: Optional[list] = None
+    session_id: str,
+    text: str,
+    artifacts: Optional[list] = None,
+    workspace_dir: Optional[str] = None,
 ) -> tuple[str, _ResultResources]:
     """Persist output and register all file resources.
 
@@ -394,6 +394,46 @@ def save_result(
                     rid = register_file_resource(session_id, fp, role="artifact", save=False)
                     if rid and rid not in result.artifacts:
                         result.artifacts.append(rid)
+
+    # Option B: scan workspace directory for generated artifacts (auto-discovery)
+    workspace_path = Path(workspace_dir) if workspace_dir else None
+    # Build set of source file relative paths + sizes to exclude template copies
+    # Use os.walk with followlinks=True to resolve symlinks in project templates
+    import os
+    from config import get_project_root
+    source_paths: set[tuple[str, int]] = set()
+    source_root = get_project_root() / "projects"
+    for proj_dir in source_root.iterdir():
+        if proj_dir.is_dir():
+            for dirpath, _, filenames in os.walk(proj_dir, followlinks=True):
+                for fname in filenames:
+                    src_file = Path(dirpath) / fname
+                    try:
+                        rel = src_file.relative_to(proj_dir)
+                        source_paths.add((str(rel), src_file.stat().st_size))
+                    except ValueError:
+                        pass
+
+    if workspace_path and workspace_path.exists() and workspace_path.is_dir():
+        for fp in workspace_path.rglob("*"):
+            if not (fp.is_file() and fp.suffix.lower() in (".html", ".md", ".csv", ".json", ".png", ".jpg", ".pdf")):
+                continue
+            if fp.name in (".DS_Store", "Thumbs.db"):
+                continue
+            # Skip files that exist in source template with same relative path and size
+            # (they are copies of existing project files, not generated artifacts)
+            try:
+                rel = fp.relative_to(workspace_path)
+                size = fp.stat().st_size
+                if (str(rel), size) in source_paths:
+                    logger.info("[WORKSPACE scan] skipped template file session_id=%s file=%s", session_id, fp.name)
+                    continue
+            except ValueError:
+                pass
+            rid = register_file_resource(session_id, fp, role="artifact", save=False)
+            if rid and rid not in result.artifacts:
+                result.artifacts.append(rid)
+                logger.info("[WORKSPACE scan] registered artifact session_id=%s file=%s", session_id, fp.name)
 
     # Extract and replace paths in text
     from config import get_project_root

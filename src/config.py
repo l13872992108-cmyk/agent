@@ -15,7 +15,10 @@ from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 class ProjectNotFoundError(ValueError):
     """Raised when a project directory does not exist."""
 
-_REQUEST_TIMEOUT_SECONDS = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "300"))
+_DEFAULT_REQUEST_TIMEOUT_SECONDS = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "300"))
+_DATAVIBE_REQUEST_TIMEOUT_SECONDS = int(
+    os.getenv("DATAVIBE_REQUEST_TIMEOUT_SECONDS", "1200")
+)
 
 from mcp_servers.qwen_search import build_qwen_search_server
 from security import (
@@ -43,13 +46,27 @@ _QWEN_SEARCH_TOOL_NAME = os.environ.get("QWEN_SEARCH_TOOL_NAME", "mcp__qwen_sear
 _metadata_cache: dict[str, Optional[str]] = {}
 
 
-def get_request_timeout() -> int:
-    return _REQUEST_TIMEOUT_SECONDS
+def get_request_timeout(project_name: Optional[str] = None) -> int:
+    if project_name == "datavibe":
+        return _DATAVIBE_REQUEST_TIMEOUT_SECONDS
+    return _DEFAULT_REQUEST_TIMEOUT_SECONDS
 
 
 def get_project_root() -> Path:
     """Return the repository root (the directory that contains src/, project_meta/, etc.)."""
     return _REPO_ROOT
+
+
+def get_anthropic_auth_token() -> str:
+    return os.environ.get("ANTHROPIC_AUTH_TOKEN", "")
+
+
+def get_anthropic_base_url() -> str:
+    return os.environ.get("ANTHROPIC_BASE_URL", "")
+
+
+def get_summary_model() -> str:
+    return os.environ.get("SUMMARY_MODEL", "claude-sonnet-4-6")
 
 
 def refresh_metadata_cache() -> None:
