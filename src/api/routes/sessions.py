@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import FastAPI, Request
@@ -9,7 +10,7 @@ from slowapi import Limiter
 
 from security import PromptInjectionError
 
-from .. import runner, sessions as sessions_mod
+from .. import inflight, runner, sessions as sessions_mod
 from ..models import (
     AsyncContinueRequest,
     AsyncContinueResponse,
@@ -30,8 +31,33 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         request_id = request.state.request_id
         set_session(session_id)
         log.info("chat feedback_len=%d", len(req.feedback))
+
+        # In-flight concurrency control:
+        # - same session_id + same prompt fingerprint → attach to running task
+        #   (idempotent retry / network reconnect path)
+        # - same session_id + different prompt → 409 conflict
+        # - no in-flight → register new task atomically
+        # See ``api/inflight.py`` for the race-free registration semantics.
+        prompt_fp = inflight.fingerprint(req.feedback)
+        verdict, entry = await inflight.acquire(
+            session_id,
+            prompt_fp,
+            lambda: asyncio.create_task(
+                runner.chat(session_id=session_id, feedback=req.feedback),
+            ),
+        )
+
+        if verdict == "conflict":
+            log.warning("[chat] in-flight conflict — different prompt for active session")
+            raise http_error(
+                request_id, 409,
+                "Session has an in-flight turn with a different prompt. "
+                "Wait for it to complete or query GET /api/v1/sessions/{session_id}.",
+            )
+
+        # Both 'new' and 'attach' await the same task.
         try:
-            result = await runner.chat(session_id=session_id, feedback=req.feedback)
+            result = await entry.task
         except ValueError as exc:
             raise http_error(request_id, 404, str(exc)) from exc
         except PromptInjectionError as exc:
@@ -51,10 +77,32 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         request_id = request.state.request_id
         set_session(session_id)
         log.info("async-continue")
-        try:
-            await runner.continue_async(session_id=session_id, feedback=req.feedback)
-        except ValueError as exc:
-            raise http_error(request_id, 404, str(exc)) from exc
+
+        # Validate up front — the inflight factory runs inside a lock and
+        # can't surface async errors cleanly; bouncing 404 here also avoids
+        # registering a doomed task.
+        if sessions_mod.get(session_id) is None:
+            raise http_error(request_id, 404, f"Session not found: {session_id}")
+
+        # Same in-flight semantics as /chat, but the response is just an ack —
+        # the caller polls GET /api/v1/sessions/{id} for the actual result.
+        prompt_fp = inflight.fingerprint(req.feedback)
+        verdict, _entry = await inflight.acquire(
+            session_id,
+            prompt_fp,
+            lambda: _kick_off_continue(session_id, req.feedback),
+        )
+
+        if verdict == "conflict":
+            log.warning("[continue] in-flight conflict — different prompt for active session")
+            raise http_error(
+                request_id, 409,
+                "Session has an in-flight turn with a different prompt. "
+                "Wait for it to complete or query GET /api/v1/sessions/{session_id}.",
+            )
+
+        # 'new' = task scheduled this call; 'attach' = idempotent retry,
+        # the existing task is still running. Both surface the same shape.
         return AsyncContinueResponse(
             session_id=session_id, status=sessions_mod.AsyncStatus.QUEUED.value,
         )
@@ -94,3 +142,21 @@ def register(app: FastAPI, limiter: Limiter) -> None:
     @limiter.limit("100/minute")
     async def list_sessions_endpoint(request: Request):
         return {"sessions": sessions_mod.list_all()}
+
+
+def _kick_off_continue(session_id: str, feedback: str) -> asyncio.Task:
+    """Schedule the async continuation and return a Task that resolves when
+    the chat turn actually completes (not when scheduling completes).
+
+    ``inflight.acquire`` calls this factory inside its lock; the factory must
+    return synchronously. ``runner.continue_async`` is async because it writes
+    QUEUED status to SQLite before spawning the inner task — so we wrap both
+    the scheduling await and the inner-task await inside one outer Task. The
+    inflight registry's done-callback fires when the wrapper resolves, which
+    is the right moment to free the session for the next turn.
+    """
+    async def _outer():
+        inner_task = await runner.continue_async(session_id=session_id, feedback=feedback)
+        return await inner_task
+
+    return asyncio.create_task(_outer())

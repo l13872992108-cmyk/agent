@@ -97,6 +97,22 @@ async def _periodic_cleanup() -> None:
             log.warning("[cleanup] failed: %s", exc)
 
 
+async def _periodic_pool_evict() -> None:
+    """Sweep idle SDK clients out of the pool every 60s.
+
+    Hourly is too coarse for a 5-minute TTL — we'd accumulate up to an hour's
+    worth of stale subprocess handles. 60s gives bounded memory + tight FD
+    cleanup without burning CPU.
+    """
+    from . import runner
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await runner.evict_idle_clients()
+        except Exception as exc:
+            log.warning("[pool] periodic evict failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from generate_projects import LambdaConfirmator, regenerate_all
@@ -137,14 +153,24 @@ async def lifespan(app: FastAPI):
         log.warning("[startup] cleanup failed: %s", exc)
 
     cleanup_task = asyncio.create_task(_periodic_cleanup())
+    pool_evict_task = asyncio.create_task(_periodic_pool_evict())
     try:
         yield
     finally:
-        cleanup_task.cancel()
+        for task in (cleanup_task, pool_evict_task):
+            task.cancel()
+        for task in (cleanup_task, pool_evict_task):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        # Disconnect every cached SDK client cleanly so the claude CLI
+        # subprocesses exit instead of being orphaned at process teardown.
+        from . import runner
         try:
-            await cleanup_task
-        except asyncio.CancelledError:
-            pass
+            await runner.shutdown_pool()
+        except Exception as exc:
+            log.warning("[pool] shutdown failed: %s", exc)
 
 
 # ---------------------------------------------------------------------------

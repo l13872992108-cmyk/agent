@@ -60,27 +60,40 @@ def get_audit_logger() -> logging.Logger:
 # ---------------------------------------------------------------------------
 
 async def hook_audit_pre_tool(input_data, tool_use_id, context):
-    tool_name = input_data.get("tool_name", "unknown")
-    summary = {k: str(v)[:120] for k, v in input_data.get("tool_input", {}).items()}
-    _audit.info("PRE  tool=%s input=%s", tool_name, summary)
+    try:
+        tool_name = input_data.get("tool_name", "unknown")
+        summary = {k: str(v)[:120] for k, v in input_data.get("tool_input", {}).items()}
+        _audit.info("PRE  tool=%s input=%s", tool_name, summary)
+    except Exception as exc:
+        # Audit failure must never block a tool call — fail soft.
+        _audit.error("HOOK_OBS_FAILED hook=hook_audit_pre_tool error=%s", exc)
     return {"async_": True}
 
 
 async def hook_audit_post_tool(input_data, tool_use_id, context):
-    _audit.info("POST tool=%s id=%s", input_data.get("tool_name", "unknown"), tool_use_id)
+    try:
+        _audit.info("POST tool=%s id=%s", input_data.get("tool_name", "unknown"), tool_use_id)
+    except Exception as exc:
+        _audit.error("HOOK_OBS_FAILED hook=hook_audit_post_tool error=%s", exc)
     return {"async_": True}
 
 
 async def hook_log_tool_failure(input_data, tool_use_id, context):
-    _audit.error(
-        "FAIL tool=%s id=%s error=%s",
-        input_data.get("tool_name", "unknown"),
-        tool_use_id,
-        str(input_data.get("error", ""))[:200],
-    )
+    try:
+        _audit.error(
+            "FAIL tool=%s id=%s error=%s",
+            input_data.get("tool_name", "unknown"),
+            tool_use_id,
+            str(input_data.get("error", ""))[:200],
+        )
+    except Exception as exc:
+        _audit.error("HOOK_OBS_FAILED hook=hook_log_tool_failure error=%s", exc)
     return {}
 
 
 async def hook_session_stop(input_data, tool_use_id, context):
-    _audit.info("STOP reason=%s", input_data.get("stop_reason", "unknown"))
+    try:
+        _audit.info("STOP reason=%s", input_data.get("stop_reason", "unknown"))
+    except Exception as exc:
+        _audit.error("HOOK_OBS_FAILED hook=hook_session_stop error=%s", exc)
     return {}

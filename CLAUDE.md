@@ -13,14 +13,23 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 
 ## Security（阻断，不询问）
 
-- `disallowed_tools: [Write, Edit]` — 绝对黑名单
+阻断类（`_safe_blocking` 包装：异常 → fail-closed deny）：
+
 - `permission_mode=dontAsk` + `allowed_tools` — 白名单外工具静默拒绝
+- `make_hook_bash_policy(workspace)` — `bashlex` 解析每条 Bash，argv[0] 走 `BASH_EXECUTABLE_ALLOWLIST`/`DENYLIST`；写入目标 + argv 路径参数必须在 session workspace 内；命令长度上限
+- `make_hook_protect_writes(workspace)` — Write/Edit 的 `file_path` realpath 后必须在 workspace 内（防 `..` 穿越 + symlink 逃逸）
 - `hook_protect_sensitive_files` — 阻止 Read 访问 `.env`、`~/.ssh/`、`/etc/` 等
 - `hook_block_ssrf` — 阻止 WebFetch 访问内网地址
-- `hook_sanitize_output` + `sanitize_text()` — 输出路径清洗，防止 results/ 绝对路径泄露到前端
 - `max_turns=50` — 防止无限循环
 
-**仅告警（WARNING 日志，不中断）：** prompt 注入检测；全部工具调用写入 `logs/agent_audit.log`；Stop hook 会话结束记录
+观察告警类（`_safe_observation` 包装：异常 → fail-soft，记 audit）：
+
+- `hook_scan_tool_response` — PostToolUse 扫描 WebFetch/WebSearch/MCP 返回内容；命中 `INJECTION_KEYWORDS_REJECT` 则注入 `additionalContext` 告知 LLM 视其为不可信资料 + `systemMessage` 通知用户
+- `hook_detect_injection` — 用户 prompt 关键词扫描
+- `sanitize_text()` — 输出路径清洗，覆盖 `repo_root/`、`/Users/<u>/`、`/home/<u>/`、`~/`、`/etc/`、`/var/`、`/private/`、容器内 `/app/`
+- 全部工具调用写入 `logs/agent_audit.log`；Stop hook 会话结束记录
+
+> Bash policy / Write 保护是 per-session factory（绑定 `cwd_override` = `results/<session_id>/workspace`）。模块级 hook 拿不到 workspace 路径，无法做包含校验。
 
 ## Agent skills
 
@@ -46,17 +55,17 @@ Single-context repo — one `CONTEXT.md` at repo root + `docs/adr/` for architec
 | 代码文件 | 必读文档 | 更新触发条件 |
 |----------|----------|-------------|
 | `src/api/main.py` | `docs/06.api-integration-guide.md`（第 6 节端点速查）| 新增/删除端点；修改请求/响应模型；修改 CORS/lifespan 行为 |
-| `src/api/runner_adapter.py` | `docs/05.api-runtime-protocol.md`、`docs/06.api-integration-guide.md` | CSIP 行为变化；资源注册逻辑变化；session 生命周期变化 |
+| `src/api/runner.py` | `docs/05.api-runtime-protocol.md`（§8.2 SDK Client 生命周期）、`docs/06.api-integration-guide.md` | CSIP 行为变化；资源注册逻辑变化；session 生命周期变化；client 池策略变化 |
+| `src/api/inflight.py` / `src/api/routes/sessions.py` | `docs/06.api-integration-guide.md`（§7.5 并发请求行为） | per-session in-flight 注册表语义变化；/chat /continue 并发处理（attach / 409 conflict）变化 |
 | `src/api/models.py` | `docs/06.api-integration-guide.md` | 新增/修改字段；字段语义变化 |
 | `src/api/chat.py` | `docs/05.api-runtime-protocol.md`（_collect_response / clean_summary 逻辑） | chat 消息处理逻辑变化 |
 | `src/api/csip.py` | `docs/02.csip-protocol.md`、`docs/05.api-runtime-protocol.md` | CSIP 工具注册；状态验证规则；status/gate 枚举变化 |
 | `src/api/session.py` | `docs/05.api-runtime-protocol.md`（§8 Session 生命周期） | session 存储逻辑变化；TTL 策略变化 |
 | `src/api/resource.py` | `docs/05.api-runtime-protocol.md`（§6 资源注册） | 资源路径解析；registry 持久化；media_type 逻辑变化 |
-| `src/api/pool.py` | `docs/05.api-runtime-protocol.md`（§8.2 Client 池） | SDK client 池策略变化 |
 | `src/api/results.py` | `docs/05.api-runtime-protocol.md`（§12.2 清理策略） | RESULTS_DIR / REGISTRY_FILE 路径；清理策略 |
 | `src/config.py` | `docs/03.skill-execution-protocol.md`（§7.1 白名单 / §4.2 模型解析） | 工具白名单变化；MCP server 挂载变化；模型解析优先级变化 |
 | `src/constants.py` | 源码 docstring（路径安全策略不再单独成文） | 路径安全策略变化 |
-| `src/security.py` | `docs/03.skill-execution-protocol.md`（§7.2 hook 列表） | 新增 hook；安全策略变化 |
+| `src/security/guard.py` / `src/security/bash_policy.py` / `src/security/constants.py` / `src/security/sanitize.py` | `docs/03.skill-execution-protocol.md`（§7.1 工具白名单 + §7.2 hook 列表 + §7.3 失败语义） | 新增 hook；可执行白名单/黑名单变化；workspace 校验逻辑变化；sanitize 前缀变化 |
 | `src/mcp_servers/*.py` | `docs/03.skill-execution-protocol.md`（§8.1 MCP 注册） | 新增 MCP server |
 | `src/generate_projects.py` | `docs/03.skill-execution-protocol.md`（§3 / §4） | 项目生成逻辑变化；metadata.toml 解析变化 |
 | `project_sources/metadata.toml` | `docs/04.skill-integration-guide.md` | 项目注册变化；extra_prompt 行为变化 |

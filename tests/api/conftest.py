@@ -64,16 +64,18 @@ from api.main import app
 
 @pytest.fixture(autouse=True)
 def _isolate_session_state(tmp_path, monkeypatch):
-    """Per-test SQLite DB + clean in-memory async-task state."""
-    from api import _db
+    """Per-test SQLite DB + clean in-memory async-task state + inflight registry."""
+    from api import _db, inflight
     db_path = tmp_path / "_sessions.db"
     monkeypatch.setattr(_db, "DB_FILE", db_path)
     sessions_mod.init()
     sessions_mod._async_status.clear()
     sessions_mod._tasks.clear()
+    inflight.reset_for_tests()
     yield
     sessions_mod._async_status.clear()
     sessions_mod._tasks.clear()
+    inflight.reset_for_tests()
 
 
 @pytest.fixture

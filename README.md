@@ -132,7 +132,7 @@ YSINSIGHT_KNOWLEDGE_QA_TOKEN=your-mcp-token
 - **Session 管理** — 同一 client 实例内自动保持上下文
 - **Resume** — 服务重启后用 session_id 恢复对话
 - **Skill 触发** — prompt 匹配 description，自动加载 SKILL.md
-- **安全层** — PreToolUse hook 阻断敏感文件读取和 SSRF；disallowed_tools 绝对禁止 Write/Edit；Stop hook 记录会话结束；所有工具调用写入 `logs/agent_audit.log`；输出路径清洗（`sanitize_text`）防止 results/ 路径泄露
+- **安全层** — Bash 经 `bashlex` 解析后走可执行白名单（`curl/wget/git/pip/python -c` 等高危命令拒），重定向目标必须在 session workspace 内；Write/Edit 经 hook 限制在 workspace 内（防 `..` 穿越 + symlink 逃逸）；Read 阻断敏感文件；WebFetch 阻断 SSRF；所有工具调用写入 `logs/agent_audit.log`；输出路径清洗（`sanitize_text`）防止 results/ 路径泄露
 - **qwen-search 替换原生 WebSearch** — 当配置了 `DASHSCOPE_API_KEY` 时，自动禁用原生 WebSearch/WebFetch，挂载阿里云百炼 in-process MCP 搜索代理
 
 ## Skills 库与项目生成

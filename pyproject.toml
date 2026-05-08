@@ -14,6 +14,7 @@ dependencies = [
     "httpx>=0.27.0",
     "slowapi>=0.1.9",
     "pyyaml>=6.0",
+    "bashlex>=0.18",
 ]
 
 [dependency-groups]

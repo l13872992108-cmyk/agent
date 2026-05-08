@@ -7,7 +7,6 @@ single canonical repo root used by audit logging + output sanitisation.
 from __future__ import annotations
 
 import os
-import re
 
 from paths import REPO_ROOT as PROJECT_ROOT  # re-exported for backward compat
 
@@ -16,7 +15,10 @@ __all__ = [
     "SENSITIVE_FILENAMES",
     "SENSITIVE_EXTENSIONS",
     "BLOCKED_PATH_PREFIXES",
-    "BASH_WRITE_BLOCK_PATTERNS",
+    "BASH_EXECUTABLE_ALLOWLIST",
+    "BASH_EXECUTABLE_DENYLIST",
+    "BASH_INTERPRETER_SCRIPT_ARG",
+    "BASH_MAX_COMMAND_LENGTH",
     "INJECTION_KEYWORDS_LOG",
     "INJECTION_KEYWORDS_REJECT",
     "BLOCKED_URL_PREFIXES",
@@ -59,25 +61,68 @@ BLOCKED_PATH_PREFIXES: tuple[str, ...] = (
 
 
 # ---------------------------------------------------------------------------
-# Bash write patterns (PreToolUse command inspection)
+# Bash command policy — allowlist + denylist + interpreter rule
+#
+# Threat model: LLM under indirect-prompt-injection runs `Bash`. Direct shell
+# escapes (curl/wget/bash -c/python -c) are stopped here at the parser layer.
+# Indirect escapes through allowed tools (awk system(), find -exec) are NOT
+# fully stopped at this layer — defence-in-depth relies on the L3 container
+# egress firewall to bound network exfiltration.
 # ---------------------------------------------------------------------------
 
-BASH_WRITE_BLOCK_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r">\s*~/.ssh/"),
-    re.compile(r">\s*/etc/"),
-    re.compile(r">\s*~/.aws/"),
-    re.compile(r">\s*~/.claude/"),
-    re.compile(r">\s*~/.env"),
-    re.compile(r">>\s*~/.ssh/"),
-    re.compile(r">>\s*/etc/"),
-    re.compile(r">>\s*~/.aws/"),
-    re.compile(r">>\s*~/.claude/"),
-    re.compile(r">>\s*~/.env"),
-    re.compile(r"cat\s+>[^|]+\.pem"),
-    re.compile(r"cat\s+>[^|]+\.key"),
-    re.compile(r"tee\s+[^|]+\.pem"),
-    re.compile(r"tee\s+[^|]+\.key"),
-)
+BASH_EXECUTABLE_ALLOWLIST: frozenset[str] = frozenset({
+    # File ops
+    "cat", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "tee",
+    "ls", "mkdir", "cp", "mv", "rm", "rmdir", "touch", "chmod", "ln",
+    "stat", "file", "dirname", "basename", "realpath", "readlink",
+    # Text proc
+    "awk", "gawk", "sed", "grep", "egrep", "fgrep", "find", "xargs",
+    "diff", "cmp", "jq", "yq",
+    # Archive
+    "tar", "zip", "unzip", "gzip", "gunzip", "bzip2", "bunzip2",
+    # Encoding / hashing (no network)
+    "base64", "md5sum", "sha1sum", "sha256sum", "sha512sum",
+    # Time / control
+    "date", "sleep", "true", "false", "test", "[", "[[",
+    # Builtins / shell control (no eval, no source)
+    "cd", "pwd", "echo", "printf", "export", "unset", "set",
+    # Interpreters — only allowed with a script-path arg (see BASH_INTERPRETER_SCRIPT_ARG)
+    "python", "python3", "node",
+    # Common system info — read-only
+    "uname", "whoami", "id", "which", "type", "env",
+})
+
+BASH_EXECUTABLE_DENYLIST: frozenset[str] = frozenset({
+    # Network — exfil + SSRF
+    "curl", "wget", "nc", "ncat", "netcat", "ssh", "scp", "sftp",
+    "rsync", "ftp", "tftp", "telnet", "ping", "ping6",
+    "dig", "nslookup", "host", "traceroute", "mtr", "whois",
+    # Code exec — second shell / arbitrary interpretation
+    "eval", "source", ".", "bash", "sh", "zsh", "fish", "dash", "ksh",
+    "perl", "ruby", "php", "lua", "tcl",
+    # Privilege / sandbox escape
+    "sudo", "su", "doas", "chroot", "unshare", "nsenter", "setsid",
+    "ptrace", "strace", "ltrace", "gdb",
+    # Package mgmt — drift + side effects
+    "apt", "apt-get", "yum", "dnf", "brew", "pip", "pip3",
+    "npm", "npx", "pnpm", "yarn", "gem", "cargo", "go",
+    # VCS — exfil via git push / clone to attacker remote
+    "git", "svn", "hg",
+    # Daemon / process mgmt
+    "systemctl", "service", "killall", "pkill",
+    # Network listeners / mounts
+    "socat", "mount", "umount", "modprobe", "insmod",
+})
+
+# Interpreters that are only allowed when invoked with a script path argv[1]
+# pointing inside the workspace. `-c`, `-m`, `-e`, `--command`, `-` (stdin) are
+# all denied.
+BASH_INTERPRETER_SCRIPT_ARG: frozenset[str] = frozenset({"python", "python3", "node"})
+
+# Reject commands above this length — defence against prompt smuggling that
+# stuffs an entire payload into one Bash call. 200 KB is generous: real HTML
+# reports observed in audit log are ~30 KB.
+BASH_MAX_COMMAND_LENGTH: int = 200_000
 
 
 # ---------------------------------------------------------------------------

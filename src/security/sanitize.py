@@ -1,7 +1,19 @@
 """Output sanitisation — defense-in-depth path scrubbing.
 
-Even when a skill writes a ``results/`` absolute path directly into its prose,
-this regex strips it before the message reaches the client.
+The skill prompt explicitly tells the LLM not to leak absolute paths into
+``message``. This module is the safety net: any absolute path that *did* end
+up in the prose gets rewritten to a placeholder before the response leaves
+the API. Covered prefix families:
+
+- The platform's ``results/`` directory (per-session workspace + output)
+- Anything under the repo root (could expose internal layout)
+- macOS / Linux home directories (``/Users/<user>/...`` / ``/home/<user>/...``)
+- Tilde-style home references (``~/...``)
+- Privileged system paths (``/etc/...``, ``/var/...``, ``/private/...``)
+- Container app dir (``/app/...``) for Docker deployments
+
+Path-like substrings ending at whitespace, quotes, or shell metacharacters
+are matched conservatively — we don't try to parse them, just redact.
 """
 
 from __future__ import annotations
@@ -10,13 +22,52 @@ import re
 
 from .constants import PROJECT_ROOT
 
-_RESULTS_PATH_RE: re.Pattern[str] = re.compile(
-    re.escape(str(PROJECT_ROOT)) + r"[/\\]results[/\\][^\s'\"<>|*?]+"
+# Common terminator class for path matches: stop at whitespace, quotes,
+# angle brackets, pipes, asterisks, question marks. Backticks and parens
+# are also reasonable terminators for embedded paths.
+_PATH_TAIL = r"[^\s'\"<>|*?`()\[\]]+"
+
+_RESULTS_PATH_RE = re.compile(
+    re.escape(str(PROJECT_ROOT)) + r"[/\\]results[/\\]" + _PATH_TAIL
+)
+
+# Other absolute-path families: each match is replaced with the same
+# placeholder so we don't leak structural information about which system
+# this is (the user-facing message would otherwise have differently-shaped
+# placeholders for macOS vs. Linux vs. Docker).
+_REPO_ROOT_PATH_RE = re.compile(
+    re.escape(str(PROJECT_ROOT)) + r"[/\\]" + _PATH_TAIL
+)
+_USERS_HOME_RE = re.compile(r"/Users/[^/\s]+/" + _PATH_TAIL)
+_LINUX_HOME_RE = re.compile(r"/home/[^/\s]+/" + _PATH_TAIL)
+_TILDE_HOME_RE = re.compile(r"(?<!\w)~/" + _PATH_TAIL)
+_ETC_RE = re.compile(r"(?:/private)?/etc/" + _PATH_TAIL)
+_VAR_RE = re.compile(r"(?:/private)?/var/" + _PATH_TAIL)
+_APP_RE = re.compile(r"(?<![A-Za-z0-9_])/app/" + _PATH_TAIL)
+
+_PLACEHOLDER = "[结果文件]"
+
+# Order matters: scrub the most specific (results/) first so the result_path
+# placeholder isn't itself eaten by the broader REPO_ROOT regex.
+_REGEXES = (
+    _RESULTS_PATH_RE,
+    _REPO_ROOT_PATH_RE,
+    _USERS_HOME_RE,
+    _LINUX_HOME_RE,
+    _TILDE_HOME_RE,
+    _ETC_RE,
+    _VAR_RE,
+    _APP_RE,
 )
 
 
 def sanitize_text(text: str) -> str:
-    """Replace all results/ absolute paths with the placeholder ``[结果文件]``."""
+    """Replace absolute filesystem paths with the placeholder ``[结果文件]``.
+
+    Idempotent: running twice produces the same output.
+    """
     if not text:
         return text
-    return _RESULTS_PATH_RE.sub("[结果文件]", text)
+    for pattern in _REGEXES:
+        text = pattern.sub(_PLACEHOLDER, text)
+    return text

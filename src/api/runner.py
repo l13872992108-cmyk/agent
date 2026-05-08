@@ -8,8 +8,10 @@ Two execution modes:
 """
 
 import asyncio
+import os
 import platform
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -27,6 +29,39 @@ from _logging import get_logger, set_session, timed
 from .chat import collect_turn, generate_clean_summary
 
 logger = get_logger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Best-effort SDK client pool
+#
+# Cache the connected ``ClaudeSDKClient`` for ``_POOL_TTL_SECONDS`` after the
+# last successful turn. On the next turn for the same ``session_id``:
+#
+# - cache hit → reuse the live subprocess (skips ``connect`` + jsonl replay)
+# - cache miss / cached client errors out → fall through to the cold path
+#   (build new client from ``options`` with ``resume=sdk_session_id``)
+#
+# This is "best-effort": any failure on the cached client just evicts it and
+# the cold path runs. Concurrency on the same session_id is *not* protected
+# here — that's a separate concern (per-session lock at the API entry point).
+# Without protection, two concurrent turns on the same session will race the
+# subprocess's stdin/stdout (with cache) or the jsonl file (without cache);
+# the cache makes the failure mode noisier but not fundamentally different.
+#
+# Eviction:
+# - Periodic (every minute, started by ``app.lifespan``) — drops idle entries
+#   past TTL.
+# - On lifespan shutdown — disconnects all clients cleanly.
+# ---------------------------------------------------------------------------
+
+_pool: dict[str, ClaudeSDKClient] = {}
+_pool_last_use: dict[str, float] = {}
+# session_ids whose client is mid-turn — eviction must skip these even if
+# ``last_use`` looks stale, otherwise a turn longer than TTL (datavibe single
+# turn can be 9–19 min) gets its subprocess killed mid-flight by the
+# 60-second sweep. Discovered in the first PR-D integration run.
+_in_use: set[str] = set()
+_POOL_TTL_SECONDS = int(os.getenv("CLIENT_POOL_TTL_SECONDS", "300"))
 
 
 # ---------------------------------------------------------------------------
@@ -54,6 +89,40 @@ def _provision_workspace(session_id: str, project_name: str) -> Path:
 # Per-turn execution
 # ---------------------------------------------------------------------------
 
+async def _try_pooled_turn(
+    session_id: str,
+    prompt: str,
+    catalog: csip.StageCatalog,
+    timeout: int,
+) -> Optional[dict]:
+    """Best-effort cache hit. Returns the turn dict on success, ``None`` on
+    miss / cached-client failure (caller falls through to the cold path)."""
+    cached = _pool.get(session_id)
+    if cached is None:
+        return None
+    _in_use.add(session_id)
+    try:
+        try:
+            await cached.query(prompt)
+            result = await collect_turn(cached, catalog, timeout=timeout)
+        except Exception as exc:
+            logger.warning(
+                "[pool] cached client failed for session=%s: %r — evicting",
+                session_id, exc,
+            )
+            _pool.pop(session_id, None)
+            _pool_last_use.pop(session_id, None)
+            try:
+                await cached.disconnect()
+            except Exception:
+                pass
+            return None
+        _pool_last_use[session_id] = time.monotonic()
+        return result
+    finally:
+        _in_use.discard(session_id)
+
+
 @timed("turn")
 async def _run_turn(
     *,
@@ -61,16 +130,120 @@ async def _run_turn(
     prompt: str,
     catalog: csip.StageCatalog,
     project_name: Optional[str],
+    session_id: Optional[str] = None,
 ) -> dict:
-    """Connect SDK client, send prompt, collect a CSIP turn, disconnect."""
+    """Run one CSIP turn against the SDK.
+
+    Hot path: if ``session_id`` is in the pool and the cached client succeeds,
+    skip ``connect`` entirely. On any cached-client error we evict and fall
+    through to the cold path (fresh ``ClaudeSDKClient(options)``).
+
+    Cold path: build a new client from ``options`` (which include ``resume``
+    when chatting), connect, query, collect. On success, cache it for next
+    turn. On failure, disconnect and re-raise without caching.
+    """
     timeout = get_request_timeout(project_name)
-    client = ClaudeSDKClient(options=options)
-    await client.connect()
+
+    if session_id is not None:
+        cached = await _try_pooled_turn(session_id, prompt, catalog, timeout)
+        if cached is not None:
+            return cached
+
+    if session_id is not None:
+        _in_use.add(session_id)
     try:
-        await client.query(prompt)
-        return await collect_turn(client, catalog, timeout=timeout)
+        client = ClaudeSDKClient(options=options)
+        await client.connect()
+        try:
+            await client.query(prompt)
+            result = await collect_turn(client, catalog, timeout=timeout)
+        except Exception:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            raise
+
+        if session_id is not None:
+            _pool[session_id] = client
+            _pool_last_use[session_id] = time.monotonic()
+        else:
+            # Caller didn't opt into pooling — disconnect now to keep the old
+            # "ephemeral client" semantics for any future code path that wants it.
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        return result
     finally:
-        await client.disconnect()
+        if session_id is not None:
+            _in_use.discard(session_id)
+
+
+# ---------------------------------------------------------------------------
+# Pool lifecycle (called from ``app.lifespan``)
+# ---------------------------------------------------------------------------
+
+async def evict_idle_clients() -> int:
+    """Disconnect cached clients idle for more than ``_POOL_TTL_SECONDS``.
+
+    Called on a 60s timer from ``app.lifespan._periodic_pool_evict``. Returns
+    the number of clients evicted (for logging / metrics).
+
+    Skips clients currently mid-turn (``_in_use``) — without this guard, a
+    long datavibe turn (>5 min) would have its subprocess killed by the
+    sweep while still actively running, forcing every continuation onto the
+    cold path.
+    """
+    cutoff = time.monotonic() - _POOL_TTL_SECONDS
+    stale = [
+        sid for sid, t in _pool_last_use.items()
+        if t < cutoff and sid not in _in_use
+    ]
+    for sid in stale:
+        client = _pool.pop(sid, None)
+        _pool_last_use.pop(sid, None)
+        if client is None:
+            continue
+        try:
+            await client.disconnect()
+        except Exception as exc:
+            logger.warning("[pool] disconnect failed for session=%s: %s", sid, exc)
+    if stale:
+        logger.info("[pool] evicted %d idle client(s)", len(stale))
+    return len(stale)
+
+
+async def shutdown_pool() -> None:
+    """Disconnect every cached client. Called from lifespan teardown.
+
+    On shutdown we don't honour ``_in_use`` — the lifespan is already past
+    yield, so any in-flight turn has been cancelled by FastAPI's request
+    teardown. Disconnecting unconditionally avoids leaking subprocesses.
+    """
+    sessions_to_close = list(_pool.keys())
+    for sid in sessions_to_close:
+        client = _pool.pop(sid, None)
+        _pool_last_use.pop(sid, None)
+        _in_use.discard(sid)
+        if client is None:
+            continue
+        try:
+            await client.disconnect()
+        except Exception as exc:
+            logger.warning("[pool] shutdown disconnect failed for session=%s: %s", sid, exc)
+    if sessions_to_close:
+        logger.info("[pool] shutdown: closed %d client(s)", len(sessions_to_close))
+
+
+def _pool_stats() -> dict:
+    """Inspection helper for tests / future health endpoint."""
+    return {
+        "size": len(_pool),
+        "in_use": len(_in_use),
+        "ttl_seconds": _POOL_TTL_SECONDS,
+        "session_ids": list(_pool.keys()),
+    }
 
 
 @timed("finalize_done_turn")
@@ -149,6 +322,7 @@ async def run_skill(
         prompt=skill_prompt.prompt,
         catalog=skill_prompt.catalog,
         project_name=project_name,
+        session_id=session_id,
     )
 
     sdk_session_id = turn.get("sdk_session_id")
@@ -210,6 +384,7 @@ async def chat(*, session_id: str, feedback: str) -> dict:
         prompt=feedback,
         catalog=catalog,
         project_name=meta.get("project_name"),
+        session_id=session_id,
     )
 
     await sessions.update(session_id, {
@@ -285,8 +460,13 @@ async def start_async(*, skill_name: str, topic: str, project_name: str) -> str:
     return session_id
 
 
-async def continue_async(*, session_id: str, feedback: str) -> None:
-    """Schedule a background continuation; raise ValueError if session unknown."""
+async def continue_async(*, session_id: str, feedback: str) -> asyncio.Task:
+    """Schedule a background continuation; raise ValueError if session unknown.
+
+    Returns the scheduled ``asyncio.Task`` so the caller can hand it to the
+    in-flight registry for concurrency dedup. The task itself runs the chat
+    turn and writes its result via ``sessions.set_async_status``.
+    """
     set_session(session_id)
     if sessions.get(session_id) is None:
         raise ValueError(f"Session not found: {session_id}")
@@ -294,3 +474,4 @@ async def continue_async(*, session_id: str, feedback: str) -> None:
     task = asyncio.create_task(_async_chat_task(session_id, feedback))
     await sessions.register_task(session_id, task)
     logger.info("queued continuation feedback_len=%d", len(feedback))
+    return task

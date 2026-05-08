@@ -18,6 +18,10 @@ from .guard import (
     hook_block_ssrf,
     hook_detect_injection,
     hook_protect_sensitive_files,
+    hook_scan_tool_response,
+    make_hook_bash_policy,
+    make_hook_protect_sensitive_files,
+    make_hook_protect_writes,
 )
 from .sanitize import sanitize_text
 
@@ -31,7 +35,11 @@ __all__ = [
     "hook_detect_injection",
     "hook_log_tool_failure",
     "hook_protect_sensitive_files",
+    "hook_scan_tool_response",
     "hook_session_stop",
     "init_audit_logging",
+    "make_hook_bash_policy",
+    "make_hook_protect_sensitive_files",
+    "make_hook_protect_writes",
     "sanitize_text",
 ]

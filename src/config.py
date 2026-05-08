@@ -25,13 +25,16 @@ _DATAVIBE_REQUEST_TIMEOUT_SECONDS = int(
 
 from mcp_servers.online_search import build_online_search_server
 from security import (
-    hook_protect_sensitive_files,
     hook_block_ssrf,
     hook_detect_injection,
     hook_audit_pre_tool,
     hook_audit_post_tool,
     hook_log_tool_failure,
+    hook_scan_tool_response,
     hook_session_stop,
+    make_hook_bash_policy,
+    make_hook_protect_sensitive_files,
+    make_hook_protect_writes,
 )
 
 # Repo root is owned by ``paths`` so security and config don't duplicate the
@@ -140,8 +143,12 @@ def build_agent_options(
     online_server = build_online_search_server()
     online_enabled = online_server is not None
 
-    allowed_tools = ["Skill", "Read", "Bash"]
-    disallowed_tools = ["Write", "Edit"]
+    # Write/Edit are allowed but confined to the session's workspace by
+    # ``make_hook_protect_writes`` below. Bash is allowed but parsed and
+    # filtered against an executable allowlist by ``make_hook_bash_policy``.
+    # See docs/03.skill-execution-protocol.md §7.1 for the full policy.
+    allowed_tools = ["Skill", "Read", "Bash", "Write", "Edit"]
+    disallowed_tools: list[str] = []
 
     if online_enabled:
         # Native WebSearch/WebFetch disabled when the platform online search is
@@ -159,6 +166,17 @@ def build_agent_options(
     if extra_mcp_servers:
         mcp_servers.update(extra_mcp_servers)
 
+    # Per-session hooks bound to the workspace path. Building the closures
+    # here means each agent instance enforces *its own* workspace boundary;
+    # cross-session leaks are impossible at the hook layer. The sensitive-
+    # file hook is also factory-built so workspace-internal paths bypass the
+    # ``BLOCKED_PATH_PREFIXES`` rule (the workspace itself lives under ``~/``
+    # which would otherwise match the home prefix and deny every legitimate
+    # workspace operation).
+    hook_bash_policy = make_hook_bash_policy(runner_cwd)
+    hook_protect_writes = make_hook_protect_writes(runner_cwd)
+    hook_protect_sensitive = make_hook_protect_sensitive_files(runner_cwd)
+
     return ClaudeAgentOptions(
         cwd=str(runner_cwd),
         setting_sources=["project"],
@@ -169,12 +187,20 @@ def build_agent_options(
         mcp_servers=mcp_servers,
         hooks={
             "PreToolUse": [
-                HookMatcher(matcher="Read", hooks=[hook_protect_sensitive_files]),
+                HookMatcher(matcher="Read", hooks=[hook_protect_sensitive]),
+                HookMatcher(matcher="Bash", hooks=[hook_bash_policy]),
+                HookMatcher(matcher="Write", hooks=[hook_protect_writes, hook_protect_sensitive]),
+                HookMatcher(matcher="Edit", hooks=[hook_protect_writes, hook_protect_sensitive]),
                 HookMatcher(matcher="WebFetch", hooks=[hook_block_ssrf]),
                 HookMatcher(hooks=[hook_audit_pre_tool]),
             ],
             "PostToolUse": [
-                HookMatcher(hooks=[hook_audit_post_tool]),
+                # External-result tools (WebFetch/WebSearch/MCP) are scanned
+                # for indirect-injection keywords; on match the LLM gets an
+                # additionalContext warning and the operator gets a system
+                # message (the result itself is not mutated — see
+                # hook_scan_tool_response docstring).
+                HookMatcher(hooks=[hook_scan_tool_response, hook_audit_post_tool]),
             ],
             "PostToolUseFailure": [
                 HookMatcher(hooks=[hook_log_tool_failure]),
