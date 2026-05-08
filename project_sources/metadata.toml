@@ -1,0 +1,17 @@
+[project.agent-skill-demo]
+name = "Agent Skill 演示项目"
+model = "claude-sonnet-4-6"
+claude = "claude/conversation.md"
+skills = [
+    "skills/workflow/conversation-style",
+    "skills/tools/ysinsight-knowledge-qa",
+]
+
+[project.datavibe]
+name = "datavibe"
+model = "claude-sonnet-4-6"
+claude = "claude/conversation.md"
+skills = [
+    "skills/workflow/datavibe",
+    "skills/tools/ysinsight-knowledge-qa",
+]

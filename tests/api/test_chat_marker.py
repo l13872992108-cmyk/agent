@@ -1,0 +1,146 @@
+"""Marker grammar — pure parser tests."""
+
+import pytest
+
+from api.chat.marker import (
+    STATE_MARKER_RE,
+    default_state,
+    find_last_marker,
+    parse_state,
+    strip_markers,
+)
+from api.csip import StageCatalog
+
+
+# ---------------------------------------------------------------------------
+# find_last_marker
+# ---------------------------------------------------------------------------
+
+def test_find_last_marker_returns_last_match():
+    text = (
+        "[STATE: stage=a status=in_progress user_action=none] "
+        "later "
+        "[STATE: stage=b status=completed user_action=none]"
+    )
+    match = find_last_marker(text)
+    assert match is not None
+    assert match.group(1) == "b"
+    assert match.group(2) == "completed"
+
+
+def test_find_last_marker_returns_none_when_absent():
+    assert find_last_marker("no marker here") is None
+
+
+def test_marker_regex_matches_optional_gate():
+    match = STATE_MARKER_RE.search(
+        "[STATE: stage=s1 status=waiting_for_confirmation user_action=confirm gate=g1]"
+    )
+    assert match is not None
+    assert match.group(4) == "g1"
+
+
+# ---------------------------------------------------------------------------
+# strip_markers
+# ---------------------------------------------------------------------------
+
+def test_strip_markers_removes_all_occurrences():
+    text = (
+        "before [STATE: stage=a status=in_progress user_action=none] "
+        "middle [STATE: stage=b status=completed user_action=none]"
+    )
+    assert strip_markers(text) == "before  middle"
+
+
+def test_strip_markers_no_op_when_no_marker():
+    assert strip_markers("plain text") == "plain text"
+
+
+# ---------------------------------------------------------------------------
+# parse_state — happy paths
+# ---------------------------------------------------------------------------
+
+def test_parse_state_fills_labels_from_catalog():
+    catalog = StageCatalog(
+        stage_labels={"s1": "Stage One"},
+        gate_labels={"g1": "Confirm"},
+    )
+    state = parse_state(
+        "[STATE: stage=s1 status=waiting_for_confirmation user_action=confirm gate=g1]",
+        catalog,
+    )
+    assert state == {
+        "stage_id": "s1",
+        "stage_label": "Stage One",
+        "gate_id": "g1",
+        "gate_label": "Confirm",
+        "status": "waiting_for_confirmation",
+        "user_action_required": "confirm",
+        "blocking_reason": None,
+        "summary": None,
+        "is_final": False,
+    }
+
+
+def test_parse_state_marks_is_final_on_completed():
+    state = parse_state(
+        "[STATE: stage=s status=completed user_action=none]",
+        StageCatalog(),
+    )
+    assert state is not None
+    assert state["is_final"] is True
+
+
+def test_parse_state_returns_none_when_marker_missing():
+    assert parse_state("plain text", StageCatalog()) is None
+
+
+# ---------------------------------------------------------------------------
+# parse_state — vocabulary / gate validation
+# ---------------------------------------------------------------------------
+
+def test_parse_state_rejects_invalid_status():
+    state = parse_state(
+        "[STATE: stage=s status=bogus user_action=none]",
+        StageCatalog(),
+    )
+    assert state is None
+
+
+def test_parse_state_rejects_invalid_user_action():
+    state = parse_state(
+        "[STATE: stage=s status=in_progress user_action=teleport]",
+        StageCatalog(),
+    )
+    assert state is None
+
+
+@pytest.mark.parametrize("status", ["waiting_for_confirmation", "waiting_for_choice"])
+def test_parse_state_rejects_gate_status_without_id(status):
+    state = parse_state(
+        f"[STATE: stage=s status={status} user_action=confirm]",
+        StageCatalog(),
+    )
+    assert state is None
+
+
+def test_parse_state_accepts_non_gate_status_without_gate_id():
+    state = parse_state(
+        "[STATE: stage=s status=waiting_for_input user_action=provide_info]",
+        StageCatalog(),
+    )
+    assert state is not None
+    assert state["gate_id"] is None
+
+
+# ---------------------------------------------------------------------------
+# default_state
+# ---------------------------------------------------------------------------
+
+def test_default_state_is_unstructured_no_op():
+    state = default_state()
+    assert state["status"] == "unstructured"
+    assert state["user_action_required"] == "none"
+    assert state["is_final"] is False
+    assert state["stage_id"] is None
+    assert state["gate_id"] is None

@@ -1,11 +1,11 @@
 """Shared directory and file path constants."""
 
-import logging
 import os
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from _logging import get_logger
 from config import get_project_root
 
 RESULTS_DIR = get_project_root() / "results"
@@ -14,7 +14,7 @@ REGISTRY_FILE = RESULTS_DIR / "_registry.json"
 # Default: evict results older than 7 days
 RESULTS_TTL_HOURS = int(os.getenv("RESULTS_TTL_HOURS", "168"))
 
-_logger = logging.getLogger(__name__)
+_logger = get_logger(__name__)
 
 
 def cleanup_expired_results() -> int:

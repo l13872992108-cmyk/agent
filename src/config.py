@@ -16,11 +16,14 @@ class ProjectNotFoundError(ValueError):
     """Raised when a project directory does not exist."""
 
 _DEFAULT_REQUEST_TIMEOUT_SECONDS = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "300"))
+# datavibe Stage 3.5 / 4 / 5 sometimes collapse into one ~19-min SDK turn
+# (observed in async runs); 1800s gives ~10 min headroom. Override via env if
+# the workflow expands further.
 _DATAVIBE_REQUEST_TIMEOUT_SECONDS = int(
-    os.getenv("DATAVIBE_REQUEST_TIMEOUT_SECONDS", "1200")
+    os.getenv("DATAVIBE_REQUEST_TIMEOUT_SECONDS", "1800")
 )
 
-from mcp_servers.qwen_search import build_qwen_search_server
+from mcp_servers.online_search import build_online_search_server
 from security import (
     hook_protect_sensitive_files,
     hook_block_ssrf,
@@ -31,16 +34,11 @@ from security import (
     hook_session_stop,
 )
 
-# ---------------------------------------------------------------------------
-# Runtime workspace — canonical root for all path resolution.
-# Defined here so that config.py, security.py, and constants.py all
-# reference the same value without duplication.
-# NOTE: src/api/__init__.py is responsible for ensuring _REPO_ROOT is on
-# sys.path before this package is loaded.
-# ---------------------------------------------------------------------------
-_REPO_ROOT = Path(__file__).parent.parent.resolve()
+# Repo root is owned by ``paths`` so security and config don't duplicate the
+# computation (they used to derive it from ``__file__`` independently).
+from paths import REPO_ROOT as _REPO_ROOT
 
-_QWEN_SEARCH_TOOL_NAME = os.environ.get("QWEN_SEARCH_TOOL_NAME", "mcp__qwen_search__web_search")
+_ONLINE_SEARCH_TOOL_NAME = os.environ.get("ONLINE_SEARCH_TOOL_NAME", "mcp__online__search")
 
 # Cached at module level — invalidated by calling refresh_metadata_cache()
 _metadata_cache: dict[str, Optional[str]] = {}
@@ -53,7 +51,7 @@ def get_request_timeout(project_name: Optional[str] = None) -> int:
 
 
 def get_project_root() -> Path:
-    """Return the repository root (the directory that contains src/, project_meta/, etc.)."""
+    """Return the repository root (the directory that contains src/, project_sources/, etc.)."""
     return _REPO_ROOT
 
 
@@ -72,7 +70,7 @@ def get_summary_model() -> str:
 def refresh_metadata_cache() -> None:
     """Reload metadata.toml into the process cache. Call after project regeneration."""
     global _metadata_cache
-    metadata_file = _REPO_ROOT / "project_meta" / "metadata.toml"
+    metadata_file = _REPO_ROOT / "project_sources" / "metadata.toml"
     if not metadata_file.exists():
         _metadata_cache = {}
         return
@@ -130,31 +128,34 @@ def build_agent_options(
 
     Web search provider:
     - When DASHSCOPE_API_KEY is set, native WebSearch/WebFetch are disabled and
-      a qwen-search in-process SDK MCP server is mounted instead.
+      the platform's ``mcp__online__search`` MCP server is mounted instead. The
+      MCP name is vendor-neutral so the upstream provider can change without
+      affecting skill code.
     - When unset, native WebSearch/WebFetch remain available (subject to API
       provider support).
     """
     runner_cwd = cwd_override if cwd_override else str(resolve_project_cwd(project_name))
     resolved_model = model or _read_project_model(project_name)
 
-    qwen_server = build_qwen_search_server()
-    qwen_enabled = qwen_server is not None
+    online_server = build_online_search_server()
+    online_enabled = online_server is not None
 
     allowed_tools = ["Skill", "Read", "Bash"]
     disallowed_tools = ["Write", "Edit"]
 
-    if qwen_enabled:
-        # Native WebSearch/WebFetch disabled when qwen is available
+    if online_enabled:
+        # Native WebSearch/WebFetch disabled when the platform online search is
+        # available, so the LLM only sees one search facility.
         disallowed_tools.extend(["WebSearch", "WebFetch"])
-        allowed_tools.append(_QWEN_SEARCH_TOOL_NAME)
+        allowed_tools.append(_ONLINE_SEARCH_TOOL_NAME)
     else:
         allowed_tools.extend(["WebSearch", "WebFetch"])
     if extra_allowed_tools:
         allowed_tools.extend(extra_allowed_tools)
 
     mcp_servers: dict[str, Any] = {}
-    if qwen_server:
-        mcp_servers["qwen_search"] = qwen_server
+    if online_server:
+        mcp_servers["online"] = online_server
     if extra_mcp_servers:
         mcp_servers.update(extra_mcp_servers)
 

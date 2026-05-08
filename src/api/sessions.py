@@ -1,0 +1,346 @@
+"""Unified session store backed by SQLite.
+
+Persistence layer for everything the platform needs to remember across uvicorn
+restarts:
+
+- Session metadata (skill_name / project_name / model / workspace_dir / status /
+  CSIP session_state / timestamps)
+- platform_session_id ↔ sdk_session_id mapping (so ``/chat`` can resume after a
+  restart)
+
+Two pieces stay in process memory by design:
+
+- ``_async_status``: per-task lifecycle status (queued/running/done/error/
+  cancelled). Restart cancels in-flight tasks; replaying their status across
+  restart would be misleading.
+- ``_tasks``: ``asyncio.Task`` references used to cancel running tasks.
+
+All DB writes hop to a worker thread via ``asyncio.to_thread`` so the event
+loop never blocks on disk I/O. SQLite uses WAL mode for concurrent reads.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+from typing import Any, Optional
+
+from _logging import get_logger
+
+from . import _db
+from . import results as results_mod
+
+logger = get_logger(__name__)
+
+
+SESSION_TTL_HOURS = int(os.getenv("SESSION_TTL_HOURS", "24"))
+
+
+class AsyncStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    ERROR = "error"
+    CANCELLED = "cancelled"
+
+
+def _connect() -> sqlite3.Connection:
+    """Thin wrapper retained for tests that monkeypatch this name."""
+    return _db.connect()
+
+
+def _migrate_legacy_session_map_sync() -> None:
+    """One-time import of the old ``_session_map.json`` into SQLite.
+
+    The original mapping only carried ``platform_session_id → sdk_session_id``;
+    we ingest those rows with ``status='active'`` and fresh timestamps so the
+    sessions can still be polled / continued. After import the legacy file is
+    renamed to ``.json.migrated`` so this runs at most once.
+    """
+    legacy = results_mod.RESULTS_DIR / "_session_map.json"
+    if not legacy.exists():
+        return
+    try:
+        data = json.loads(legacy.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("[migrate] cannot read legacy %s: %s", legacy, exc)
+        return
+    if not isinstance(data, dict):
+        return
+    now = datetime.now(timezone.utc).isoformat()
+    imported = 0
+    with _connect() as conn:
+        for plat, sdk in data.items():
+            if not isinstance(plat, str) or not isinstance(sdk, str):
+                continue
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO sessions "
+                "(session_id, sdk_session_id, status, created_at, last_active_at) "
+                "VALUES (?, ?, 'active', ?, ?)",
+                (plat, sdk, now, now),
+            )
+            imported += cur.rowcount or 0
+    legacy.rename(legacy.with_suffix(".json.migrated"))
+    logger.info("[migrate] imported %d sessions from legacy session map", imported)
+
+
+def init() -> None:
+    """Create the DB schema and run any one-time migrations.
+
+    Safe to call multiple times; idempotent. Lifespan invokes this on startup.
+    """
+    _db.init()
+    _migrate_legacy_session_map_sync()
+
+
+# ---------------------------------------------------------------------------
+# In-memory async-task state (intentionally non-persistent)
+# ---------------------------------------------------------------------------
+
+_async_status: dict[str, dict] = {}
+_tasks: dict[str, asyncio.Task] = {}
+_async_lock = asyncio.Lock()
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def new_session_id() -> str:
+    """Short opaque ID (8 hex chars). Matches workspace dir name conventions."""
+    return secrets.token_hex(4)
+
+
+def _row_to_meta(row: sqlite3.Row) -> dict:
+    state = row["session_state"]
+    return {
+        "session_id": row["session_id"],
+        "sdk_session_id": row["sdk_session_id"],
+        "skill_name": row["skill_name"],
+        "project_name": row["project_name"],
+        "model": row["model"],
+        "workspace_dir": row["workspace_dir"],
+        "status": row["status"],
+        "session_state": json.loads(state) if state else None,
+        "created_at": _parse_ts(row["created_at"]),
+        "last_active_at": _parse_ts(row["last_active_at"]),
+    }
+
+
+def _parse_ts(value: Optional[str]) -> Optional[datetime]:
+    return datetime.fromisoformat(value) if value else None
+
+
+def _serialize_value(key: str, value: Any) -> Any:
+    """Coerce one update field into a SQLite-compatible scalar."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if key == "session_state":
+        return json.dumps(value, ensure_ascii=False) if value is not None else None
+    return value
+
+
+_ALLOWED_COLUMNS = {
+    "sdk_session_id", "skill_name", "project_name", "model",
+    "workspace_dir", "status", "session_state",
+    "created_at", "last_active_at",
+}
+
+
+# ---------------------------------------------------------------------------
+# Synchronous DB ops (called inline for reads; via to_thread for writes)
+# ---------------------------------------------------------------------------
+
+def _upsert_sync(session_id: str, updates: dict) -> None:
+    fields: dict[str, Any] = {}
+    for k, v in updates.items():
+        if k not in _ALLOWED_COLUMNS:
+            logger.warning("[sessions.upsert] dropping unknown column %r", k)
+            continue
+        fields[k] = _serialize_value(k, v)
+
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        cur = conn.execute("SELECT 1 FROM sessions WHERE session_id=?", (session_id,))
+        existing = cur.fetchone() is not None
+        if existing:
+            if not fields:
+                return
+            assignments = ", ".join(f"{k}=?" for k in fields)
+            params = (*fields.values(), session_id)
+            conn.execute(f"UPDATE sessions SET {assignments} WHERE session_id=?", params)
+        else:
+            row = {
+                "session_id": session_id,
+                "created_at": now,
+                "last_active_at": now,
+                "status": "active",
+                **fields,
+            }
+            cols = ", ".join(row.keys())
+            placeholders = ", ".join("?" for _ in row)
+            conn.execute(
+                f"INSERT INTO sessions ({cols}) VALUES ({placeholders})",
+                tuple(row.values()),
+            )
+
+
+def _update_sync(session_id: str, updates: dict) -> bool:
+    fields: dict[str, Any] = {}
+    for k, v in updates.items():
+        if k not in _ALLOWED_COLUMNS:
+            logger.warning("[sessions.update] dropping unknown column %r", k)
+            continue
+        fields[k] = _serialize_value(k, v)
+    if not fields:
+        return False
+    with _connect() as conn:
+        cur = conn.execute("SELECT 1 FROM sessions WHERE session_id=?", (session_id,))
+        if cur.fetchone() is None:
+            return False
+        assignments = ", ".join(f"{k}=?" for k in fields)
+        params = (*fields.values(), session_id)
+        conn.execute(f"UPDATE sessions SET {assignments} WHERE session_id=?", params)
+        return True
+
+
+def _bind_sdk_sync(session_id: str, sdk_session_id: str) -> None:
+    """Insert if missing (so the legacy 'mapping table' use case works), else update."""
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO sessions (session_id, sdk_session_id, status, created_at, last_active_at) "
+            "VALUES (?, ?, 'active', ?, ?) "
+            "ON CONFLICT(session_id) DO UPDATE SET sdk_session_id=excluded.sdk_session_id",
+            (session_id, sdk_session_id, now, now),
+        )
+
+
+def _delete_sync(session_id: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
+        return (cur.rowcount or 0) > 0
+
+
+def _cleanup_expired_sync(cutoff_iso: str) -> int:
+    with _connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM sessions WHERE status IN ('completed', 'closed') AND last_active_at < ?",
+            (cutoff_iso,),
+        )
+        return cur.rowcount or 0
+
+
+# ---------------------------------------------------------------------------
+# Public sync read API
+# ---------------------------------------------------------------------------
+
+def get(session_id: str) -> Optional[dict]:
+    """Look up a session's metadata by id; returns None if absent."""
+    with _connect() as conn:
+        cur = conn.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,))
+        row = cur.fetchone()
+    return _row_to_meta(row) if row else None
+
+
+def list_all() -> list[dict]:
+    """All sessions, most-recently-active first."""
+    with _connect() as conn:
+        cur = conn.execute("SELECT * FROM sessions ORDER BY last_active_at DESC")
+        rows = cur.fetchall()
+    return [_row_to_meta(r) for r in rows]
+
+
+def get_sdk_session(session_id: str) -> Optional[str]:
+    with _connect() as conn:
+        cur = conn.execute(
+            "SELECT sdk_session_id FROM sessions WHERE session_id=?",
+            (session_id,),
+        )
+        row = cur.fetchone()
+    return row["sdk_session_id"] if row else None
+
+
+def get_async_status(session_id: str) -> Optional[dict]:
+    entry = _async_status.get(session_id)
+    return dict(entry) if entry is not None else None
+
+
+# ---------------------------------------------------------------------------
+# Public async write API (run blocking SQLite I/O on a worker thread)
+# ---------------------------------------------------------------------------
+
+async def upsert(session_id: str, updates: dict) -> None:
+    await asyncio.to_thread(_upsert_sync, session_id, updates)
+
+
+async def update(session_id: str, updates: dict) -> bool:
+    return await asyncio.to_thread(_update_sync, session_id, updates)
+
+
+async def bind_sdk_session(session_id: str, sdk_session_id: str) -> None:
+    await asyncio.to_thread(_bind_sdk_sync, session_id, sdk_session_id)
+
+
+async def close(session_id: str) -> bool:
+    """Delete session metadata; clear in-memory async-task state too."""
+    deleted = await asyncio.to_thread(_delete_sync, session_id)
+    async with _async_lock:
+        _async_status.pop(session_id, None)
+        _tasks.pop(session_id, None)
+    return deleted
+
+
+async def cleanup_expired() -> int:
+    """Evict completed/closed sessions whose last_active_at is older than TTL."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=SESSION_TTL_HOURS)).isoformat()
+    removed = await asyncio.to_thread(_cleanup_expired_sync, cutoff)
+    if removed:
+        logger.info("[SESSION cleanup] evicted %d expired sessions", removed)
+    return removed
+
+
+# ---------------------------------------------------------------------------
+# Async task registry — all in-memory
+# ---------------------------------------------------------------------------
+
+async def set_async_status(
+    session_id: str,
+    status: AsyncStatus,
+    *,
+    result: Any = None,
+    error: Optional[str] = None,
+) -> None:
+    async with _async_lock:
+        _async_status[session_id] = {
+            "status": status.value,
+            "result": result,
+            "error": error,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+
+async def register_task(session_id: str, task: asyncio.Task) -> None:
+    async with _async_lock:
+        _tasks[session_id] = task
+
+
+async def cancel(session_id: str) -> bool:
+    """Cancel a registered task; flip async_status to cancelled. False if no task."""
+    async with _async_lock:
+        task = _tasks.get(session_id)
+        if task is None:
+            return False
+        task.cancel()
+        _async_status[session_id] = {
+            "status": AsyncStatus.CANCELLED.value,
+            "result": None,
+            "error": "Cancelled by user",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        return True

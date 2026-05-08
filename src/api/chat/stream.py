@@ -1,0 +1,149 @@
+"""Stream consumption + per-turn collection (with TD-006 retry)."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Optional
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeSDKClient,
+    ResultMessage,
+    TextBlock,
+    ToolUseBlock,
+)
+
+from security import sanitize_text
+
+from _logging import get_logger, timed
+from ..csip import StageCatalog
+from .marker import default_state, parse_state, strip_markers
+
+logger = get_logger(__name__)
+
+
+_RETRY_NUDGE = (
+    "Your previous turn did not include the required [STATE: ...] marker. "
+    "Append it now as the LAST line of your reply, in the format described in the "
+    "skill manifest. Do not repeat earlier prose; respond with only the marker line."
+)
+
+_RETRY_TIMEOUT_CAP = 60
+
+
+@dataclass
+class _TurnFrame:
+    """Raw aggregate of a single SDK turn before marker post-processing."""
+
+    text: str
+    skill_loaded: bool
+    sdk_session_id: Optional[str]
+    duration_ms: Optional[int]
+    cost_usd: Optional[float]
+
+
+def _append_chunk(chunks: list[str], text: str) -> None:
+    """Append text deduped against the last entry (drops stream re-emits)."""
+    normalized = text.rstrip()
+    if not normalized:
+        return
+    if chunks and chunks[-1] == normalized:
+        return
+    chunks.append(normalized)
+
+
+async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
+    """Drain a single client.receive_response() cycle into a _TurnFrame."""
+    chunks: list[str] = []
+    skill_loaded = False
+    sdk_session_id: Optional[str] = None
+    duration_ms: Optional[int] = None
+    cost_usd: Optional[float] = None
+
+    async for msg in client.receive_response():
+        if isinstance(msg, AssistantMessage):
+            for block in msg.content:
+                if isinstance(block, TextBlock):
+                    _append_chunk(chunks, block.text)
+                elif isinstance(block, ToolUseBlock):
+                    if block.name == "Skill":
+                        skill_loaded = True
+        elif isinstance(msg, ResultMessage):
+            _append_chunk(chunks, msg.result or "")
+            sdk_session_id = msg.session_id
+            duration_ms = msg.duration_ms
+            cost_usd = msg.total_cost_usd
+
+    return _TurnFrame(
+        text=sanitize_text("\n".join(chunks).strip()),
+        skill_loaded=skill_loaded,
+        sdk_session_id=sdk_session_id,
+        duration_ms=duration_ms,
+        cost_usd=cost_usd,
+    )
+
+
+def _merge_retry_frame(initial: _TurnFrame, retry: _TurnFrame) -> _TurnFrame:
+    """Keep the user-visible prose from the first frame; carry SDK metadata
+    from whichever frame produced it; sum cost / duration so accounting reflects
+    both LLM round-trips."""
+    return _TurnFrame(
+        text=initial.text,
+        skill_loaded=initial.skill_loaded or retry.skill_loaded,
+        sdk_session_id=retry.sdk_session_id or initial.sdk_session_id,
+        duration_ms=_sum(initial.duration_ms, retry.duration_ms),
+        cost_usd=_sum(initial.cost_usd, retry.cost_usd),
+    )
+
+
+def _sum(a, b):
+    if a is None and b is None:
+        return None
+    return (a or 0) + (b or 0)
+
+
+@timed("collect_turn")
+async def collect_turn(
+    client: ClaudeSDKClient,
+    catalog: StageCatalog,
+    *,
+    timeout: int,
+    allow_retry: bool = True,
+) -> dict:
+    """Run one collect cycle; on missing marker send a single nudge (TD-006).
+
+    Returns a turn dict consumed by ``runner.py``: message, skill_loaded, done,
+    session_state, sdk_session_id, duration_ms, cost_usd.
+    """
+    first = await asyncio.wait_for(_consume_stream(client), timeout=timeout)
+    state = parse_state(first.text, catalog)
+
+    if state is None and allow_retry:
+        logger.info("[CSIP retry] no valid marker — nudging LLM (TD-006)")
+        await client.query(_RETRY_NUDGE)
+        retry_timeout = min(timeout, _RETRY_TIMEOUT_CAP)
+        retry = await asyncio.wait_for(_consume_stream(client), timeout=retry_timeout)
+        retry_state = parse_state(retry.text, catalog)
+        if retry_state is not None:
+            state = retry_state
+            first = _merge_retry_frame(first, retry)
+
+    if state is None:
+        state = default_state()
+        logger.info("[CSIP unstructured] turn produced no parseable marker")
+    else:
+        logger.info(
+            "[CSIP structured] status=%s stage_id=%s gate_id=%s",
+            state["status"], state["stage_id"], state["gate_id"],
+        )
+
+    return {
+        "message": strip_markers(first.text),
+        "skill_loaded": first.skill_loaded,
+        "sdk_session_id": first.sdk_session_id,
+        "session_state": state,
+        "done": state["status"] == "completed",
+        "duration_ms": first.duration_ms,
+        "cost_usd": first.cost_usd,
+    }

@@ -1,59 +1,50 @@
-"""Test fixtures and global patches for api tests."""
+"""Test fixtures for the api package."""
 
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-# pythonpath = ["src"] in pyproject.toml handles module resolution.
-# conftest.py runs before pytest config is applied, so ensure src/ is on path.
 _SRC = Path(__file__).resolve().parent.parent.parent / "src"
-for p in [_SRC, str(_SRC)]:
-    if p not in sys.path:
-        sys.path.insert(0, str(_SRC))
-        break
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
 
 os.environ.setdefault("ANTHROPIC_API_KEY", "test-key")
 os.environ.setdefault("CORS_ALLOWED_ORIGINS", "http://localhost:3000")
+os.environ.setdefault("SUMMARY_ENABLED", "false")  # avoid LLM calls in tests
 
 # ---------------------------------------------------------------------------
-# Fake project directories — required by resolve_project_cwd() in build_agent_options
+# Fake project directories — required by config.resolve_project_cwd()
 # ---------------------------------------------------------------------------
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _PROJECTS_DIR = _REPO_ROOT / "projects"
 
 
-def _ensure_test_projects():
-    for name in ("radar", "badproject"):
+def _ensure_test_projects() -> None:
+    for name in ("radar", "datavibe"):
         d = _PROJECTS_DIR / name
         d.mkdir(parents=True, exist_ok=True)
-        if not (d / "metadata.toml").exists():
-            (d / "metadata.toml").write_text("[project.radar]\nmodel = 'claude-sonnet-4-6'\n", encoding="utf-8")
 
 
 _ensure_test_projects()
 
 
 # ---------------------------------------------------------------------------
-# subprocess.run — mock globally so no test ever hits real cp
+# Stub subprocess.run so workspace cp never executes
 # ---------------------------------------------------------------------------
+
 _original_run = subprocess.run
-_pending_cp_errors: list = []
 
 
-class _FakeCompletedProcess:
-    def __init__(self):
-        self.returncode = 0
-        self.args = []
+class _FakeCompleted:
+    returncode = 0
+    args: list = []
 
 
 def _fake_run(*args, **kwargs):
     cmd = args[0] if args else kwargs.get("args", [])
     if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "cp":
-        if _pending_cp_errors:
-            exc_class, exc_msg, exc_args, exc_kwargs = _pending_cp_errors.pop(0)
-            raise exc_class(exc_msg, *exc_args, **exc_kwargs)
-        return _FakeCompletedProcess()
+        return _FakeCompleted()
     return _original_run(*args, **kwargs)
 
 
@@ -61,53 +52,45 @@ subprocess.run = _fake_run
 
 
 # ---------------------------------------------------------------------------
-# App and fixtures
+# Pytest fixtures
 # ---------------------------------------------------------------------------
+
 import pytest
 from fastapi.testclient import TestClient
 
+from api import sessions as sessions_mod
 from api.main import app
 
 
 @pytest.fixture(autouse=True)
-def clean_sessions():
-    """Clear session state before and after each test."""
-    from api.session import _sessions
-    _sessions.clear()
-    _pending_cp_errors.clear()
+def _isolate_session_state(tmp_path, monkeypatch):
+    """Per-test SQLite DB + clean in-memory async-task state."""
+    from api import _db
+    db_path = tmp_path / "_sessions.db"
+    monkeypatch.setattr(_db, "DB_FILE", db_path)
+    sessions_mod.init()
+    sessions_mod._async_status.clear()
+    sessions_mod._tasks.clear()
     yield
-    _sessions.clear()
-    _pending_cp_errors.clear()
+    sessions_mod._async_status.clear()
+    sessions_mod._tasks.clear()
 
 
 @pytest.fixture
-def client():
-    """Synchronous test client."""
+def client() -> TestClient:
     return TestClient(app)
 
 
 @pytest.fixture
-def inject_cp_error():
-    """Inject an exception into the next cp subprocess call.
+def tmp_results_dir(tmp_path, monkeypatch):
+    """Redirect RESULTS_DIR / REGISTRY_FILE to a temp directory."""
+    from api import results as results_mod
+    from api.storage import registry as registry_mod
 
-    Usage:
-        with inject_cp_error(ValueError, "Project not found"):
-            resp = client.post("/api/v1/projects/badproject/...")
-    """
-    class _Injector:
-        def __init__(self, exc_class, exc_msg, *args, **kwargs):
-            self._exc_class = exc_class
-            self._exc_msg = exc_msg
-            self._args = args
-            self._kwargs = kwargs
-
-        def __enter__(self):
-            _pending_cp_errors.append((self._exc_class, self._exc_msg, self._args, self._kwargs))
-            return self
-
-        def __exit__(self, *args):
-            # Clean up any leftover errors if test didn't consume them
-            if _pending_cp_errors:
-                _pending_cp_errors.pop()
-
-    return _Injector
+    results = tmp_path / "results"
+    registry = results / "_registry.json"
+    monkeypatch.setattr(results_mod, "RESULTS_DIR", results)
+    monkeypatch.setattr(results_mod, "REGISTRY_FILE", registry)
+    registry_mod._resources.clear()
+    yield results
+    registry_mod._resources.clear()

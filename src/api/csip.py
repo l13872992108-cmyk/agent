@@ -1,116 +1,30 @@
-"""CSIP protocol implementation: capture, validation, and MCP server."""
+"""CSIP frontmatter parsing, prompt construction, stage label catalog.
 
-import logging
+Marker parsing lives in chat.py. This module is the single source of truth
+for SKILL.md frontmatter → stage manifest → prompt → label catalog.
+"""
+
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional, Union
 
 import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from claude_agent_sdk import create_sdk_mcp_server, tool
+from claude_agent_sdk import ClaudeAgentOptions
 
+from _logging import get_logger
 from config import build_agent_options
 
+logger = get_logger(__name__)
+
 
 # ---------------------------------------------------------------------------
-# Stage manifest parser (Option B)
+# Marker vocabulary (referenced by chat.py marker parser)
 # ---------------------------------------------------------------------------
 
-
-def parse_skills_stages(frontmatter: dict) -> list[dict]:
-    """Extract csip.stages[] from SKILL.md frontmatter. Returns [] if not Option B."""
-    csip = frontmatter.get("csip", {})
-    stages = csip.get("stages", [])
-    return [
-        {
-            "id": s["id"],
-            "label": s.get("label", s["id"]),
-            "gate": s.get("gate"),
-        }
-        for s in stages
-    ]
-
-
-def is_option_b(frontmatter: dict) -> bool:
-    """Check if skill uses Option B (has csip.stages[])."""
-    return "stages" in frontmatter.get("csip", {})
-
-
-STAGE_MANIFEST_TEMPLATE = """You are executing the {skill_name} skill.
-Stages (in order):
-{stage_list}
-
-IMPORTANT: After every assistant turn, include a state marker in your output:
-[STATE: stage=<current_stage_id> status=<status> user_action=<action> gate=<gate_id>]
-
-The Runtime reads the marker and reports state to the client directly.
-"""
-
-
-def build_stage_manifest_prompt(skill_name: str, stages: list[dict]) -> str:
-    """Build stage manifest prompt from skill name and stages list."""
-    stage_lines = []
-    for i, stage in enumerate(stages, 1):
-        gate_part = f" [gate: {stage['gate']}]" if stage["gate"] else ""
-        stage_lines.append(f"{i}. {stage['id']} — {stage['label']}{gate_part}")
-    stage_list = "\n".join(stage_lines)
-    return STAGE_MANIFEST_TEMPLATE.format(skill_name=skill_name, stage_list=stage_list)
-
-def _parse_frontmatter(skill_content: str) -> dict:
-    """Parse YAML frontmatter from SKILL.md content."""
-    match = re.match(r'^---\n(.*?)\n---', skill_content, re.DOTALL)
-    if not match:
-        return {}
-    return yaml.safe_load(match.group(1)) or {}
-
-
-def _extract_body(skill_content: str) -> str:
-    """Extract content after frontmatter."""
-    match = re.match(r'^---\n.*?\n---\n', skill_content, re.DOTALL)
-    if match:
-        return skill_content[match.end():]
-    return skill_content
-
-
-def _build_skill_prompt(
-    skill_name: str,
-    topic: str,
-    workspace_dir: str,
-) -> str:
-    """Build the full skill prompt with stage manifest (Option B) or raw SKILL.md.
-
-    Reads SKILL.md from workspace_dir/.claude/skills/{skill_name}/SKILL.md.
-    If Option B (csip.stages[] present), prepends stage manifest + SKILL.md body.
-    Otherwise returns simple query prompt.
-    """
-    skill_path = Path(workspace_dir) / ".claude" / "skills" / skill_name / "SKILL.md"
-    if not skill_path.exists():
-        return f"Use the {skill_name} skill to: {topic}"
-
-    content = skill_path.read_text()
-    frontmatter = _parse_frontmatter(content)
-    stages = parse_skills_stages(frontmatter)
-
-    if is_option_b(frontmatter):
-        manifest = build_stage_manifest_prompt(skill_name, stages)
-        body = _extract_body(content)
-        return f"{manifest}\n\n{body}\n\nUse the {skill_name} skill to: {topic}"
-    else:
-        return f"Use the {skill_name} skill to: {topic}"
-
-
-logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# CSIP protocol constants
-# ---------------------------------------------------------------------------
-
-CSIP_SERVER_NAME = "csip"
-CSIP_TOOL_NAME = "report_session_state"
-CSIP_QUALIFIED_TOOL = f"mcp__{CSIP_SERVER_NAME}__{CSIP_TOOL_NAME}"
-
-ALLOWED_STATUSES = {
+ALLOWED_STATUSES = frozenset({
     "in_progress",
     "waiting_for_confirmation",
     "waiting_for_input",
@@ -118,163 +32,288 @@ ALLOWED_STATUSES = {
     "blocked",
     "completed",
     "error",
-}
-ALLOWED_USER_ACTIONS = {
+})
+
+ALLOWED_USER_ACTIONS = frozenset({
     "none",
     "confirm",
     "revise",
     "provide_info",
     "choose",
     "retry",
-}
-GATE_STATUSES = {"waiting_for_confirmation", "waiting_for_choice"}
+})
 
-CSIP_TOOL_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "stage_id": {
-            "type": "string",
-            "description": "Opaque skill-defined stage identifier (e.g. 'outline_review', 'stage_2', '3.5').",
-        },
-        "stage_label": {
-            "type": ["string", "null"],
-            "description": "Optional human display label (e.g. 'Stage 2: 研究大纲').",
-        },
-        "gate_id": {
-            "type": ["string", "null"],
-            "description": "Opaque skill-defined gate identifier; omit (or pass null) when not at a gate.",
-        },
-        "gate_label": {
-            "type": ["string", "null"],
-            "description": "Optional human display label for the gate.",
-        },
-        "status": {
-            "type": "string",
-            "enum": sorted(ALLOWED_STATUSES),
-            "description": "Standard workflow status. Use 'completed' only when the deliverable is final.",
-        },
-        "user_action_required": {
-            "type": "string",
-            "enum": sorted(ALLOWED_USER_ACTIONS),
-            "description": "Hint to clients about the next required user action.",
-        },
-        "blocking_reason": {
-            "type": ["string", "null"],
-            "description": "Short machine code when status is 'blocked' (e.g. 'knowledge_base_no_results').",
-        },
-        "summary": {
-            "type": ["string", "null"],
-            "description": "Optional one-line machine-friendly summary of the current state.",
-        },
-        "artifacts": {
-            "type": "array",
-            "description": "Optional structured artifacts produced this turn.",
-            "items": {"type": "object"},
-        },
-    },
-    "required": ["stage_id", "status", "user_action_required"],
-}
+GATE_STATUSES = frozenset({"waiting_for_confirmation", "waiting_for_choice"})
 
 
 # ---------------------------------------------------------------------------
-# CSIP capture
+# Stage catalog — TD-001: frontmatter labels are joined back into session_state
 # ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class StageCatalog:
+    """Frozen lookup tables built once per session start.
+
+    Maps the opaque stage_id / gate_id strings emitted by markers back to
+    their human-readable labels declared in SKILL.md frontmatter.
+    """
+
+    stage_labels: dict[str, str] = field(default_factory=dict)
+    gate_labels: dict[str, str] = field(default_factory=dict)
+
+    def stage_label(self, stage_id: Optional[str]) -> Optional[str]:
+        if not stage_id:
+            return None
+        return self.stage_labels.get(stage_id)
+
+    def gate_label(self, gate_id: Optional[str]) -> Optional[str]:
+        if not gate_id:
+            return None
+        return self.gate_labels.get(gate_id)
+
+
+def _empty_catalog() -> StageCatalog:
+    return StageCatalog()
+
+
+# ---------------------------------------------------------------------------
+# Frontmatter schema (pydantic validation)
+# ---------------------------------------------------------------------------
+
+class GateObject(BaseModel):
+    """Object form of a gate declaration: ``{id: ..., label: ...}``."""
+    id: str
+    label: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
+
+
+class StageDecl(BaseModel):
+    """One stage in ``csip.stages[]``. ``gate`` accepts either string (shorthand) or object form."""
+    id: str
+    label: Optional[str] = None
+    gate: Optional[Union[str, GateObject]] = None
+    model_config = ConfigDict(extra="forbid")
+
+
+class CSIPSection(BaseModel):
+    """``csip:`` block. Currently only ``conversation`` mode is supported."""
+    mode: str = Field(default="conversation")
+    stages: list[StageDecl] = Field(default_factory=list)
+    model_config = ConfigDict(extra="forbid")
+
+
+class SkillFrontmatter(BaseModel):
+    """Validated SKILL.md frontmatter; tolerates extra top-level fields."""
+    name: str
+    description: Optional[str] = None
+    csip: Optional[CSIPSection] = None
+    model_config = ConfigDict(extra="allow")
+
+
+# ---------------------------------------------------------------------------
+# Frontmatter parsing
+# ---------------------------------------------------------------------------
+
+_FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---", re.DOTALL)
+_FRONTMATTER_END_RE = re.compile(r"^---\n.*?\n---\n", re.DOTALL)
+
+
+def _parse_frontmatter(content: str) -> dict:
+    match = _FRONTMATTER_RE.match(content)
+    if not match:
+        return {}
+    return yaml.safe_load(match.group(1)) or {}
+
+
+def validate_skill_frontmatter(content: str) -> Optional[SkillFrontmatter]:
+    """Validate SKILL.md frontmatter against the pydantic schema.
+
+    Returns the validated model on success, or None when the frontmatter is
+    missing / invalid (the cause is logged at ERROR level).
+    """
+    raw = _parse_frontmatter(content)
+    if not raw:
+        return None
+    try:
+        return SkillFrontmatter.model_validate(raw)
+    except ValidationError as exc:
+        logger.error("[csip] frontmatter validation failed:\n%s", exc)
+        return None
+
+
+def validate_all_skill_frontmatter(projects_root: Path) -> tuple[int, int]:
+    """Walk ``projects/*/.claude/skills/*/SKILL.md`` and validate each.
+
+    Returns ``(checked, error_count)``. Errors are logged but never raise —
+    invalid skills will skip CSIP behavior at runtime (existing fallback),
+    which is preferable to blocking startup over a single bad skill.
+    """
+    skill_files = list(projects_root.rglob(".claude/skills/*/SKILL.md"))
+    errors = 0
+    for path in skill_files:
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            logger.error("[csip] cannot read %s: %s", path, exc)
+            errors += 1
+            continue
+        if validate_skill_frontmatter(content) is None:
+            logger.error("[csip] invalid frontmatter in %s", path)
+            errors += 1
+    if skill_files:
+        logger.info(
+            "[csip] frontmatter validation: %d skills checked, %d invalid",
+            len(skill_files), errors,
+        )
+    return len(skill_files), errors
+
+
+def _extract_body(content: str) -> str:
+    match = _FRONTMATTER_END_RE.match(content)
+    return content[match.end():] if match else content
+
+
+def parse_skill_stages(frontmatter: dict) -> list[dict]:
+    """Extract csip.stages[] from frontmatter, normalising label/gate forms.
+
+    Two ``gate`` shapes are accepted (both appear in production SKILL.md files):
+
+    - String shorthand: ``gate: gate_summary`` → label falls back to id.
+    - Object form: ``gate: {id: gate_summary, label: 摘要确认}``.
+    """
+    stages = frontmatter.get("csip", {}).get("stages", [])
+    normalized: list[dict] = []
+    for s in stages:
+        stage_id = s["id"]
+        normalized.append({
+            "id": stage_id,
+            "label": s.get("label", stage_id),
+            "gate": _normalize_gate(s.get("gate")),
+        })
+    return normalized
+
+
+def _normalize_gate(gate) -> Optional[dict]:
+    """Return ``{id, label}`` dict from either string or object form, or None."""
+    if gate is None:
+        return None
+    if isinstance(gate, str):
+        return {"id": gate, "label": gate}
+    if isinstance(gate, dict) and "id" in gate:
+        gate_id = gate["id"]
+        return {"id": gate_id, "label": gate.get("label", gate_id)}
+    logger.warning("[CSIP frontmatter] unrecognised gate shape: %r", gate)
+    return None
+
+
+def build_catalog(stages: list[dict]) -> StageCatalog:
+    stage_labels = {s["id"]: s["label"] for s in stages}
+    gate_labels = {
+        s["gate"]["id"]: s["gate"]["label"]
+        for s in stages if s["gate"] is not None
+    }
+    return StageCatalog(stage_labels=stage_labels, gate_labels=gate_labels)
+
+
+# ---------------------------------------------------------------------------
+# Prompt construction
+# ---------------------------------------------------------------------------
+
+_STAGE_MANIFEST_TEMPLATE = """You are executing the {skill_name} skill.
+Stages (in order):
+{stage_list}
+
+IMPORTANT: After every assistant turn, append a state marker as the LAST line of your output:
+[STATE: stage=<current_stage_id> status=<status> user_action=<user_action> gate=<gate_id>]
+
+Rules:
+- stage / status / user_action are required; gate is required only when status is waiting_for_confirmation or waiting_for_choice.
+- status ∈ {{in_progress, waiting_for_confirmation, waiting_for_choice, waiting_for_input, blocked, completed, error}}
+- user_action ∈ {{none, confirm, choose, provide_info, revise, retry}}
+- Emit the marker exactly once per turn, after the user-visible prose.
+
+The Runtime parses the marker to drive client UI. Stage / gate ids must match this manifest.
+"""
+
+
+def _format_stage_list(stages: list[dict]) -> str:
+    lines = []
+    for i, stage in enumerate(stages, 1):
+        gate = stage["gate"]
+        gate_part = f" [gate: {gate['id']}]" if gate else ""
+        lines.append(f"{i}. {stage['id']} — {stage['label']}{gate_part}")
+    return "\n".join(lines)
+
 
 @dataclass
-class _CsipCapture:
-    """Per-request capture of a single `report_session_state` tool call."""
+class SkillPrompt:
+    """Output of prompt construction: text to send + label catalog for response shaping."""
 
-    state: Optional[dict[str, Any]] = None
-    artifacts: list[dict[str, Any]] = field(default_factory=list)
-    call_count: int = 0
-    validation_error: Optional[str] = None
+    prompt: str
+    catalog: StageCatalog
 
 
-def apply_csip_args(capture: _CsipCapture, args: dict[str, Any]) -> None:
-    """Validate a `report_session_state` payload and write it into `capture`.
+def _load_skill(skill_name: str, workspace_dir: str) -> Optional[tuple[str, list[dict]]]:
+    skill_path = Path(workspace_dir) / ".claude" / "skills" / skill_name / "SKILL.md"
+    if not skill_path.exists():
+        logger.warning("SKILL.md missing at %s", skill_path)
+        return None
+    content = skill_path.read_text(encoding="utf-8")
+    stages = parse_skill_stages(_parse_frontmatter(content))
+    return content, stages
 
-    Pure function for unit testing — no SDK or MCP machinery involved.
-    Sets `capture.validation_error` instead of raising; failed validation
-    leaves `capture.state` unset and the runtime degrades to `unstructured`.
+
+def build_skill_prompt(skill_name: str, topic: str, workspace_dir: str) -> SkillPrompt:
+    """Read SKILL.md from workspace, build manifest-prefixed prompt + label catalog.
+
+    Falls back to a bare query string when SKILL.md is missing or has no
+    csip.stages[] (catalog is empty and the response stays `unstructured`).
     """
-    capture.call_count += 1
-    if capture.call_count > 1:
-        capture.validation_error = "multiple_calls"
-        return
+    loaded = _load_skill(skill_name, workspace_dir)
+    if loaded is None:
+        return SkillPrompt(prompt=f"Use the {skill_name} skill to: {topic}", catalog=_empty_catalog())
+    content, stages = loaded
+    if not stages:
+        return SkillPrompt(prompt=f"Use the {skill_name} skill to: {topic}", catalog=_empty_catalog())
 
-    status = args.get("status")
-    if status not in ALLOWED_STATUSES:
-        capture.validation_error = f"invalid_status:{status}"
-        return
-
-    gate_id = args.get("gate_id")
-    if status in GATE_STATUSES and not gate_id:
-        capture.validation_error = "missing_gate_id"
-        return
-
-    capture.state = {
-        "stage_id": args.get("stage_id"),
-        "stage_label": args.get("stage_label"),
-        "gate_id": gate_id,
-        "gate_label": args.get("gate_label"),
-        "status": status,
-        "user_action_required": args.get("user_action_required", "none"),
-        "blocking_reason": args.get("blocking_reason"),
-        "summary": args.get("summary"),
-        "is_final": status == "completed",
-    }
-    capture.artifacts = list(args.get("artifacts") or [])
-
-
-def _build_csip_server(capture: _CsipCapture):
-    """Create a fresh in-process MCP server bound to a per-request capture."""
-
-    @tool(
-        CSIP_TOOL_NAME,
-        (
-            "Report the current workflow state for this assistant turn. "
-            "Call exactly once per turn, after producing the user-visible prose body. "
-            "Use opaque skill-defined identifiers for stage_id and gate_id; "
-            "use stage_label / gate_label for human-readable display."
-        ),
-        CSIP_TOOL_SCHEMA,
+    manifest = _STAGE_MANIFEST_TEMPLATE.format(
+        skill_name=skill_name,
+        stage_list=_format_stage_list(stages),
     )
-    async def report_session_state(args: dict[str, Any]) -> dict[str, Any]:
-        logger.info("csip tool called: status=%s stage_id=%s", args.get("status"), args.get("stage_id"))
-        apply_csip_args(capture, args)
-        return {"content": [{"type": "text", "text": "ok"}]}
-
-    return create_sdk_mcp_server(name=CSIP_SERVER_NAME, tools=[report_session_state])
+    body = _extract_body(content)
+    prompt = f"{manifest}\n\n{body}\n\nUse the {skill_name} skill to: {topic}"
+    return SkillPrompt(prompt=prompt, catalog=build_catalog(stages))
 
 
-def _default_session_state() -> dict[str, Any]:
-    """Default state when no CSIP tool call was observed."""
-    return {
-        "stage_id": None,
-        "stage_label": None,
-        "gate_id": None,
-        "gate_label": None,
-        "status": "unstructured",
-        "user_action_required": "none",
-        "blocking_reason": None,
-        "summary": None,
-        "is_final": False,
-    }
+def load_catalog(skill_name: str, workspace_dir: str) -> StageCatalog:
+    """Rebuild the label catalog without constructing a full prompt.
+
+    Used by chat() — manifest is only injected on the first turn (start);
+    continued turns inherit it via SDK resume but still need the catalog
+    to translate marker ids back into labels.
+    """
+    loaded = _load_skill(skill_name, workspace_dir)
+    if loaded is None:
+        return _empty_catalog()
+    _, stages = loaded
+    return build_catalog(stages) if stages else _empty_catalog()
 
 
-def _build_options(
+# ---------------------------------------------------------------------------
+# Agent options
+# ---------------------------------------------------------------------------
+
+def build_options(
     project_name: Optional[str],
-    capture: _CsipCapture,
     *,
     model: Optional[str] = None,
     resume: Optional[str] = None,
     cwd_override: Optional[str] = None,
-):
+) -> ClaudeAgentOptions:
+    """Wrap config.build_agent_options for callers that don't need MCP injection."""
     return build_agent_options(
         project_name=project_name,
         model=model,
         resume=resume,
         cwd_override=cwd_override,
-        extra_mcp_servers={CSIP_SERVER_NAME: _build_csip_server(capture)},
-        extra_allowed_tools=[CSIP_QUALIFIED_TOOL],
     )

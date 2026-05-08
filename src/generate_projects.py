@@ -7,7 +7,6 @@ projects/ 目录自动生成脚本。
 Requires: Python 3.12+
 """
 
-import logging
 import os
 import shutil
 from abc import ABC, abstractmethod
@@ -15,9 +14,10 @@ from pathlib import Path
 
 import tomllib
 
+from _logging import get_logger
 from config import get_project_root
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -45,8 +45,8 @@ class LambdaConfirmator(Confirmator):
 
 
 def get_project_meta_root() -> Path:
-    """返回 project_meta/ 的绝对路径。"""
-    return get_project_root() / "project_meta"
+    """返回 project_sources/ 的绝对路径。"""
+    return get_project_root() / "project_sources"
 
 
 def get_projects_root() -> Path:
@@ -75,7 +75,6 @@ def generate_project(
     project_config: dict,
     project_meta: Path,
     projects_root: Path,
-    project_root: Path,
     dry_run: bool = False,
 ) -> None:
     """生成单个项目目录及其软链。"""
@@ -115,8 +114,9 @@ def generate_project(
 
     # 处理 skills
     for skill_path in project_config.get("skills", []):
+        # skills/ 前缀 → 相对于 project_meta/skills/（移动后）
         if skill_path.startswith("skills/"):
-            skill_src = project_root / skill_path
+            skill_src = project_meta / skill_path
         else:
             skill_src = project_meta / skill_path
         skill_name = Path(skill_path).name
@@ -168,11 +168,9 @@ def regenerate_all(clean: bool = False, dry_run: bool = False, project: str | No
         projects_root.mkdir(parents=True, exist_ok=True)
         logger.info("项目生成目录: %s", projects_root)
 
-    project_root = get_projects_root().parent
-
     for project_name, project_config in target_projects.items():
         generate_project(
-            project_name, project_config, project_meta, projects_root, project_root, dry_run=dry_run
+            project_name, project_config, project_meta, projects_root, dry_run=dry_run
         )
 
     logger.info("完成")

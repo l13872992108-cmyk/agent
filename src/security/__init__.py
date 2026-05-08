@@ -1,0 +1,37 @@
+"""Defensive primitives: hooks, audit, sanitise, prompt guard.
+
+The package is the public boundary; submodules can be imported directly when
+test code wants to monkey-patch internals.
+"""
+
+from .audit import (
+    get_audit_logger,
+    hook_audit_post_tool,
+    hook_audit_pre_tool,
+    hook_log_tool_failure,
+    hook_session_stop,
+    init_audit_logging,
+)
+from .guard import (
+    PromptInjectionError,
+    check_prompt_injection,
+    hook_block_ssrf,
+    hook_detect_injection,
+    hook_protect_sensitive_files,
+)
+from .sanitize import sanitize_text
+
+__all__ = [
+    "PromptInjectionError",
+    "check_prompt_injection",
+    "get_audit_logger",
+    "hook_audit_post_tool",
+    "hook_audit_pre_tool",
+    "hook_block_ssrf",
+    "hook_detect_injection",
+    "hook_log_tool_failure",
+    "hook_protect_sensitive_files",
+    "hook_session_stop",
+    "init_audit_logging",
+    "sanitize_text",
+]

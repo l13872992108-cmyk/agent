@@ -41,23 +41,25 @@ Single-context repo — one `CONTEXT.md` at repo root + `docs/adr/` for architec
 
 ### 代码文件 → 文档映射表
 
+> 历史的 `07.architecture.md` 和 `08.implementation-reference.md` 已于 2026-05 下线（见 `docs/01.index.md` v1.1）。架构与实现细节相关条目重定向到 05/03 或源码自身的 docstring。
+
 | 代码文件 | 必读文档 | 更新触发条件 |
 |----------|----------|-------------|
-| `src/api/main.py` | `docs/06.api-integration-guide.md`（第9节）| 新增/删除端点；修改请求/响应模型；修改 CORS/lifespan 行为 |
+| `src/api/main.py` | `docs/06.api-integration-guide.md`（第 6 节端点速查）| 新增/删除端点；修改请求/响应模型；修改 CORS/lifespan 行为 |
 | `src/api/runner_adapter.py` | `docs/05.api-runtime-protocol.md`、`docs/06.api-integration-guide.md` | CSIP 行为变化；资源注册逻辑变化；session 生命周期变化 |
 | `src/api/models.py` | `docs/06.api-integration-guide.md` | 新增/修改字段；字段语义变化 |
 | `src/api/chat.py` | `docs/05.api-runtime-protocol.md`（_collect_response / clean_summary 逻辑） | chat 消息处理逻辑变化 |
 | `src/api/csip.py` | `docs/02.csip-protocol.md`、`docs/05.api-runtime-protocol.md` | CSIP 工具注册；状态验证规则；status/gate 枚举变化 |
-| `src/api/session.py` | `docs/05.api-runtime-protocol.md`（Session 生命周期） | session 存储逻辑变化；TTL 策略变化 |
-| `src/api/resource.py` | `docs/05.api-runtime-protocol.md`（资源注册）、`docs/08.implementation-reference.md` | 资源路径解析；registry 持久化；media_type 逻辑变化 |
-| `src/api/pool.py` | `docs/05.api-runtime-protocol.md`（Client 池） | SDK client 池策略变化 |
-| `src/api/results.py` | `docs/08.implementation-reference.md` | RESULTS_DIR / REGISTRY_FILE 路径；清理策略 |
-| `src/config.py` | `docs/08.implementation-reference.md`、`docs/03.skill-execution-protocol.md` | 工具白名单变化；MCP server 挂载变化；模型解析优先级变化 |
-| `src/constants.py` | `docs/08.implementation-reference.md` | 路径安全策略变化 |
-| `src/security.py` | `docs/08.implementation-reference.md` | 新增 hook；安全策略变化 |
-| `src/mcp_servers/*.py` | `docs/03.skill-execution-protocol.md`、`docs/08.implementation-reference.md` | 新增 MCP server |
-| `src/generate_projects.py` | `docs/07.architecture.md`、`docs/03.skill-execution-protocol.md` | 项目生成逻辑变化；metadata.toml 解析变化 |
-| `project_meta/metadata.toml` | `docs/04.skill-integration-guide.md` | 项目注册变化；extra_prompt 行为变化 |
+| `src/api/session.py` | `docs/05.api-runtime-protocol.md`（§8 Session 生命周期） | session 存储逻辑变化；TTL 策略变化 |
+| `src/api/resource.py` | `docs/05.api-runtime-protocol.md`（§6 资源注册） | 资源路径解析；registry 持久化；media_type 逻辑变化 |
+| `src/api/pool.py` | `docs/05.api-runtime-protocol.md`（§8.2 Client 池） | SDK client 池策略变化 |
+| `src/api/results.py` | `docs/05.api-runtime-protocol.md`（§12.2 清理策略） | RESULTS_DIR / REGISTRY_FILE 路径；清理策略 |
+| `src/config.py` | `docs/03.skill-execution-protocol.md`（§7.1 白名单 / §4.2 模型解析） | 工具白名单变化；MCP server 挂载变化；模型解析优先级变化 |
+| `src/constants.py` | 源码 docstring（路径安全策略不再单独成文） | 路径安全策略变化 |
+| `src/security.py` | `docs/03.skill-execution-protocol.md`（§7.2 hook 列表） | 新增 hook；安全策略变化 |
+| `src/mcp_servers/*.py` | `docs/03.skill-execution-protocol.md`（§8.1 MCP 注册） | 新增 MCP server |
+| `src/generate_projects.py` | `docs/03.skill-execution-protocol.md`（§3 / §4） | 项目生成逻辑变化；metadata.toml 解析变化 |
+| `project_sources/metadata.toml` | `docs/04.skill-integration-guide.md` | 项目注册变化；extra_prompt 行为变化 |
 | `skills/workflow/`、`skills/tools/`、`skills/platform/` | `docs/04.skill-integration-guide.md`、`docs/02.csip-protocol.md` | 新增 skill；stage/gate 结构变化 |
 
 ### 新增文档归属规则
@@ -66,8 +68,9 @@ Single-context repo — one `CONTEXT.md` at repo root + `docs/adr/` for architec
 |----------|----------|
 | 面向 Skill 作者的规范/教程 | `docs/04.skill-integration-guide.md` 扩展 或 新建 `docs/04.skill-*.md` |
 | 面向前端/客户端的 API 说明 | `docs/06.api-integration-guide.md` |
-| 面向平台内部实现的机制说明 | `docs/05.api-runtime-protocol.md` 或 `docs/08.implementation-reference.md` |
+| 面向平台内部实现的机制说明 | `docs/05.api-runtime-protocol.md`（运行时协议） 或 `docs/03.skill-execution-protocol.md`（skill 加载/安全） |
 | 协议规范（跨 Skill 的约定） | `docs/02.csip-protocol.md` |
+| 关键设计决策溯源 | `docs/99.design-rationale.md`（追加新章节） |
 
 **禁止在文档中写绝对路径**，使用相对路径或环境变量占位符（如 `$RESULTS_DIR`）。
 
@@ -77,6 +80,6 @@ Single-context repo — one `CONTEXT.md` at repo root + `docs/adr/` for architec
 
 1. **协议层**（02.csip-protocol.md）变更 → 同步 05.api-runtime-protocol.md → 06.api-integration-guide.md
 2. **工具机制**（03.skill-execution-protocol.md）变更 → 同步 04.skill-integration-guide.md
-3. **API 模型**（models.py / main.py 端点）变更 → 同步 06.api-integration-guide.md 第9节端点速查
-4. **实现细节**（config.py / security.py / constants.py）变更 → 同步 08.implementation-reference.md
-5. **架构决策**（generate_projects.py 逻辑）变更 → 同步 07.architecture.md
+3. **API 模型**（models.py / main.py 端点）变更 → 同步 06.api-integration-guide.md 第 6 节端点速查
+4. **运行时机制 / 模块协作**（runner_adapter / chat / resource / pool）变更 → 同步 05.api-runtime-protocol.md
+5. **关键设计决策**（generate_projects 流程、session 命名、状态存储等）变更 → 追加章节到 99.design-rationale.md，并 cross-link 到受影响的协议文档
