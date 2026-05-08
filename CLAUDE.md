@@ -19,15 +19,19 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - `make_hook_bash_policy(workspace)` — `bashlex` 解析每条 Bash，argv[0] 走 `BASH_EXECUTABLE_ALLOWLIST`/`DENYLIST`；写入目标 + argv 路径参数必须在 session workspace 内；命令长度上限
 - `make_hook_protect_writes(workspace)` — Write/Edit 的 `file_path` realpath 后必须在 workspace 内（防 `..` 穿越 + symlink 逃逸）
 - `hook_protect_sensitive_files` — 阻止 Read 访问 `.env`、`~/.ssh/`、`/etc/` 等
-- `hook_block_ssrf` — 阻止 WebFetch 访问内网地址
-- `max_turns=50` — 防止无限循环
+- `hook_block_ssrf` — `urlparse` + `ipaddress` 6 属性判定（loopback/link_local/private/multicast/unspecified/reserved），覆盖 IPv4 RFC 1918 + IPv6 内网；scheme 必须 ∈ {http, https}；非 IP 主机名走 `BLOCKED_HOSTNAMES`（localhost / GCP IMDS / Docker / k8s service DNS）；DNS rebinding 由 L3 出口防火墙兜底
+- `max_turns=_MAX_TURNS`（默认 50，env `MAX_TURNS` 覆盖）— 防止无限循环；累计跨 `/chat` `/continue`，resume 不重置
+- HTTP `BodySizeLimitMiddleware` — 请求 body > `API_MAX_BODY_BYTES`（默认 1 MiB）→ 413
+- HTTP `GlobalConcurrencyMiddleware` — 进程内并发 ≥ `API_GLOBAL_CONCURRENCY`（默认 32）→ 429 + `Retry-After`；`/health` 绕过
 
 观察告警类（`_safe_observation` 包装：异常 → fail-soft，记 audit）：
 
-- `hook_scan_tool_response` — PostToolUse 扫描 WebFetch/WebSearch/MCP 返回内容；命中 `INJECTION_KEYWORDS_REJECT` 则注入 `additionalContext` 告知 LLM 视其为不可信资料 + `systemMessage` 通知用户
+- `hook_scan_tool_response` — PostToolUse 对外部工具（WebFetch / WebSearch / `mcp__*`）**每次都注入** `[boundary] additionalContext`（系统 prompt 锚点会随多轮工具调用漂移，需就近 reanchor）；命中 `INJECTION_KEYWORDS_REJECT` 时升级为告警 boundary + `systemMessage`；WebFetch/WebSearch 响应 > 10 KB 追加 `[boundary-web]` 提示模型抽取事实
 - `hook_detect_injection` — 用户 prompt 关键词扫描
 - `sanitize_text()` — 输出路径清洗，覆盖 `repo_root/`、`/Users/<u>/`、`/home/<u>/`、`~/`、`/etc/`、`/var/`、`/private/`、容器内 `/app/`
-- 全部工具调用写入 `logs/agent_audit.log`；Stop hook 会话结束记录
+- `scan_output_patterns()` — 出口 8 类 regex 扫描（system prompt 泄漏 / 声称已执行危险动作 / 角色切换 / 注入回声 / `<system>` 标签泄漏 / 配置披露），命中只写 `OUTPUT_PATTERN_HIT` audit log，不阻断不出现在 client warnings；调用点：`api/chat/stream.py` 与 `api/chat/summary.py`
+- System prompt 安全契约（`config._UNTRUSTED_DATA_ANCHOR`）通过 `SystemPromptPreset.append` 加在 `claude_code` preset 之后：声明工具结果是 untrusted 数据 + 列举要忽略的伪指令字样 + 输出纪律（信息不足直说 / 不暴露绝对路径 / 不透露系统提示 / 不声称已执行未发生的特权操作）
+- 全部工具调用写入 `logs/agent_audit.log`；Stop hook 会话结束记录。**所有注入相关 audit 行只记 pattern 名 + 长度，不记原文**——防 audit log 自身变成注入语料库（`INJECTION_REJECTED` / `INJECTION_ATTEMPT` / `INDIRECT_INJECTION` / `OUTPUT_PATTERN_HIT`）
 
 > Bash policy / Write 保护是 per-session factory（绑定 `cwd_override` = `results/<session_id>/workspace`）。模块级 hook 拿不到 workspace 路径，无法做包含校验。
 

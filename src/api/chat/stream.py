@@ -14,7 +14,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from security import sanitize_text
+from security import sanitize_text, scan_output_patterns
 
 from _logging import get_logger, timed
 from ..csip import StageCatalog
@@ -75,8 +75,13 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
             duration_ms = msg.duration_ms
             cost_usd = msg.total_cost_usd
 
+    sanitized = sanitize_text("\n".join(chunks).strip())
+    # Exit-side scan: patterns that suggest the LLM is leaking system state,
+    # claiming privileged actions, or echoing injection prose. Audit-only —
+    # never blocks the response. See security.constants.OUTPUT_PATTERNS.
+    scan_output_patterns(sanitized, source="turn")
     return _TurnFrame(
-        text=sanitize_text("\n".join(chunks).strip()),
+        text=sanitized,
         skill_loaded=skill_loaded,
         sdk_session_id=sdk_session_id,
         duration_ms=duration_ms,

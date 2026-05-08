@@ -13,7 +13,7 @@ from typing import Optional
 
 import httpx
 
-from security import sanitize_text
+from security import sanitize_text, scan_output_patterns
 
 from _logging import get_logger, timed
 
@@ -118,7 +118,10 @@ async def generate_clean_summary(
                 if isinstance(block, dict) and block.get("type") == "text":
                     summary = (block.get("text") or "").strip()
                     if summary:
-                        return sanitize_text(summary)
+                        sanitized = sanitize_text(summary)
+                        # Exit-side audit scan — see security.sanitize.
+                        scan_output_patterns(sanitized, source="summary")
+                        return sanitized
     except Exception as exc:
         logger.warning("[SUMMARY] failed: %s — returning raw output", exc)
 

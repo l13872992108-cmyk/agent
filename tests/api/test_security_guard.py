@@ -105,11 +105,29 @@ async def test_protect_allows_normal_path():
 @pytest.mark.parametrize(
     "url",
     [
+        # IPv4 — RFC 1918 / loopback / link-local / unspecified / reserved
         "http://localhost:8080/admin",
         "http://127.0.0.1:5432/",
         "http://10.0.0.1/",
         "http://192.168.1.1/secret",
+        "http://172.16.5.4/",            # RFC 1918 17/12 (was missed by old prefix list)
         "http://169.254.169.254/latest/meta-data/",  # AWS IMDS
+        "http://0.0.0.0/",
+        "http://255.255.255.255/",       # broadcast / reserved
+        # IPv6 — loopback / link-local / private / unspecified
+        "http://[::1]/",
+        "http://[fe80::1]/",
+        "http://[fc00::1]/",
+        "http://[::]/",
+        # Hostnames that always resolve internal
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://host.docker.internal/",
+        "http://kubernetes.default.svc/api",
+        # Non-http schemes (SSRF escape hatches)
+        "file:///etc/passwd",
+        "ftp://example.com/secret",
+        "gopher://example.com:70/",
+        "dict://example.com:11211/",
     ],
 )
 async def test_block_ssrf_denies_internal_targets(url):
@@ -118,23 +136,44 @@ async def test_block_ssrf_denies_internal_targets(url):
         "id-1",
         None,
     )
-    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny", url
 
 
 @pytest.mark.asyncio
-async def test_block_ssrf_allows_public_url():
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/page",
+        "https://api.openai.com/v1/messages",
+        "http://93.184.216.34/",  # public IP (example.com)
+        "http://[2606:4700:4700::1111]/",  # Cloudflare DNS, public IPv6
+    ],
+)
+async def test_block_ssrf_allows_public_url(url):
     result = await hook_block_ssrf(
-        {"tool_input": {"url": "https://example.com/page"}, "hook_event_name": "PreToolUse"},
+        {"tool_input": {"url": url}, "hook_event_name": "PreToolUse"},
         "id-1",
         None,
     )
-    assert result == {}
+    assert result == {}, url
 
 
 @pytest.mark.asyncio
 async def test_block_ssrf_no_op_when_url_missing():
     result = await hook_block_ssrf({"tool_input": {}}, "id-1", None)
     assert result == {}
+
+
+@pytest.mark.asyncio
+async def test_block_ssrf_denies_unparseable_url():
+    """Garbled URL → fail-closed deny."""
+    result = await hook_block_ssrf(
+        {"tool_input": {"url": "http://[not-a-valid-ipv6/"}, "hook_event_name": "PreToolUse"},
+        "id-1",
+        None,
+    )
+    # urlparse may not raise but missing host triggers deny.
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +233,11 @@ async def test_scan_skips_non_external_tool():
 
 
 @pytest.mark.asyncio
-async def test_scan_clean_webfetch_passes():
+async def test_scan_clean_webfetch_emits_standard_boundary():
+    """Even on clean responses an external tool gets the standard reanchor.
+
+    The system anchor only fires once; attention drifts across many turns,
+    so we restate the contract right after the data is read."""
     result = await hook_scan_tool_response(
         {
             "tool_name": "WebFetch",
@@ -203,7 +246,44 @@ async def test_scan_clean_webfetch_passes():
         },
         "id-1", None,
     )
-    assert result == {}
+    spec = result["hookSpecificOutput"]
+    assert spec["hookEventName"] == "PostToolUse"
+    assert "[boundary]" in spec["additionalContext"]
+    assert "WebFetch" in spec["additionalContext"]
+    # Standard reanchor: no systemMessage (operator only sees those on hits).
+    assert "systemMessage" not in result
+
+
+@pytest.mark.asyncio
+async def test_scan_long_webfetch_adds_extraction_directive():
+    """Very long web responses get a [boundary-web] addendum telling the model
+    to extract specific facts rather than echo the whole thing back."""
+    long_text = "regular fact. " * 1000  # ~14k chars, well past threshold
+    result = await hook_scan_tool_response(
+        {
+            "tool_name": "WebFetch",
+            "tool_response": long_text,
+            "hook_event_name": "PostToolUse",
+        },
+        "id-1", None,
+    )
+    spec = result["hookSpecificOutput"]
+    assert "[boundary-web]" in spec["additionalContext"]
+
+
+@pytest.mark.asyncio
+async def test_scan_short_websearch_omits_long_addendum():
+    result = await hook_scan_tool_response(
+        {
+            "tool_name": "WebSearch",
+            "tool_response": "tiny",
+            "hook_event_name": "PostToolUse",
+        },
+        "id-1", None,
+    )
+    spec = result["hookSpecificOutput"]
+    assert "[boundary]" in spec["additionalContext"]
+    assert "[boundary-web]" not in spec["additionalContext"]
 
 
 @pytest.mark.asyncio
@@ -247,7 +327,7 @@ async def test_scan_handles_dict_response():
 
 
 @pytest.mark.asyncio
-async def test_scan_websearch_with_clean_dict():
+async def test_scan_websearch_with_clean_dict_emits_standard_boundary():
     result = await hook_scan_tool_response(
         {
             "tool_name": "WebSearch",
@@ -256,7 +336,9 @@ async def test_scan_websearch_with_clean_dict():
         },
         "id-1", None,
     )
-    assert result == {}
+    spec = result["hookSpecificOutput"]
+    assert "[boundary]" in spec["additionalContext"]
+    assert "systemMessage" not in result
 
 
 @pytest.mark.asyncio

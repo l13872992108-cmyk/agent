@@ -1,4 +1,4 @@
-"""Output sanitisation — defense-in-depth path scrubbing.
+"""Output sanitisation — defense-in-depth path scrubbing + exit-side scan.
 
 The skill prompt explicitly tells the LLM not to leak absolute paths into
 ``message``. This module is the safety net: any absolute path that *did* end
@@ -14,13 +14,21 @@ the API. Covered prefix families:
 
 Path-like substrings ending at whitespace, quotes, or shell metacharacters
 are matched conservatively — we don't try to parse them, just redact.
+
+``scan_output_patterns`` is the exit-side companion to the entry guard in
+``guard.check_prompt_injection``. It scans the user-visible text against the
+``OUTPUT_PATTERNS`` table for high-specificity signals that the LLM is leaking
+system state, claiming a privileged action, or echoing injection prose. Hits
+are written to the audit log only — never block, never appear in user-facing
+warnings, never mutate the text.
 """
 
 from __future__ import annotations
 
 import re
 
-from .constants import PROJECT_ROOT
+from .audit import get_audit_logger
+from .constants import OUTPUT_PATTERNS, PROJECT_ROOT
 
 # Common terminator class for path matches: stop at whitespace, quotes,
 # angle brackets, pipes, asterisks, question marks. Backticks and parens
@@ -71,3 +79,35 @@ def sanitize_text(text: str) -> str:
     for pattern in _REGEXES:
         text = pattern.sub(_PLACEHOLDER, text)
     return text
+
+
+# ---------------------------------------------------------------------------
+# Exit-side pattern scan
+# ---------------------------------------------------------------------------
+
+# Pre-compile ``OUTPUT_PATTERNS`` once. Each entry is ``(name, compiled_regex)``.
+_COMPILED_OUTPUT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (name, re.compile(pattern)) for name, pattern in OUTPUT_PATTERNS
+)
+
+
+def scan_output_patterns(text: str, *, source: str = "output") -> list[str]:
+    """Scan ``text`` against ``OUTPUT_PATTERNS``; log hits, never block.
+
+    Returns the list of matched pattern names (empty when clean). Hits are
+    written as ``OUTPUT_PATTERN_HIT`` audit events with the ``source`` tag
+    (e.g. ``summary`` / ``stream``) and the pattern names — never the raw
+    text, so this log can't itself become a leak channel.
+
+    Callers should invoke this **after** ``sanitize_text`` so the patterns
+    don't false-positive on already-redacted content.
+    """
+    if not text:
+        return []
+    matched = [name for name, regex in _COMPILED_OUTPUT_PATTERNS if regex.search(text)]
+    if matched:
+        get_audit_logger().warning(
+            "OUTPUT_PATTERN_HIT source=%s patterns=%s text_len=%d",
+            source, matched, len(text),
+        )
+    return matched

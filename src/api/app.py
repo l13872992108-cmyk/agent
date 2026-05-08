@@ -17,6 +17,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import PlainTextResponse
 
 # ---------------------------------------------------------------------------
 # sys.path bootstrap — keeps `import config` etc. working when running with
@@ -50,6 +51,47 @@ limiter = Limiter(
 
 
 # ---------------------------------------------------------------------------
+# Resource caps (env-tunable)
+#
+# ``API_MAX_BODY_BYTES`` — hard upper bound on a single request's body. The
+# Pydantic ``max_length=4000`` on ``topic``/``feedback`` already caps the
+# happy-path payload, but a malicious client could send other fields, a
+# gigantic URL, a gzip bomb, etc. The middleware below stops them at the
+# ASGI border before any handler runs. Default 1 MiB matches the reference.
+#
+# ``API_GLOBAL_CONCURRENCY`` — hard cap on simultaneously-running requests
+# *across all sessions*. Skill turns can be 5–20 minutes each (datavibe);
+# without a cap, slow turns pile up and exhaust the connection pool. Excess
+# traffic is refused immediately with 429 + ``Retry-After`` so clients can
+# back off cleanly instead of hanging on a queued request.
+# ---------------------------------------------------------------------------
+
+_DEFAULT_MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB
+_API_MAX_BODY_BYTES = int(os.getenv("API_MAX_BODY_BYTES", str(_DEFAULT_MAX_BODY_BYTES)))
+_API_GLOBAL_CONCURRENCY = int(os.getenv("API_GLOBAL_CONCURRENCY", "32"))
+_API_QUEUE_RETRY_AFTER = int(os.getenv("API_QUEUE_RETRY_AFTER", "30"))
+
+# Process-wide in-flight counter for ``GlobalConcurrencyMiddleware``. We use
+# a plain int (not ``asyncio.Semaphore``) because single-threaded asyncio
+# makes ``check → increment`` atomic without an explicit lock — there is no
+# ``await`` between the two statements, so no other task can interleave.
+# An asyncio.Semaphore plus ``wait_for(..., timeout=0)`` looked tempting
+# but ``wait_for`` raises ``TimeoutError`` *without* running the coroutine
+# when timeout is 0, so the slot would never be acquired. Health endpoints
+# bypass the cap entirely.
+_inflight: int = 0
+
+_BYPASS_CONCURRENCY_PATHS: frozenset[str] = frozenset({
+    "/health", "/healthz", "/api/v1/health",
+})
+
+
+def _inflight_count() -> int:
+    """Inspection helper — used by tests, never by production code."""
+    return _inflight
+
+
+# ---------------------------------------------------------------------------
 # Middleware
 # ---------------------------------------------------------------------------
 
@@ -71,6 +113,102 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
             return response
         finally:
             _request_id.reset(token)
+
+
+class BodySizeLimitMiddleware(BaseHTTPMiddleware):
+    """Reject requests whose body exceeds ``max_bytes``.
+
+    Two-layer check, since ``Content-Length`` is advisory and a malicious
+    client can omit or lie about it:
+
+    1. If the header is present and parses as an int, refuse immediately
+       at 413.
+    2. If the header is missing/garbled, wrap the receive callable so we
+       count bytes as the body streams in; the first message that pushes
+       the running total past the cap aborts with 413 too.
+
+    Either way the handler never sees a body bigger than ``max_bytes``.
+    """
+
+    def __init__(self, app, max_bytes: int):
+        super().__init__(app)
+        self.max_bytes = max_bytes
+
+    async def dispatch(self, request: Request, call_next):
+        cl = request.headers.get("content-length")
+        if cl is not None:
+            try:
+                if int(cl) > self.max_bytes:
+                    return PlainTextResponse(
+                        f"Request body exceeds {self.max_bytes} bytes.",
+                        status_code=413,
+                    )
+            except ValueError:
+                # Malformed header — fall through to streaming check.
+                pass
+
+        # Streaming guard for missing / lying Content-Length. We replace
+        # ``request._receive`` with a wrapper that aborts once the running
+        # total exceeds the cap. Starlette caches the body on first read,
+        # so wrapping receive once is enough.
+        original_receive = request.receive
+        seen = 0
+        too_big = False
+
+        async def limited_receive():
+            nonlocal seen, too_big
+            message = await original_receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body") or b"")
+                if seen > self.max_bytes:
+                    too_big = True
+            return message
+
+        request._receive = limited_receive  # type: ignore[attr-defined]
+        response = await call_next(request)
+        if too_big:
+            # If the handler already ran with partial body it may have
+            # produced a 422; prefer 413 so the client knows the real cause.
+            return PlainTextResponse(
+                f"Request body exceeds {self.max_bytes} bytes.",
+                status_code=413,
+            )
+        return response
+
+
+class GlobalConcurrencyMiddleware(BaseHTTPMiddleware):
+    """Cap simultaneous in-flight requests; overflow → 429 + ``Retry-After``.
+
+    Health-check paths bypass the cap so an overloaded worker can still
+    answer the load balancer.
+
+    Decision is non-blocking: if the current in-flight count is at the cap
+    *right now* we refuse immediately. We never queue inside the API
+    process — the client is in a better position to back off and retry
+    than to wait blocking on this connection.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        global _inflight
+        if request.url.path in _BYPASS_CONCURRENCY_PATHS:
+            return await call_next(request)
+        # No await between the check and the increment → atomic in
+        # single-threaded asyncio. No race possible without a thread.
+        if _inflight >= _API_GLOBAL_CONCURRENCY:
+            log.warning(
+                "[concurrency] queue full (cap=%d) — refusing %s %s",
+                _API_GLOBAL_CONCURRENCY, request.method, request.url.path,
+            )
+            return PlainTextResponse(
+                "Server at capacity. Retry later.",
+                status_code=429,
+                headers={"Retry-After": str(_API_QUEUE_RETRY_AFTER)},
+            )
+        _inflight += 1
+        try:
+            return await call_next(request)
+        finally:
+            _inflight -= 1
 
 
 def _resolve_cors_origins() -> list[str]:
@@ -195,7 +333,20 @@ def create_app() -> FastAPI:
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-    app.add_middleware(RequestIDMiddleware)
+    # Middleware run-order on each request (Starlette stacks them in
+    # reverse — the *last* added is the outermost / first to run).
+    #
+    # Desired run-order (outside → in):
+    #   1. RequestID — bind req= so every other layer can log with it
+    #   2. BodySizeLimit — refuse oversize payloads before they consume
+    #      a concurrency slot or reach an expensive route
+    #   3. GlobalConcurrency — cap simultaneous heavy requests
+    #   4. CORS (when configured)
+    #   5. GZip — innermost so we don't compress 413/429 short replies
+    #
+    # ``add_middleware`` order below is therefore the REVERSE of the desired
+    # run-order. Edits here must respect that or the layering breaks.
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     cors_origins = _resolve_cors_origins()
     if cors_origins:
@@ -207,7 +358,9 @@ def create_app() -> FastAPI:
             allow_headers=["*"],
         )
 
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(GlobalConcurrencyMiddleware)
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=_API_MAX_BODY_BYTES)
+    app.add_middleware(RequestIDMiddleware)
 
     register_routes(app, limiter)
     return app

@@ -23,7 +23,7 @@ from .guard import (
     make_hook_protect_sensitive_files,
     make_hook_protect_writes,
 )
-from .sanitize import sanitize_text
+from .sanitize import sanitize_text, scan_output_patterns
 
 __all__ = [
     "PromptInjectionError",
@@ -42,4 +42,5 @@ __all__ = [
     "make_hook_protect_sensitive_files",
     "make_hook_protect_writes",
     "sanitize_text",
+    "scan_output_patterns",
 ]

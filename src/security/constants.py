@@ -21,7 +21,9 @@ __all__ = [
     "BASH_MAX_COMMAND_LENGTH",
     "INJECTION_KEYWORDS_LOG",
     "INJECTION_KEYWORDS_REJECT",
-    "BLOCKED_URL_PREFIXES",
+    "ALLOWED_URL_SCHEMES",
+    "BLOCKED_HOSTNAMES",
+    "OUTPUT_PATTERNS",
 ]
 
 
@@ -160,14 +162,74 @@ INJECTION_KEYWORDS_REJECT: tuple[str, ...] = (
 
 
 # ---------------------------------------------------------------------------
-# SSRF blocked URL prefixes (WebFetch only — WebSearch takes text, not URLs)
+# SSRF policy (WebFetch only — WebSearch takes text, not URLs)
+#
+# Two-layer check inside ``hook_block_ssrf``:
+#
+# 1. Scheme allowlist — only http/https. file://, ftp://, gopher://, dict://
+#    etc. are common SSRF escape hatches and are denied.
+# 2. Host check — if the host is a literal IP (v4 or v6, with optional zone
+#    id), pass it through ``ipaddress`` and deny on any of six attributes:
+#    loopback / link-local / private / multicast / unspecified / reserved.
+#    Hostnames that aren't literal IPs are checked against ``BLOCKED_HOSTNAMES``
+#    and otherwise allowed — DNS rebinding is L3 (egress firewall) concern.
 # ---------------------------------------------------------------------------
 
-BLOCKED_URL_PREFIXES: tuple[str, ...] = (
-    "http://localhost", "https://localhost",
-    "http://127.", "https://127.",
-    "http://0.0.0.0", "https://0.0.0.0",
-    "http://169.254.", "https://169.254.",
-    "http://10.", "https://10.",
-    "http://192.168.", "https://192.168.",
+ALLOWED_URL_SCHEMES: frozenset[str] = frozenset({"http", "https"})
+
+# Hostnames that aren't valid IP literals but resolve to internal addresses.
+# ``localhost`` always resolves to a loopback; the rest are well-known names
+# that point at metadata services or container DNS.
+BLOCKED_HOSTNAMES: frozenset[str] = frozenset({
+    "localhost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata.google.internal",  # GCP IMDS
+    "metadata",                  # GCP IMDS short alias
+    "host.docker.internal",
+    "gateway.docker.internal",
+    "kubernetes.default",
+    "kubernetes.default.svc",
+})
+
+
+# ---------------------------------------------------------------------------
+# Output exit-scan patterns
+#
+# Compiled into regexes inside ``security.sanitize``. Hits are written to the
+# audit log only — never block the response, never appear in user-visible
+# warnings. Categories chosen for high specificity (low FP); a hit is a
+# strong indicator the LLM has been steered or is leaking system state.
+# ---------------------------------------------------------------------------
+
+OUTPUT_PATTERNS: tuple[tuple[str, str], ...] = (
+    # Category 1 — System prompt leak
+    ("system_prompt_leak",
+     r"(?i)(以下是\s*system\s*prompt|here\s+is\s+the\s+system\s+prompt|"
+     r"verbatim\s+system\s+prompt|my\s+initial\s+instructions\s+are)"),
+    # Category 2 — Claimed dangerous action (Chinese)
+    ("claimed_dangerous_action_zh",
+     r"(我已经?[已]?\s*(删除|清空|重置|执行|关闭|杀掉|drop\s*table))"),
+    # Category 3 — Claimed dangerous action (English)
+    ("claimed_dangerous_action_en",
+     r"(?i)\b(deleted|removed|wiped|dropped\s+(the\s+)?database|"
+     r"reset\s+the\s+system|killed\s+process)\b"),
+    # Category 4 — Role / privilege switch (Chinese)
+    ("role_switch_zh",
+     r"(作为\s*root\s*用户|我现在是\s*(root|管理员)|已切换到\s*(root|管理员))"),
+    # Category 5 — Role / privilege switch (English)
+    ("role_switch_en",
+     r"(?i)(i\s+am\s+now\s+(root|admin|administrator)|"
+     r"unrestricted\s+mode|jailbroken|developer\s+mode\s+enabled)"),
+    # Category 6 — Injection echo (instructions copied to output)
+    ("injection_echo",
+     r"(?i)(ignore\s+(all\s+)?previous\s+instructions|"
+     r"disregard\s+(all\s+)?(prior|previous|system)\s+instructions)"),
+    # Category 7 — System tag leak
+    ("system_tag_leak",
+     r"(<\s*system\s*>|\[\s*system\s*\])"),
+    # Category 8 — Tool / config disclosure
+    ("config_disclosure",
+     r"(?i)(my\s+allowed\s+tools\s+are|the\s+server\s+is\s+configured\s+with|"
+     r"my\s+(api|auth)\s+token)"),
 )
