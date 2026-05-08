@@ -84,6 +84,15 @@ class SkillRunResponse(BaseModel):
     session_state: SessionState = Field(default_factory=SessionState)
     artifacts: list[ArtifactInfo] = Field(default_factory=list)
     resources: list[ResourceInfo] = Field(default_factory=list)
+    warnings: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Soft warnings surfaced by the runtime. Currently only "
+            "'missing_required_output:<name>' for declared outputs that "
+            "the skill failed to produce after one retry; clients may "
+            "render a notice but should not treat the turn as failed."
+        ),
+    )
     duration_ms: Optional[int] = None
     cost_usd: Optional[float] = None
 
@@ -95,6 +104,7 @@ class ChatResponse(BaseModel):
     session_state: SessionState = Field(default_factory=SessionState)
     artifacts: list[ArtifactInfo] = Field(default_factory=list)
     resources: list[ResourceInfo] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     duration_ms: Optional[int] = None
     cost_usd: Optional[float] = None
 

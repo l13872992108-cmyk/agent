@@ -48,6 +48,7 @@ def to_skill_response(result: dict) -> SkillRunResponse:
         session_state=build_session_state(result.get("session_state")),
         artifacts=build_artifacts(result.get("artifacts")),
         resources=build_resources(result.get("resources")),
+        warnings=list(result.get("warnings") or []),
         duration_ms=result.get("duration_ms"),
         cost_usd=result.get("cost_usd"),
     )
@@ -61,6 +62,7 @@ def to_chat_response(result: dict) -> ChatResponse:
         session_state=build_session_state(result.get("session_state")),
         artifacts=build_artifacts(result.get("artifacts")),
         resources=build_resources(result.get("resources")),
+        warnings=list(result.get("warnings") or []),
         duration_ms=result.get("duration_ms"),
         cost_usd=result.get("cost_usd"),
     )

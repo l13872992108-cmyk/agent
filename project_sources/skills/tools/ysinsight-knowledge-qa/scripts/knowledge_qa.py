@@ -19,7 +19,7 @@ import urllib.parse
 
 
 def _do_poll(conn: http.client.HTTPConnection, path: str, token: str | None, job_id: str, poll_interval: int, max_total: int | None) -> str:
-    """Poll job status until completed or failed. Reuses HTTP connection."""
+    """Poll job status until completed or failed. Reuses keep-alive connection; reconnects on drop."""
     import time
     headers = {"Accept": "application/json"}
     if token:
@@ -29,10 +29,18 @@ def _do_poll(conn: http.client.HTTPConnection, path: str, token: str | None, job
     elapsed = 0
     while True:
         start = time.time()
-        conn.request("GET", poll_path, headers=headers)
-        resp = conn.getresponse()
-        data = json.loads(resp.read())
-        resp.close()
+        try:
+            conn.request("GET", poll_path, headers=headers)
+            resp = conn.getresponse()
+            data = json.loads(resp.read())
+            resp.close()
+        except (ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected, http.client.BadStatusLine):
+            conn.close()
+            conn.connect()
+            conn.request("GET", poll_path, headers=headers)
+            resp = conn.getresponse()
+            data = json.loads(resp.read())
+            resp.close()
         elapsed += time.time() - start
 
         status = data.get("status", "")
@@ -127,10 +135,6 @@ def main() -> None:
         print(f"HTTPError: {exc}", file=sys.stderr)
         sys.exit(1)
     except Exception as exc:
-        # Distinguish HTTP 422 → exit 3 (verification failed)
-        if isinstance(exc, urllib.error.HTTPError) and exc.code == 422:
-            print(f"Error: {exc}", file=sys.stderr)
-            sys.exit(3)
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
     finally:

@@ -29,6 +29,14 @@ _DATAVIBE_REQUEST_TIMEOUT_SECONDS = int(
 # docs/03.skill-execution-protocol.md §7 for the full resource-cap matrix.
 _MAX_TURNS = int(os.getenv("MAX_TURNS", "50"))
 
+# Extended thinking — when enabled, the model emits ``ThinkingBlock``s before
+# user-visible prose, exposing its reasoning. Default ``adaptive`` lets the
+# model choose how much to reason; ``enabled`` forces ``ENABLE_THINKING_BUDGET``
+# tokens; ``disabled`` (or empty) turns it off. Logged via
+# ``api.chat.stream._consume_stream`` at INFO.
+_THINKING_MODE = os.getenv("ENABLE_THINKING", "adaptive").lower().strip()
+_THINKING_BUDGET = int(os.getenv("ENABLE_THINKING_BUDGET", "10000"))
+
 from mcp_servers.online_search import build_online_search_server
 from security import (
     hook_block_ssrf,
@@ -181,7 +189,8 @@ def build_agent_options(
     3. None (SDK default)
 
     `extra_mcp_servers` and `extra_allowed_tools` let callers register additional
-    in-process MCP servers (e.g. the CSIP `report_session_state` tool).
+    in-process MCP servers when a deployment needs custom tools beyond the
+    built-in set.
 
     Web search provider:
     - When DASHSCOPE_API_KEY is set, native WebSearch/WebFetch are disabled and
@@ -231,6 +240,12 @@ def build_agent_options(
     hook_protect_writes = make_hook_protect_writes(runner_cwd)
     hook_protect_sensitive = make_hook_protect_sensitive_files(runner_cwd)
 
+    thinking_cfg: Any = None
+    if _THINKING_MODE == "adaptive":
+        thinking_cfg = {"type": "adaptive"}
+    elif _THINKING_MODE in ("enabled", "on", "true", "1"):
+        thinking_cfg = {"type": "enabled", "budget_tokens": _THINKING_BUDGET}
+
     return ClaudeAgentOptions(
         cwd=str(runner_cwd),
         setting_sources=["project"],
@@ -240,6 +255,7 @@ def build_agent_options(
         disallowed_tools=disallowed_tools,
         max_turns=_MAX_TURNS,
         mcp_servers=mcp_servers,
+        thinking=thinking_cfg,
         hooks={
             "PreToolUse": [
                 HookMatcher(matcher="Read", hooks=[hook_protect_sensitive]),

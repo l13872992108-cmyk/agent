@@ -1,8 +1,8 @@
-"""Filesystem scanner + text path extraction."""
+"""Manifest-driven output collection."""
 
+from dataclasses import dataclass
 from pathlib import Path
-
-import pytest
+from typing import Optional
 
 from api.storage import scanner
 
@@ -13,96 +13,190 @@ def _write(path: Path, content: str = "data") -> Path:
     return path
 
 
-# ---------------------------------------------------------------------------
-# extract_paths
-# ---------------------------------------------------------------------------
+@dataclass
+class _Spec:
+    """Stand-in for ``OutputSpec`` — duck-typed by ``collect_declared_outputs``.
 
-def test_extract_paths_finds_existing_files(tmp_path):
-    a = _write(tmp_path / "a.md")
-    b = _write(tmp_path / "subdir" / "b.html")
-    text = f"see {a} and also {b}"
-    paths = scanner.extract_paths(text, tmp_path)
-    assert sorted(p.name for p in paths) == ["a.md", "b.html"]
+    Using a local stand-in keeps the storage tests independent of the csip
+    package import order.
+    """
 
-
-def test_extract_paths_skips_nonexistent_paths(tmp_path):
-    text = f"see {tmp_path / 'missing.md'}"
-    assert scanner.extract_paths(text, tmp_path) == []
-
-
-def test_extract_paths_dedupes_repeats(tmp_path):
-    f = _write(tmp_path / "x.md")
-    text = f"path {f} again {f}"
-    paths = scanner.extract_paths(text, tmp_path)
-    assert paths == [f]
-
-
-@pytest.mark.parametrize("terminator", ["，", "。", "：", "；", "「", "」", "《", "》"])
-def test_extract_paths_handles_chinese_punctuation(tmp_path, terminator):
-    """Paths followed by Chinese punctuation must not be truncated."""
-    f = _write(tmp_path / "report.md")
-    text = f"详见 {f}{terminator}另外见其他文件"
-    paths = scanner.extract_paths(text, tmp_path)
-    assert paths == [f]
-
-
-def test_extract_paths_skips_directories(tmp_path):
-    """Only regular files are returned — directories are dropped."""
-    sub = tmp_path / "subdir"
-    sub.mkdir()
-    text = f"check {sub}"
-    assert scanner.extract_paths(text, tmp_path) == []
+    name: str
+    media_type: Optional[str] = None
+    required: bool = True
+    description: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
-# scan_workspace_artifacts
+# output_dir / collect_declared_outputs
 # ---------------------------------------------------------------------------
 
-def test_scan_workspace_returns_supported_extensions_only(tmp_path):
+def test_output_dir_returns_workspace_output_subdir(tmp_path):
+    assert scanner.output_dir(tmp_path) == tmp_path / scanner.OUTPUT_SUBDIR
+
+
+def test_collect_returns_existing_files_in_manifest_order(tmp_path):
     workspace = tmp_path / "ws"
-    workspace.mkdir()
-    _write(workspace / "report.html", "<html/>")
-    _write(workspace / "data.csv", "a,b")
-    _write(workspace / "tmp.log", "noise")  # not in allowlist
-    artifacts = scanner.scan_workspace_artifacts(workspace)
-    names = sorted(p.name for p in artifacts)
-    assert "report.html" in names
-    assert "data.csv" in names
-    assert "tmp.log" not in names
+    out = workspace / "output"
+    _write(out / "final_report.md", "# report")
+    _write(out / "report.html", "<html/>")
+
+    specs = [
+        _Spec(name="final_report.md", media_type="text/markdown"),
+        _Spec(name="report.html", media_type="text/html"),
+    ]
+    collected = scanner.collect_declared_outputs(workspace, specs)
+    assert [c.name for c in collected] == ["final_report.md", "report.html"]
+    assert all(c.exists for c in collected)
+    assert all(c.source_path.is_file() for c in collected)
 
 
-def test_scan_workspace_skips_noise_files(tmp_path):
+def test_collect_marks_missing_files_with_exists_false(tmp_path):
     workspace = tmp_path / "ws"
-    workspace.mkdir()
-    _write(workspace / "report.md")
-    _write(workspace / ".DS_Store", "")
-    _write(workspace / "Thumbs.db", "")
-    artifacts = scanner.scan_workspace_artifacts(workspace)
-    names = [p.name for p in artifacts]
-    assert ".DS_Store" not in names
-    assert "Thumbs.db" not in names
+    (workspace / "output").mkdir(parents=True)
+
+    specs = [_Spec(name="absent.md")]
+    collected = scanner.collect_declared_outputs(workspace, specs)
+    assert len(collected) == 1
+    assert collected[0].exists is False
+    # source_path is still populated so callers can include it in audit logs
+    assert collected[0].source_path == workspace / "output" / "absent.md"
 
 
-def test_scan_workspace_returns_empty_when_dir_missing(tmp_path):
-    assert scanner.scan_workspace_artifacts(tmp_path / "missing") == []
-
-
-def test_scan_workspace_excludes_template_copies(tmp_path, monkeypatch):
-    """Files matching projects/<x>/<rel> by (rel, size) are skipped."""
-    project_root = tmp_path / "repo"
-    projects_dir = project_root / "projects"
-    projects_dir.mkdir(parents=True)
-    template = projects_dir / "demo"
-    template.mkdir()
-    _write(template / "shared.md", "template body")  # 13 bytes
-
-    monkeypatch.setattr(scanner, "get_project_root", lambda: project_root)
-
+def test_collect_ignores_files_not_declared(tmp_path):
+    """Files written into output/ that aren't declared in the manifest are
+    silently ignored — manifest is the only registration channel."""
     workspace = tmp_path / "ws"
-    workspace.mkdir()
-    _write(workspace / "shared.md", "template body")  # same content/size → template
-    _write(workspace / "new.md", "fresh artifact")    # generated
+    out = workspace / "output"
+    _write(out / "declared.md")
+    _write(out / "stray.md")
 
-    artifacts = scanner.scan_workspace_artifacts(workspace)
-    names = [p.name for p in artifacts]
-    assert names == ["new.md"]
+    collected = scanner.collect_declared_outputs(workspace, [_Spec(name="declared.md")])
+    assert [c.name for c in collected] == ["declared.md"]
+
+
+def test_collect_rejects_symlinks(tmp_path):
+    """Symlinks under output/ are not eligible — exists=False."""
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    out.mkdir(parents=True)
+    real = _write(tmp_path / "real.md")
+    (out / "linked.md").symlink_to(real)
+
+    collected = scanner.collect_declared_outputs(workspace, [_Spec(name="linked.md")])
+    assert collected[0].exists is False
+
+
+def test_collect_returns_empty_for_empty_manifest(tmp_path):
+    assert scanner.collect_declared_outputs(tmp_path, []) == []
+
+
+def test_collect_skips_specs_without_name(tmp_path):
+    @dataclass
+    class _NoName:
+        media_type: str = "text/plain"
+
+    collected = scanner.collect_declared_outputs(tmp_path, [_NoName()])
+    assert collected == []
+
+
+# ---------------------------------------------------------------------------
+# missing_required
+# ---------------------------------------------------------------------------
+
+def test_missing_required_returns_only_required_misses(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    _write(out / "exists.md")
+
+    specs = [
+        _Spec(name="exists.md", required=True),
+        _Spec(name="absent_required.md", required=True),
+        _Spec(name="absent_optional.md", required=False),
+    ]
+    collected = scanner.collect_declared_outputs(workspace, specs)
+    assert scanner.missing_required(collected) == ["absent_required.md"]
+
+
+# ---------------------------------------------------------------------------
+# Format checks — empty / invalid_utf8 for text-typed outputs
+# ---------------------------------------------------------------------------
+
+def test_collect_flags_empty_file_with_format_issue(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    out.mkdir(parents=True)
+    (out / "empty.md").write_text("", encoding="utf-8")  # 0 bytes
+
+    [c] = scanner.collect_declared_outputs(workspace, [_Spec(name="empty.md")])
+    assert c.exists is True
+    assert c.format_issue == "empty"
+    assert c.is_valid is False
+
+
+def test_collect_flags_invalid_utf8_for_text_media(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    out.mkdir(parents=True)
+    (out / "broken.md").write_bytes(b"\xff\xfe\x00bad bytes")  # not UTF-8
+
+    [c] = scanner.collect_declared_outputs(
+        workspace, [_Spec(name="broken.md", media_type="text/markdown")],
+    )
+    assert c.exists is True
+    assert c.format_issue == "invalid_utf8"
+
+
+def test_collect_does_not_check_utf8_for_binary_media(tmp_path):
+    """Binary media types skip the UTF-8 check (PNG headers aren't UTF-8)."""
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    out.mkdir(parents=True)
+    (out / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 200)
+
+    [c] = scanner.collect_declared_outputs(
+        workspace, [_Spec(name="chart.png", media_type="image/png")],
+    )
+    assert c.exists is True
+    assert c.format_issue is None
+    assert c.is_valid is True
+
+
+def test_required_issues_distinguishes_reasons(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    out.mkdir(parents=True)
+    (out / "good.md").write_text("# real content", encoding="utf-8")
+    (out / "empty.md").write_text("", encoding="utf-8")
+    (out / "broken.md").write_bytes(b"\xff\xfe binary garbage")
+
+    specs = [
+        _Spec(name="good.md", media_type="text/markdown"),
+        _Spec(name="missing.md"),                              # absent
+        _Spec(name="empty.md", media_type="text/markdown"),
+        _Spec(name="broken.md", media_type="text/markdown"),
+        _Spec(name="optional_missing.md", required=False),     # ignored
+    ]
+    issues = scanner.required_issues(scanner.collect_declared_outputs(workspace, specs))
+    issue_map = dict(issues)
+    assert issue_map == {
+        "missing.md": "missing",
+        "empty.md": "empty",
+        "broken.md": "invalid_utf8",
+    }
+
+
+def test_missing_required_includes_format_issues(tmp_path):
+    """``missing_required`` rolls all required failures (missing OR format)
+    into a single name list — for the runner's quick check."""
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    out.mkdir(parents=True)
+    (out / "empty.md").write_text("", encoding="utf-8")
+
+    specs = [
+        _Spec(name="absent.md"),
+        _Spec(name="empty.md", media_type="text/markdown"),
+    ]
+    names = scanner.missing_required(scanner.collect_declared_outputs(workspace, specs))
+    assert sorted(names) == ["absent.md", "empty.md"]

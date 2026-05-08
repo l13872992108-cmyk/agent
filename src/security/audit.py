@@ -1,15 +1,23 @@
 """Audit log + non-blocking PostToolUse / Stop hooks.
 
-The audit logger rotates daily at midnight (one file per day, kept forever).
-Hook callbacks here are observation-only; blocking decisions live in ``guard``.
+The audit logger rotates daily at midnight; retention is configurable via
+``AUDIT_LOG_BACKUP_DAYS`` (default 365 days). Hook callbacks here are
+observation-only; blocking decisions live in ``guard``.
 """
 
 from __future__ import annotations
 
 import logging
 import logging.handlers
+import os
 
 from .constants import PROJECT_ROOT
+
+# How many rotated audit files to keep. 365 days by default — long enough for
+# typical compliance review windows (annual audits, incident retro), short
+# enough that the directory doesn't grow unbounded on long-running deployments.
+# Set ``AUDIT_LOG_BACKUP_DAYS=0`` to keep forever (legacy behaviour).
+_AUDIT_BACKUP_DAYS = int(os.getenv("AUDIT_LOG_BACKUP_DAYS", "365"))
 
 # ---------------------------------------------------------------------------
 # Logger
@@ -35,7 +43,7 @@ def init_audit_logging() -> None:
         _AUDIT_LOG_DIR / "agent_audit.log",
         when="midnight",
         interval=1,
-        backupCount=0,
+        backupCount=_AUDIT_BACKUP_DAYS,
         encoding="utf-8",
     )
     handler.suffix = "%Y-%m-%d"

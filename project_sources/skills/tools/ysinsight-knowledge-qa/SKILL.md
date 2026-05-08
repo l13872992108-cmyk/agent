@@ -47,7 +47,7 @@ EOF
 
 Both `YSINSIGHT_KNOWLEDGE_QA_URL` and `YSINSIGHT_KNOWLEDGE_QA_TOKEN` must be set.
 
-Script path: `.claude/skills/ysinsight-knowledge-qa/scripts/knowledge_qa.py` (relative to project root).
+Script path: `.claude/skills/ysinsight-knowledge-qa/scripts/knowledge_qa.py` (relative to the current skill).
 
 ```bash
 export YSINSIGHT_KNOWLEDGE_QA_URL=http://your-server
@@ -57,7 +57,7 @@ python3 .claude/skills/ysinsight-knowledge-qa/scripts/knowledge_qa.py --question
 python3 .claude/skills/ysinsight-knowledge-qa/scripts/knowledge_qa.py --list-databases
 ```
 
-Run from project root. Don't `find` / `glob` / `ls` to "verify" the path — it's fixed.
+`--database` is **required** — without it the script exits with code 1 and prints "无法判断应查询哪个知识库". Use `--list-databases` if unsure which database to pass.
 
 Tunables: `--poll-interval` (default 20s), `--max-poll-time` (default 0 = unlimited).
 
@@ -69,7 +69,6 @@ Tunables: `--poll-interval` (default 20s), `--max-poll-time` (default 0 = unlimi
 
 - **0** — Success, output on stdout
 - **2** — TimeoutError; retry with same question
-- **3** — VerificationError (source check failed); retry **once**, then rephrase
 - **1** — HTTPError / job failed; check URL, token, payload
 
 ## NEVER

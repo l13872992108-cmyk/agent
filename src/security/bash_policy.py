@@ -211,18 +211,26 @@ def _check_command(cmd_node, workspace: Path) -> Optional[PolicyViolation]:
     # workspace; reject -c / -m / -e / - / no-args invocations.
     if argv0 in BASH_INTERPRETER_SCRIPT_ARG:
         if len(argv) < 2:
-            return PolicyViolation(reason=f"{argv0} 必须带脚本路径参数（禁止 REPL/stdin 模式）", argv0=argv0)
+            return PolicyViolation(
+                reason=f"{argv0} 必须带脚本路径参数（禁止 REPL/stdin 模式）。"
+                f"改用：{argv0} <workspace 内的脚本路径> [args...]，"
+                f"例如 {argv0} .claude/skills/<skill>/scripts/<file>.py",
+                argv0=argv0,
+            )
         script_arg = argv[1]
         if script_arg is None:
             return PolicyViolation(reason=f"{argv0} 的脚本参数来自子 shell，禁止", argv0=argv0)
         if script_arg.startswith("-"):
             return PolicyViolation(
-                reason=f"{argv0} 禁止 {script_arg} 选项（仅允许 '解释器 脚本路径' 形式）",
+                reason=f"{argv0} 禁止 {script_arg} 选项（仅允许 '解释器 脚本路径' 形式）。"
+                f"如果想内联跑代码，先 Write 到 workspace 的临时 .py，再 {argv0} 这个文件；"
+                f"否则直接 {argv0} <现有脚本路径> [args...]",
                 argv0=argv0,
             )
         if not is_path_inside_workspace(script_arg, workspace):
             return PolicyViolation(
-                reason=f"{argv0} 脚本路径不在 workspace 内: {script_arg}",
+                reason=f"{argv0} 脚本路径不在 workspace 内: {script_arg}。"
+                f"workspace 是当前 cwd，目标脚本应当用相对路径如 ./xxx.py 或 .claude/skills/.../xxx.py",
                 argv0=argv0, path=script_arg,
             )
 

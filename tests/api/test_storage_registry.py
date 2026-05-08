@@ -1,8 +1,8 @@
 """Resource registry: register, lookup, list, save_result orchestration."""
 
+from dataclasses import dataclass
 from pathlib import Path
-
-import pytest
+from typing import Optional
 
 from api.storage import registry
 
@@ -13,11 +13,20 @@ def _write(path: Path, content: str = "data") -> Path:
     return path
 
 
+@dataclass
+class _Spec:
+    """Stand-in for ``OutputSpec`` used by ``save_result``'s manifest."""
+    name: str
+    media_type: Optional[str] = None
+    required: bool = True
+    description: Optional[str] = None
+
+
 # ---------------------------------------------------------------------------
-# register_file_resource
+# register_file_resource — copies into results/{sid}/results/{name}
 # ---------------------------------------------------------------------------
 
-def test_register_writes_into_session_dir(tmp_results_dir, tmp_path):
+def test_register_writes_into_session_results_subdir(tmp_results_dir, tmp_path):
     src = _write(tmp_path / "src.md", "# hello")
     rid = registry.register_file_resource("sess1", src, role="artifact")
     assert rid is not None
@@ -26,7 +35,8 @@ def test_register_writes_into_session_dir(tmp_results_dir, tmp_path):
     assert entry.role == "artifact"
     assert entry.session_id == "sess1"
     assert entry.path.read_text() == "# hello"
-    assert entry.path.parent == tmp_results_dir / "sess1"
+    # New layout: results/{sid}/results/{name}, not flat at session root.
+    assert entry.path.parent == tmp_results_dir / "sess1" / registry.SESSION_RESULTS_SUBDIR
 
 
 def test_register_skips_missing_file(tmp_results_dir, tmp_path):
@@ -44,6 +54,18 @@ def test_register_assigns_correct_media_type(tmp_results_dir, tmp_path):
     entry = registry.get_resource_entry(rid)
     assert entry is not None
     assert entry.media_type == "text/csv"
+
+
+def test_register_honours_media_type_override(tmp_results_dir, tmp_path):
+    """Manifest-declared media_type wins over the suffix-inferred one."""
+    src = _write(tmp_path / "x.bin", "raw")
+    rid = registry.register_file_resource(
+        "sess1", src, media_type_override="application/x-custom",
+    )
+    assert rid is not None
+    entry = registry.get_resource_entry(rid)
+    assert entry is not None
+    assert entry.media_type == "application/x-custom"
 
 
 def test_resource_id_is_stable_across_calls(tmp_results_dir, tmp_path):
@@ -69,7 +91,8 @@ def test_warm_lookup(tmp_results_dir, tmp_path):
     src = _write(tmp_path / "warm.md")
     rid = registry.register_file_resource("sess1", src)
     assert rid is not None
-    assert registry.get_resource_path(rid) == tmp_results_dir / "sess1" / "warm.md"
+    expected = tmp_results_dir / "sess1" / registry.SESSION_RESULTS_SUBDIR / "warm.md"
+    assert registry.get_resource_path(rid) == expected
 
 
 def test_filesystem_fallback_after_db_wipe(tmp_results_dir, tmp_path):
@@ -78,7 +101,6 @@ def test_filesystem_fallback_after_db_wipe(tmp_results_dir, tmp_path):
     rid = registry.register_file_resource("sess1", src)
     assert rid is not None
 
-    # Wipe the resources table to simulate a fresh-deploy / migration scenario.
     from api import _db
     with _db.connect() as conn:
         conn.execute("DELETE FROM resources")
@@ -86,7 +108,6 @@ def test_filesystem_fallback_after_db_wipe(tmp_results_dir, tmp_path):
     found = registry.get_resource_path(rid)
     assert found is not None
     assert found.name == "cold.md"
-    # Fallback re-inserted the row; subsequent lookups go through DB again.
     assert registry.get_resource_entry(rid) is not None
 
 
@@ -99,7 +120,6 @@ def test_get_resource_path_returns_none_for_unknown_id(tmp_results_dir):
 # ---------------------------------------------------------------------------
 
 def test_registry_persists_to_sqlite(tmp_results_dir, tmp_path):
-    """TD-020 regression: registration writes through to the resources table."""
     from api import _db
 
     src = _write(tmp_path / "x.md", "hi")
@@ -118,10 +138,8 @@ def test_registry_persists_to_sqlite(tmp_results_dir, tmp_path):
 
 
 def test_path_traversal_entries_blocked_on_read(tmp_results_dir):
-    """If somehow a row escapes RESULTS_DIR, ``get_resource_entry`` rejects it."""
     from api import _db
 
-    # Force-insert a row whose path escapes the results dir.
     bad_path = (tmp_results_dir / ".." / "outside.md").resolve()
     with _db.connect() as conn:
         conn.execute(
@@ -133,24 +151,17 @@ def test_path_traversal_entries_blocked_on_read(tmp_results_dir):
 
 
 def test_concurrent_registration_does_not_lose_entries(tmp_results_dir, tmp_path):
-    """TD-020 fix: SQLite-backed registry no longer overwrites between writers.
-
-    Pre-fix, parallel processes both writing the JSON file would last-writer-win.
-    With SQLite WAL, both rows persist independently.
-    """
     src1 = _write(tmp_path / "alpha.md")
     src2 = _write(tmp_path / "beta.md")
     rid1 = registry.register_file_resource("sessA", src1)
     rid2 = registry.register_file_resource("sessB", src2)
     assert rid1 and rid2 and rid1 != rid2
-
-    # Both rows present after either registration.
     assert registry.get_resource_entry(rid1) is not None
     assert registry.get_resource_entry(rid2) is not None
 
 
 # ---------------------------------------------------------------------------
-# list_session_resources
+# list_session_resources — DB first, filesystem fallback walks results/ subdir
 # ---------------------------------------------------------------------------
 
 def test_list_uses_registry_when_warm(tmp_results_dir, tmp_path):
@@ -162,11 +173,15 @@ def test_list_uses_registry_when_warm(tmp_results_dir, tmp_path):
     assert listing[0]["role"] == "artifact"
 
 
-def test_list_falls_back_to_filesystem(tmp_results_dir):
-    session_dir = tmp_results_dir / "sess2"
-    session_dir.mkdir(parents=True)
-    (session_dir / "report.html").write_text("<html/>")
-    (session_dir / "data.csv").write_text("a,b")
+def test_list_falls_back_to_results_subdir(tmp_results_dir):
+    """Filesystem fallback only looks under ``results/{sid}/results/``."""
+    deliverables = tmp_results_dir / "sess2" / registry.SESSION_RESULTS_SUBDIR
+    deliverables.mkdir(parents=True)
+    (deliverables / "report.html").write_text("<html/>")
+    (deliverables / "data.csv").write_text("a,b")
+    # File at session root, NOT under results/, must be ignored:
+    (tmp_results_dir / "sess2" / "stray.md").write_text("noise")
+
     listing = registry.list_session_resources("sess2")
     names = sorted(item["filename"] for item in listing)
     assert names == ["data.csv", "report.html"]
@@ -177,50 +192,72 @@ def test_list_empty_for_unknown_session(tmp_results_dir):
 
 
 # ---------------------------------------------------------------------------
-# save_result orchestration
+# save_result — manifest-driven
 # ---------------------------------------------------------------------------
 
-def test_save_result_registers_workspace_artifacts(tmp_results_dir, tmp_path):
+def test_save_result_registers_declared_outputs(tmp_results_dir, tmp_path):
     workspace = tmp_path / "ws"
-    workspace.mkdir()
-    _write(workspace / "report.html", "<html/>")
-    out_text, summary = registry.save_result("sess1", "see results.", workspace_dir=str(workspace))
-    assert out_text == "see results."
-    assert len(summary.artifacts) == 1
+    out = workspace / "output"
+    _write(out / "final_report.md", "# report")
+    _write(out / "report.html", "<html/>")
+
+    outputs = [
+        _Spec(name="final_report.md", media_type="text/markdown"),
+        _Spec(name="report.html", media_type="text/html"),
+    ]
+    text, summary = registry.save_result(
+        "sess1", "ignored prose", workspace_dir=str(workspace), outputs=outputs,
+    )
+    # Text passes through unchanged (no more prose-path → resource:// rewrite).
+    assert text == "ignored prose"
+    assert len(summary.artifacts) == 2
+    assert summary.missing_required == []
 
 
-def test_save_result_replaces_inline_paths(tmp_results_dir, tmp_path, monkeypatch):
-    """Paths the LLM wrote into prose are registered AND scrubbed from text."""
-    import config
-
-    monkeypatch.setattr(config, "_REPO_ROOT", tmp_path)
-    target = _write(tmp_path / "extra.md", "data")
-
-    text = f"Output is at {target}"
-    new_text, summary = registry.save_result("sess1", text)
-    assert "resource://" in new_text
-    assert str(target) not in new_text
-    assert len(summary.attachments) == 1
-
-
-def test_save_result_dedupes_artifacts_already_seen_via_workspace(tmp_results_dir, tmp_path, monkeypatch):
-    """Files matched by both workspace scan AND text path extraction land once."""
-    import config
-
+def test_save_result_skips_undeclared_files(tmp_results_dir, tmp_path):
+    """Files in workspace/output/ that aren't in the manifest are ignored."""
     workspace = tmp_path / "ws"
-    workspace.mkdir()
-    fp = _write(workspace / "report.md", "x")
-    monkeypatch.setattr(config, "_REPO_ROOT", tmp_path)
+    _write(workspace / "output" / "declared.md")
+    _write(workspace / "output" / "stray.md")
 
-    text = f"see {fp}"
-    new_text, summary = registry.save_result("sess1", text, workspace_dir=str(workspace))
-    # Artifact path was found via workspace scan AND text — but only registered once.
+    _, summary = registry.save_result(
+        "sess1",
+        "",
+        workspace_dir=str(workspace),
+        outputs=[_Spec(name="declared.md")],
+    )
     assert len(summary.artifacts) == 1
-    assert len(summary.attachments) == 0
-    # And the prose path is NOT replaced (artifact takes precedence).
-    assert str(fp) in new_text
+    listing = registry.list_session_resources("sess1")
+    assert [r["filename"] for r in listing] == ["declared.md"]
+
+
+def test_save_result_records_missing_required(tmp_results_dir, tmp_path):
+    workspace = tmp_path / "ws"
+    (workspace / "output").mkdir(parents=True)
+
+    outputs = [
+        _Spec(name="absent.md", required=True),
+        _Spec(name="optional_absent.md", required=False),
+    ]
+    _, summary = registry.save_result(
+        "sess1", "", workspace_dir=str(workspace), outputs=outputs,
+    )
+    assert summary.missing_required == ["absent.md"]
+    assert summary.artifacts == []
+
+
+def test_save_result_no_op_when_manifest_empty(tmp_results_dir, tmp_path):
+    """Tool skills with no deliverables → save_result is a no-op."""
+    workspace = tmp_path / "ws"
+    _write(workspace / "output" / "stray.md")  # exists but no manifest
+
+    _, summary = registry.save_result(
+        "sess1", "", workspace_dir=str(workspace), outputs=[],
+    )
+    assert summary.artifacts == []
+    assert summary.missing_required == []
 
 
 def test_save_result_creates_session_dir_even_without_artifacts(tmp_results_dir):
-    registry.save_result("sess-empty", "no paths here")
+    registry.save_result("sess-empty", "no manifest", outputs=None)
     assert (tmp_results_dir / "sess-empty").exists()

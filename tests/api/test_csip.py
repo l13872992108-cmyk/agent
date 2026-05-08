@@ -59,20 +59,154 @@ def test_parse_skill_stages_falls_back_label_to_id():
 def test_parse_skill_stages_normalizes_gate_label():
     fm = {"csip": {"stages": [{"id": "s1", "gate": {"id": "g1"}}]}}
     stages = csip.parse_skill_stages(fm)
-    assert stages[0]["gate"] == {"id": "g1", "label": "g1"}
+    assert stages[0]["gate"] == {"id": "g1", "label": "g1", "kind": csip.GATE_KIND_DEFAULT}
 
 
 def test_parse_skill_stages_accepts_string_gate_shorthand():
     """``gate: gate_summary`` (string) is the form used by datavibe / conversation-style."""
     fm = {"csip": {"stages": [{"id": "s1", "gate": "gate_summary"}]}}
     stages = csip.parse_skill_stages(fm)
-    assert stages[0]["gate"] == {"id": "gate_summary", "label": "gate_summary"}
+    assert stages[0]["gate"] == {
+        "id": "gate_summary",
+        "label": "gate_summary",
+        "kind": csip.GATE_KIND_DEFAULT,
+    }
 
 
 def test_parse_skill_stages_accepts_full_gate_object():
     fm = {"csip": {"stages": [{"id": "s1", "gate": {"id": "g1", "label": "Confirm"}}]}}
     stages = csip.parse_skill_stages(fm)
-    assert stages[0]["gate"] == {"id": "g1", "label": "Confirm"}
+    assert stages[0]["gate"] == {
+        "id": "g1", "label": "Confirm", "kind": csip.GATE_KIND_DEFAULT,
+    }
+
+
+def test_parse_skill_stages_carries_explicit_gate_kind():
+    """``kind: choose`` flows through to the normalised dict and the catalog."""
+    fm = {"csip": {"stages": [
+        {"id": "s1", "gate": {"id": "g1", "kind": "choose"}},
+    ]}}
+    stages = csip.parse_skill_stages(fm)
+    assert stages[0]["gate"]["kind"] == "choose"
+    catalog = csip.build_catalog(stages)
+    assert catalog.gate_kinds == {"g1": "choose"}
+
+
+def test_parse_skill_stages_falls_back_on_invalid_kind(caplog):
+    fm = {"csip": {"stages": [
+        {"id": "s1", "gate": {"id": "g1", "kind": "wat"}},
+    ]}}
+    stages = csip.parse_skill_stages(fm)
+    assert stages[0]["gate"]["kind"] == csip.GATE_KIND_DEFAULT
+
+
+def test_gate_kind_to_marker_covers_all_kinds():
+    """Mapping is exhaustive — every GATE_KINDS entry has a marker template."""
+    for kind in csip.GATE_KINDS:
+        assert kind in csip.GATE_KIND_TO_MARKER, kind
+
+
+# ---------------------------------------------------------------------------
+# Marker quick reference auto-injection
+# ---------------------------------------------------------------------------
+
+def test_marker_quick_reference_emits_per_gate_template(tmp_path):
+    """Every declared gate gets an exact-shape ``[STATE: ...]`` template
+    in the prompt header, mapping kind → status/user_action."""
+    skill_dir = tmp_path / ".claude" / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: demo\n"
+        "description: t\n"
+        "csip:\n"
+        "  mode: conversation\n"
+        "  stages:\n"
+        "    - id: a\n"
+        "      gate: { id: g_a, kind: confirm }\n"
+        "    - id: b\n"
+        "      gate: { id: g_b, kind: choose }\n"
+        "    - id: c\n"
+        "      gate: { id: g_c, kind: provide_info }\n"
+        "---\n\nbody\n",
+        encoding="utf-8",
+    )
+    skill = csip.build_skill_prompt("demo", "topic", str(tmp_path))
+    p = skill.prompt
+    assert "[STATE: stage=a status=waiting_for_confirmation user_action=confirm gate=g_a]" in p
+    assert "[STATE: stage=b status=waiting_for_choice user_action=choose gate=g_b]" in p
+    assert "[STATE: stage=c status=waiting_for_input user_action=provide_info gate=g_c]" in p
+
+
+def test_marker_quick_reference_pins_completion_to_last_gate(tmp_path):
+    """The completion line uses the LAST declared gate's stage."""
+    skill_dir = tmp_path / ".claude" / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: demo\n"
+        "description: t\n"
+        "csip:\n"
+        "  mode: conversation\n"
+        "  stages:\n"
+        "    - id: scoping\n"
+        "      gate: gate_summary\n"
+        "    - id: final_report\n"
+        "      gate: gate_report\n"
+        "---\n\nbody\n",
+        encoding="utf-8",
+    )
+    p = csip.build_skill_prompt("demo", "topic", str(tmp_path)).prompt
+    assert (
+        "[STATE: stage=final_report status=completed user_action=none]" in p
+    )
+    # The reminder is part of the auto-injection.
+    assert "NEVER emit status=completed before the last gate has passed" in p
+
+
+def test_marker_quick_reference_handles_no_gates(tmp_path):
+    """Tool-only skill without gates gets the no-gate note instead of
+    per-gate templates — no spurious empty section."""
+    skill_dir = tmp_path / ".claude" / "skills" / "tool"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: tool\n"
+        "description: t\n"
+        "csip:\n"
+        "  mode: conversation\n"
+        "  stages:\n"
+        "    - id: do_work\n"
+        "---\n\nbody\n",
+        encoding="utf-8",
+    )
+    p = csip.build_skill_prompt("tool", "topic", str(tmp_path)).prompt
+    assert "this skill declares no gates" in p
+    assert "Declared gates and their kinds" not in p
+
+
+def test_marker_quick_reference_carries_static_legend(tmp_path):
+    """The full status legend (in_progress / blocked / error / completed +
+    waiting_for_*) is present even when the skill has no gates — it covers
+    mid-stage emission."""
+    skill_dir = tmp_path / ".claude" / "skills" / "tool"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: tool\n"
+        "description: t\n"
+        "csip:\n"
+        "  mode: conversation\n"
+        "  stages:\n"
+        "    - id: do_work\n"
+        "---\n\nbody\n",
+        encoding="utf-8",
+    )
+    p = csip.build_skill_prompt("tool", "topic", str(tmp_path)).prompt
+    assert "status=in_progress" in p
+    assert "status=blocked" in p
+    assert "status=error" in p
+    assert "user_action=retry" in p
 
 
 def test_parse_skill_stages_drops_unrecognised_gate_shape():
@@ -290,3 +424,129 @@ def test_validate_all_skill_frontmatter_walks_projects(tmp_path):
 def test_validate_all_skill_frontmatter_handles_empty_tree(tmp_path):
     checked, errors = csip.validate_all_skill_frontmatter(tmp_path / "nonexistent")
     assert (checked, errors) == (0, 0)
+
+
+# ---------------------------------------------------------------------------
+# OutputSpec — basename validation, type alias
+# ---------------------------------------------------------------------------
+
+def test_output_spec_accepts_type_alias():
+    """``type:`` in YAML maps to ``media_type`` on the model."""
+    spec = csip.OutputSpec.model_validate({"name": "x.md", "type": "text/markdown"})
+    assert spec.media_type == "text/markdown"
+
+
+def test_output_spec_accepts_field_name_too():
+    """``populate_by_name=True`` lets ``media_type:`` work in YAML as well."""
+    spec = csip.OutputSpec.model_validate({"name": "x.md", "media_type": "text/markdown"})
+    assert spec.media_type == "text/markdown"
+
+
+def test_output_spec_defaults_required_true():
+    spec = csip.OutputSpec(name="x.md")
+    assert spec.required is True
+    assert spec.media_type is None
+    assert spec.description is None
+
+
+@pytest.mark.parametrize("bad_name", [
+    "a/b.md",        # subdir
+    "a\\b.md",       # backslash
+    "..",            # parent
+    ".",             # current
+    "/abs.md",       # leading slash
+    "",              # empty
+])
+def test_output_spec_rejects_non_basename(bad_name):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        csip.OutputSpec(name=bad_name)
+
+
+def test_output_spec_rejects_extra_fields():
+    """``extra='forbid'`` keeps the schema authoritative."""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        csip.OutputSpec.model_validate({"name": "x.md", "mime": "text/markdown"})
+
+
+# ---------------------------------------------------------------------------
+# parse_skill_outputs / build_catalog plumbing
+# ---------------------------------------------------------------------------
+
+def test_parse_skill_outputs_drops_invalid_entries(caplog):
+    """Bad entries are warned about, but the rest of the manifest still loads."""
+    fm = {"csip": {"outputs": [
+        {"name": "good.md", "type": "text/markdown"},
+        {"name": "bad/path.md"},                 # rejected
+        {"name": "also_good.html"},
+    ]}}
+    parsed = csip.parse_skill_outputs(fm)
+    assert [o.name for o in parsed] == ["good.md", "also_good.html"]
+
+
+def test_parse_skill_outputs_returns_empty_when_field_missing():
+    assert csip.parse_skill_outputs({}) == []
+    assert csip.parse_skill_outputs({"csip": {}}) == []
+
+
+def test_build_catalog_carries_outputs():
+    stages = csip.parse_skill_stages({"csip": {"stages": [{"id": "s1"}]}})
+    outputs = [csip.OutputSpec(name="final.md", media_type="text/markdown")]
+    catalog = csip.build_catalog(stages, outputs)
+    assert isinstance(catalog.outputs, tuple)
+    assert catalog.outputs[0].name == "final.md"
+    assert catalog.outputs[0].media_type == "text/markdown"
+
+
+def test_build_skill_prompt_includes_outputs_block(tmp_path):
+    """The prompt header lists declared outputs so the LLM sees the manifest."""
+    skill_dir = tmp_path / ".claude" / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: demo\n"
+        "description: t\n"
+        "csip:\n"
+        "  mode: conversation\n"
+        "  stages:\n"
+        "    - id: s1\n"
+        "      label: One\n"
+        "  outputs:\n"
+        "    - name: report.md\n"
+        "      type: text/markdown\n"
+        "      required: true\n"
+        "      description: 主报告\n"
+        "    - name: chart.png\n"
+        "      required: false\n"
+        "---\n\nbody\n",
+        encoding="utf-8",
+    )
+    skill = csip.build_skill_prompt("demo", "topic", str(tmp_path))
+    assert "output/report.md" in skill.prompt
+    assert "output/chart.png" in skill.prompt
+    assert "[required]" in skill.prompt
+    assert "[optional]" in skill.prompt
+    assert "主报告" in skill.prompt
+    # Manifest was carried into the catalog too.
+    assert {o.name for o in skill.catalog.outputs} == {"report.md", "chart.png"}
+
+
+def test_build_skill_prompt_skips_outputs_block_when_none_declared(tmp_path):
+    """No outputs → no manifest section in prompt; tool-only skills stay clean."""
+    skill_dir = tmp_path / ".claude" / "skills" / "tool"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: tool\n"
+        "description: t\n"
+        "csip:\n"
+        "  mode: conversation\n"
+        "  stages:\n"
+        "    - id: s1\n"
+        "---\n\nbody\n",
+        encoding="utf-8",
+    )
+    skill = csip.build_skill_prompt("tool", "topic", str(tmp_path))
+    assert "Declared deliverables" not in skill.prompt
+    assert skill.catalog.outputs == ()

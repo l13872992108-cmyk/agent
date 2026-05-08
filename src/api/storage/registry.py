@@ -21,13 +21,26 @@ from pathlib import Path
 from typing import Optional
 
 from _logging import get_logger
-from config import get_project_root
 from security.constants import BLOCKED_PATH_PREFIXES
 
 from .. import _db
 from .. import results as results_mod
 from .media import media_type
-from .scanner import extract_paths, scan_workspace_artifacts
+from .scanner import collect_declared_outputs
+
+
+# ---------------------------------------------------------------------------
+# Hard-coded layout for the session-side resource directory
+#
+# Files copied into the session-result tree always land under this subdir
+# rather than flat at the session root. Clients see download URLs of the
+# shape ``/api/v1/sessions/{sid}/resources/{rid}`` so this layout is an
+# internal storage decision; it keeps deliverables separate from the
+# legacy result directory's other artefacts (logs, archived workspace
+# copies in the future, etc.).
+# ---------------------------------------------------------------------------
+
+SESSION_RESULTS_SUBDIR = "results"
 
 logger = get_logger(__name__)
 
@@ -140,13 +153,24 @@ def _select_session_resources(session_id: str) -> list[sqlite3.Row]:
 # Public registration + lookup
 # ---------------------------------------------------------------------------
 
+def _session_results_dir(session_id: str) -> Path:
+    """``results/{session_id}/results/`` — fixed deliverable layout."""
+    return _results_dir() / session_id / SESSION_RESULTS_SUBDIR
+
+
 def register_file_resource(
     session_id: str,
     source_path: Path,
     *,
-    role: str = "attachment",
+    role: str = "artifact",
+    media_type_override: Optional[str] = None,
 ) -> Optional[str]:
-    """Copy ``source_path`` into ``results/{session_id}/`` and register it.
+    """Copy ``source_path`` into ``results/{session_id}/results/`` and register it.
+
+    The destination is always at the basename level inside the fixed
+    ``SESSION_RESULTS_SUBDIR`` — manifest entries are basenames by
+    schema, so flatten copy keeps the resource URL stable
+    (``/api/v1/sessions/{sid}/resources/{rid}``).
 
     Returns the ``resource_id``, or ``None`` when the source is missing or
     located inside a blocked path.
@@ -158,21 +182,24 @@ def register_file_resource(
         logger.warning("[RESOURCE skip] missing path=%s", source_path)
         return None
 
-    session_dir = _results_dir() / session_id
-    session_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = session_dir / source_path.name
+    dest_dir = _session_results_dir(session_id)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = dest_dir / source_path.name
     shutil.copy2(source_path, dest_path)
 
     rid = _make_resource_id(session_id, source_path.name)
+    mime = media_type_override or media_type(source_path.name)
     _insert_resource(
         resource_id=rid,
         session_id=session_id,
         role=role,
         filename=source_path.name,
         path=dest_path,
-        mime=media_type(source_path.name),
+        mime=mime,
     )
-    logger.info("[RESOURCE registered] role=%s rid=%s file=%s", role, rid, source_path.name)
+    logger.info(
+        "[RESOURCE registered] role=%s rid=%s file=%s", role, rid, source_path.name,
+    )
     return rid
 
 
@@ -186,9 +213,10 @@ def get_resource_path(resource_id: str) -> Optional[Path]:
 
     Two paths tried, in order:
     1. SQLite registry lookup.
-    2. Filesystem fallback: scan ``results/`` for a file whose hash matches
-       (used after fresh deploy / manual file recovery). On hit the entry is
-       rebuilt in the DB so subsequent lookups are warm.
+    2. Filesystem fallback: scan each session's deliverables subdir for a
+       file whose hash matches (used after fresh deploy / manual file
+       recovery). On hit the entry is rebuilt in the DB so subsequent
+       lookups are warm.
     """
     entry = get_resource_entry(resource_id)
     if entry is not None and entry.path.exists():
@@ -200,12 +228,15 @@ def get_resource_path(resource_id: str) -> Optional[Path]:
     for session_dir in results.iterdir():
         if not session_dir.is_dir():
             continue
-        for fp in session_dir.iterdir():
+        deliverables_dir = session_dir / SESSION_RESULTS_SUBDIR
+        if not deliverables_dir.is_dir():
+            continue
+        for fp in deliverables_dir.iterdir():
             if fp.is_file() and _make_resource_id(session_dir.name, fp.name) == resource_id:
                 _insert_resource(
                     resource_id=resource_id,
                     session_id=session_dir.name,
-                    role="attachment",
+                    role="artifact",
                     filename=fp.name,
                     path=fp,
                     mime=media_type(fp.name),
@@ -219,7 +250,13 @@ def get_resource_path(resource_id: str) -> Optional[Path]:
 # ---------------------------------------------------------------------------
 
 def list_session_resources(session_id: str) -> list[dict]:
-    """List a session's resources (DB first, filesystem fallback)."""
+    """List a session's resources (DB first, filesystem fallback).
+
+    Filesystem fallback only walks ``results/{sid}/results/`` — that is the
+    fixed deliverable layout. Files left elsewhere under the session dir
+    (audit logs, archived workspace copies, etc.) are not surfaced as
+    deliverables.
+    """
     rows = _select_session_resources(session_id)
     if rows:
         return [
@@ -232,18 +269,17 @@ def list_session_resources(session_id: str) -> list[dict]:
             for r in rows
         ]
 
-    session_dir = _results_dir() / session_id
-    if not (session_dir.exists() and session_dir.is_dir()):
+    deliverables_dir = _session_results_dir(session_id)
+    if not (deliverables_dir.exists() and deliverables_dir.is_dir()):
         return []
     fallback = []
-    for fp in session_dir.iterdir():
+    for fp in deliverables_dir.iterdir():
         if not fp.is_file():
             continue
         rid = _make_resource_id(session_id, fp.name)
-        role = "artifact" if fp.suffix in (".md", ".html") else "attachment"
         fallback.append({
             "resource_id": rid,
-            "role": role,
+            "role": "artifact",
             "filename": fp.name,
             "media_type": media_type(fp.name),
         })
@@ -251,13 +287,13 @@ def list_session_resources(session_id: str) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Orchestration: workspace scan + text path extraction (called by runner)
+# Orchestration: manifest-driven collection (called by runner)
 # ---------------------------------------------------------------------------
 
 @dataclass
 class _SaveResult:
     artifacts: list[str] = field(default_factory=list)
-    attachments: list[str] = field(default_factory=list)
+    missing_required: list[str] = field(default_factory=list)
 
 
 def save_result(
@@ -265,12 +301,26 @@ def save_result(
     text: str,
     *,
     workspace_dir: Optional[str] = None,
+    outputs: Optional[list] = None,
 ) -> tuple[str, _SaveResult]:
-    """Wrap workspace scan + register; timed for observability."""
+    """Manifest-driven artifact registration.
+
+    ``outputs`` is the iterable of ``OutputSpec`` instances from the skill
+    catalog (passed in to avoid the csip → storage import cycle). Only the
+    files declared in the manifest are picked up from
+    ``workspace/output/``; everything else in the workspace is ignored.
+
+    Returns ``(text, summary)`` for backward compatibility with the
+    previous shape; ``text`` is now returned unchanged because there is
+    no longer a prose-path → ``resource://`` rewrite (manifest is the only
+    registration channel).
+    """
     from _logging import timing
 
     with timing("save_result", logger_name=__name__):
-        return _save_result_impl(session_id, text, workspace_dir=workspace_dir)
+        return _save_result_impl(
+            session_id, text, workspace_dir=workspace_dir, outputs=outputs,
+        )
 
 
 def _save_result_impl(
@@ -278,32 +328,33 @@ def _save_result_impl(
     text: str,
     *,
     workspace_dir: Optional[str] = None,
+    outputs: Optional[list] = None,
 ) -> tuple[str, _SaveResult]:
-    """Register generated files; replace inline prose paths with ``resource://`` ids."""
     (_results_dir() / session_id).mkdir(parents=True, exist_ok=True)
-
     summary = _SaveResult()
-    artifact_resolved: set[str] = set()
 
-    if workspace_dir:
-        for fp in scan_workspace_artifacts(Path(workspace_dir)):
-            rid = register_file_resource(session_id, fp, role="artifact")
-            if rid and rid not in summary.artifacts:
-                summary.artifacts.append(rid)
-                artifact_resolved.add(str(fp.resolve()))
+    if not outputs or not workspace_dir:
+        return text, summary
 
-    inline_paths = sorted(
-        extract_paths(text, get_project_root()),
-        key=lambda p: len(str(p)),
-        reverse=True,
-    )
-    for fp in inline_paths:
-        if str(fp.resolve()) in artifact_resolved:
+    workspace = Path(workspace_dir)
+    for collected in collect_declared_outputs(workspace, outputs):
+        if not collected.exists:
+            if collected.required:
+                summary.missing_required.append(collected.name)
+            else:
+                logger.info(
+                    "[manifest] optional output missing: %s (skipped)",
+                    collected.name,
+                )
             continue
-        rid = register_file_resource(session_id, fp, role="attachment")
-        if rid and rid not in summary.attachments:
-            summary.attachments.append(rid)
-            text = text.replace(str(fp), f"resource://{rid}")
+        rid = register_file_resource(
+            session_id,
+            collected.source_path,
+            role="artifact",
+            media_type_override=collected.media_type,
+        )
+        if rid and rid not in summary.artifacts:
+            summary.artifacts.append(rid)
 
     return text, summary
 

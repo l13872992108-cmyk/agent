@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from claude_agent_sdk import ClaudeAgentOptions
 
@@ -47,6 +47,44 @@ GATE_STATUSES = frozenset({"waiting_for_confirmation", "waiting_for_choice"})
 
 
 # ---------------------------------------------------------------------------
+# Gate kinds — declared in frontmatter, deterministic mapping to marker fields
+# ---------------------------------------------------------------------------
+#
+# A gate's ``kind`` tells the platform exactly which (status, user_action)
+# pair to put in the marker the LLM emits at that gate. Skills used to
+# spell this out via literal ``[STATE: ...]`` examples in the body for
+# every gate; with ``kind`` declared in frontmatter, the platform
+# auto-injects a marker quick reference so the body stays free of
+# emission syntax.
+#
+# Three kinds cover every production gate observed in datavibe / radar /
+# agent-skill-demo:
+#
+# - ``confirm``       → status=waiting_for_confirmation, user_action=confirm
+# - ``choose``        → status=waiting_for_choice,       user_action=choose
+# - ``provide_info``  → status=waiting_for_input,        user_action=provide_info
+#
+# ``revise`` and ``retry`` are *follow-up actions* the user takes (e.g.
+# clicking "Revise" on a confirm gate). The gate kind itself is still
+# ``confirm`` — the user_action enum just happens to allow the user to
+# answer "revise" instead of "confirm". So we don't add gate kinds for
+# those; they are already captured by the runtime user_action enum.
+
+GATE_KINDS: frozenset[str] = frozenset({"confirm", "choose", "provide_info"})
+
+GATE_KIND_TO_MARKER: dict[str, tuple[str, str]] = {
+    "confirm":      ("waiting_for_confirmation", "confirm"),
+    "choose":       ("waiting_for_choice",       "choose"),
+    "provide_info": ("waiting_for_input",        "provide_info"),
+}
+
+# Legacy gates without an explicit ``kind`` default to ``confirm`` —
+# matches every existing in-tree gate except ``gate_knowledge_fallback``
+# (datavibe Stage 3.5), so the migration cost is one explicit declaration.
+GATE_KIND_DEFAULT = "confirm"
+
+
+# ---------------------------------------------------------------------------
 # Stage catalog — TD-001: frontmatter labels are joined back into session_state
 # ---------------------------------------------------------------------------
 
@@ -55,11 +93,16 @@ class StageCatalog:
     """Frozen lookup tables built once per session start.
 
     Maps the opaque stage_id / gate_id strings emitted by markers back to
-    their human-readable labels declared in SKILL.md frontmatter.
+    their human-readable labels declared in SKILL.md frontmatter, and
+    carries the declared deliverables (``outputs``) so the runtime can
+    drive manifest-based collection at turn-done. ``gate_kinds`` powers
+    the auto-injected marker quick reference — see ``GATE_KIND_TO_MARKER``.
     """
 
     stage_labels: dict[str, str] = field(default_factory=dict)
     gate_labels: dict[str, str] = field(default_factory=dict)
+    gate_kinds: dict[str, str] = field(default_factory=dict)
+    outputs: tuple["OutputSpec", ...] = field(default_factory=tuple)
 
     def stage_label(self, stage_id: Optional[str]) -> Optional[str]:
         if not stage_id:
@@ -81,10 +124,28 @@ def _empty_catalog() -> StageCatalog:
 # ---------------------------------------------------------------------------
 
 class GateObject(BaseModel):
-    """Object form of a gate declaration: ``{id: ..., label: ...}``."""
+    """Object form of a gate declaration: ``{id, label, kind}``.
+
+    ``kind`` is the new field driving the marker quick reference; see
+    ``GATE_KIND_TO_MARKER``. Optional for backward compatibility — when
+    omitted we default to ``confirm`` (most production gates) and leave
+    a deprecation hint for the audit skill to flag.
+    """
     id: str
     label: Optional[str] = None
+    kind: Optional[str] = None
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("kind")
+    @classmethod
+    def _kind_must_be_valid(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        if v not in GATE_KINDS:
+            raise ValueError(
+                f"gate.kind must be one of {sorted(GATE_KINDS)}, got {v!r}"
+            )
+        return v
 
 
 class StageDecl(BaseModel):
@@ -95,10 +156,63 @@ class StageDecl(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class OutputSpec(BaseModel):
+    """One declared deliverable in ``csip.outputs[]``.
+
+    Convention is hard-coded by the platform — the skill author only declares
+    *what* files are produced, not *where*:
+
+    - The LLM's working directory is the per-session workspace, so the
+      ``Write`` tool must be called with ``file_path="output/<name>"``
+      (relative). The system prompt anchor (see ``_OUTPUTS_BLOCK_HEADER``
+      and the corrective retry message in ``runner._build_outputs_retry_prompt``)
+      hammers this point twice because LLMs that read "deliverables under
+      workspace/output/" in prose tend to literalise it as
+      ``"workspace/output/..."`` and double-nest the path under cwd.
+    - The platform copies the file from ``workspace/output/<name>`` (on
+      disk) to ``results/{session_id}/results/<name>`` after the turn
+      signals completion.
+
+    Schema fields:
+
+    - ``name`` — bare basename, no ``/`` / ``\\`` / ``..``. The platform
+      refuses anything that looks like a path.
+    - ``type`` (alias for ``media_type`` — both accepted in YAML) — optional;
+      when omitted the runtime infers it from the filename suffix via
+      ``api.storage.media.media_type``.
+    - ``required`` — default ``True``. Required-but-missing outputs trigger
+      one platform-side retry; if still missing the response carries a
+      ``missing_required_output:<name>`` warning. Optional outputs are
+      silently skipped when absent.
+    - ``description`` — free text shown in audit logs and skill-author docs.
+    """
+    name: str
+    media_type: Optional[str] = Field(
+        default=None,
+        validation_alias="type",
+        serialization_alias="type",
+    )
+    required: bool = True
+    description: Optional[str] = None
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    @field_validator("name")
+    @classmethod
+    def _name_must_be_basename(cls, v: str) -> str:
+        if not v or v in (".", ".."):
+            raise ValueError(f"output name must be non-empty and not '.'/'..': {v!r}")
+        if "/" in v or "\\" in v:
+            raise ValueError(
+                f"output name must be a basename (no path separators): {v!r}"
+            )
+        return v
+
+
 class CSIPSection(BaseModel):
     """``csip:`` block. Currently only ``conversation`` mode is supported."""
     mode: str = Field(default="conversation")
     stages: list[StageDecl] = Field(default_factory=list)
+    outputs: list[OutputSpec] = Field(default_factory=list)
     model_config = ConfigDict(extra="forbid")
 
 
@@ -178,8 +292,10 @@ def parse_skill_stages(frontmatter: dict) -> list[dict]:
 
     Two ``gate`` shapes are accepted (both appear in production SKILL.md files):
 
-    - String shorthand: ``gate: gate_summary`` → label falls back to id.
-    - Object form: ``gate: {id: gate_summary, label: 摘要确认}``.
+    - String shorthand: ``gate: gate_summary`` → label falls back to id,
+      kind defaults to ``confirm`` (most common — see ``GATE_KIND_DEFAULT``).
+    - Object form: ``gate: {id: gate_summary, label: 摘要确认, kind: choose}``
+      — full control of all three fields.
     """
     stages = frontmatter.get("csip", {}).get("stages", [])
     normalized: list[dict] = []
@@ -193,26 +309,73 @@ def parse_skill_stages(frontmatter: dict) -> list[dict]:
     return normalized
 
 
+def parse_skill_outputs(frontmatter: dict) -> list[OutputSpec]:
+    """Extract and validate csip.outputs[] from frontmatter.
+
+    Returns an empty list when no outputs are declared (skills with no
+    deliverables — e.g. tool-only skills like ysinsight-knowledge-qa).
+    Invalid entries (failing pydantic validation) are dropped with a
+    warning so one bad output doesn't poison the rest of the manifest.
+    """
+    raw_outputs = frontmatter.get("csip", {}).get("outputs", []) or []
+    parsed: list[OutputSpec] = []
+    for entry in raw_outputs:
+        try:
+            parsed.append(OutputSpec.model_validate(entry))
+        except ValidationError as exc:
+            logger.warning("[csip outputs] skipping invalid entry %r: %s", entry, exc)
+    return parsed
+
+
 def _normalize_gate(gate) -> Optional[dict]:
-    """Return ``{id, label}`` dict from either string or object form, or None."""
+    """Return ``{id, label, kind}`` dict from either string or object form.
+
+    String shorthand always maps to ``kind=confirm`` (the platform's safe
+    default — see ``GATE_KIND_DEFAULT``). Object form respects an explicit
+    ``kind`` when valid, falls back to the default on missing or invalid
+    input (with a warning so the audit skill can still flag it).
+    """
     if gate is None:
         return None
     if isinstance(gate, str):
-        return {"id": gate, "label": gate}
+        return {"id": gate, "label": gate, "kind": GATE_KIND_DEFAULT}
     if isinstance(gate, dict) and "id" in gate:
         gate_id = gate["id"]
-        return {"id": gate_id, "label": gate.get("label", gate_id)}
+        kind = gate.get("kind") or GATE_KIND_DEFAULT
+        if kind not in GATE_KINDS:
+            logger.warning(
+                "[CSIP frontmatter] gate %s has unknown kind=%r — defaulting to %s",
+                gate_id, kind, GATE_KIND_DEFAULT,
+            )
+            kind = GATE_KIND_DEFAULT
+        return {
+            "id": gate_id,
+            "label": gate.get("label", gate_id),
+            "kind": kind,
+        }
     logger.warning("[CSIP frontmatter] unrecognised gate shape: %r", gate)
     return None
 
 
-def build_catalog(stages: list[dict]) -> StageCatalog:
+def build_catalog(
+    stages: list[dict],
+    outputs: Optional[list[OutputSpec]] = None,
+) -> StageCatalog:
     stage_labels = {s["id"]: s["label"] for s in stages}
     gate_labels = {
         s["gate"]["id"]: s["gate"]["label"]
         for s in stages if s["gate"] is not None
     }
-    return StageCatalog(stage_labels=stage_labels, gate_labels=gate_labels)
+    gate_kinds = {
+        s["gate"]["id"]: s["gate"].get("kind", GATE_KIND_DEFAULT)
+        for s in stages if s["gate"] is not None
+    }
+    return StageCatalog(
+        stage_labels=stage_labels,
+        gate_labels=gate_labels,
+        gate_kinds=gate_kinds,
+        outputs=tuple(outputs or ()),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -222,18 +385,78 @@ def build_catalog(stages: list[dict]) -> StageCatalog:
 _STAGE_MANIFEST_TEMPLATE = """You are executing the {skill_name} skill.
 Stages (in order):
 {stage_list}
+{marker_quick_reference}{outputs_block}"""
 
+
+# The quick-reference block listed at every session start. Skill bodies
+# **never** spell out literal ``[STATE: ...]`` examples — they only
+# describe trigger conditions in prose ("treat as blocked when X" /
+# "enter gate_Y when Z"). This block carries the syntax + per-gate
+# templates so the LLM has a complete map without inline duplication
+# in every gate prose.
+_MARKER_REFERENCE_HEADER = """
 IMPORTANT: After every assistant turn, append a state marker as the LAST line of your output:
 [STATE: stage=<current_stage_id> status=<status> user_action=<user_action> gate=<gate_id>]
 
-Rules:
-- stage / status / user_action are required; gate is required only when status is waiting_for_confirmation or waiting_for_choice.
-- status ∈ {{in_progress, waiting_for_confirmation, waiting_for_choice, waiting_for_input, blocked, completed, error}}
-- user_action ∈ {{none, confirm, choose, provide_info, revise, retry}}
-- Emit the marker exactly once per turn, after the user-visible prose.
+Marker quick reference (the platform parses this exact format — emit one per turn):
 
-The Runtime parses the marker to drive client UI. Stage / gate ids must match this manifest.
+By status (use during a stage, not at a declared gate):
+- status=in_progress              user_action=none           [no gate]
+- status=blocked                  user_action=retry          [no gate]
+- status=error                    user_action=none           [no gate]
+- status=completed                user_action=none           [no gate]   ← only at workflow end (see below)
+
+At a declared gate (use when waiting for the user):
+- status=waiting_for_confirmation user_action=confirm        gate=<gate_id>
+- status=waiting_for_choice       user_action=choose         gate=<gate_id>
+- status=waiting_for_input        user_action=provide_info   gate=<gate_id>
 """
+
+_GATE_REFERENCE_HEADER = """
+Declared gates and their kinds (gate kind decides which waiting_for_* status to emit):
+{gate_lines}
+"""
+
+_COMPLETION_REFERENCE = """
+Workflow completion:
+- After the last gate ({last_gate_id}, on stage {last_stage_id}) is confirmed by the user, emit:
+  [STATE: stage={last_stage_id} status=completed user_action=none]
+- NEVER emit status=completed before the last gate has passed.
+"""
+
+_NO_GATES_NOTE = """
+Note: this skill declares no gates — drive the workflow with status=in_progress
+markers and emit status=completed exactly once when the work is done.
+"""
+
+
+_OUTPUTS_BLOCK_HEADER = """
+Declared deliverables (each must exist before you emit status=completed):
+{outputs_list}
+
+Path rules — your working directory is already the session workspace, so:
+- ALWAYS pass the path as ``output/<name>`` to the Write tool. NEVER prefix it with ``workspace/``.
+- Concretely: ``Write tool: file_path="output/final_report.md"`` (correct) — NOT ``"workspace/output/final_report.md"`` (wrong, creates a nested ``workspace/workspace/output/`` and the platform won't find it).
+- Do NOT add subdirectories under ``output/``. The basename is the whole path.
+- Do NOT mention absolute paths in your prose; the platform exposes deliverables to clients via opaque resource IDs.
+- Files written anywhere except ``output/<declared-name>`` are ignored as deliverables.
+- Required files missing at completion will trigger one platform retry, then surface a ``missing_required_output`` warning.
+"""
+
+
+def _format_outputs_block(outputs: list[OutputSpec]) -> str:
+    if not outputs:
+        return ""
+    lines = []
+    for spec in outputs:
+        bits = [f"output/{spec.name}"]
+        if spec.media_type:
+            bits.append(f"({spec.media_type})")
+        bits.append("[required]" if spec.required else "[optional]")
+        if spec.description:
+            bits.append(f"— {spec.description}")
+        lines.append(f"- {' '.join(bits)}")
+    return _OUTPUTS_BLOCK_HEADER.format(outputs_list="\n".join(lines))
 
 
 def _format_stage_list(stages: list[dict]) -> str:
@@ -245,6 +468,54 @@ def _format_stage_list(stages: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _format_marker_quick_reference(stages: list[dict]) -> str:
+    """Build the per-skill marker quick reference block.
+
+    The block has three parts:
+
+    1. The static syntax legend (status → user_action mapping). Always
+       emitted because the LLM needs to know what marker shapes are valid
+       even for stages without gates (in_progress / blocked / error).
+    2. Per-gate template lines, one per declared gate, listing
+       ``stage_id``, ``gate_id``, ``kind``, and the equivalent marker the
+       LLM should emit when entering that gate. Skipped when no gates
+       declared.
+    3. The completion line — pinned to the LAST stage that has a gate.
+       The platform owns the rule "completed only after the last gate is
+       confirmed", so this is auto-derived rather than spelled out in
+       the skill body.
+
+    Skill bodies should describe *when* to emit each marker (business
+    triggers — e.g. "if KB returns empty, enter gate_knowledge_fallback")
+    but never the marker syntax itself.
+    """
+    parts = [_MARKER_REFERENCE_HEADER]
+
+    # Build the per-gate section
+    gates_with_stage = [
+        (s, s["gate"]) for s in stages if s.get("gate") is not None
+    ]
+    if gates_with_stage:
+        gate_lines = []
+        for s, gate in gates_with_stage:
+            kind = gate.get("kind", GATE_KIND_DEFAULT)
+            status, user_action = GATE_KIND_TO_MARKER[kind]
+            gate_lines.append(
+                f"- {gate['id']} (stage={s['id']}, kind={kind}) →\n"
+                f"    [STATE: stage={s['id']} status={status} user_action={user_action} gate={gate['id']}]"
+            )
+        parts.append(_GATE_REFERENCE_HEADER.format(gate_lines="\n".join(gate_lines)))
+        last_stage, last_gate = gates_with_stage[-1]
+        parts.append(_COMPLETION_REFERENCE.format(
+            last_gate_id=last_gate["id"],
+            last_stage_id=last_stage["id"],
+        ))
+    else:
+        parts.append(_NO_GATES_NOTE)
+
+    return "".join(parts)
+
+
 @dataclass
 class SkillPrompt:
     """Output of prompt construction: text to send + label catalog for response shaping."""
@@ -253,14 +524,18 @@ class SkillPrompt:
     catalog: StageCatalog
 
 
-def _load_skill(skill_name: str, workspace_dir: str) -> Optional[tuple[str, list[dict]]]:
+def _load_skill(
+    skill_name: str, workspace_dir: str,
+) -> Optional[tuple[str, list[dict], list[OutputSpec]]]:
     skill_path = Path(workspace_dir) / ".claude" / "skills" / skill_name / "SKILL.md"
     if not skill_path.exists():
         logger.warning("SKILL.md missing at %s", skill_path)
         return None
     content = skill_path.read_text(encoding="utf-8")
-    stages = parse_skill_stages(_parse_frontmatter(content))
-    return content, stages
+    frontmatter = _parse_frontmatter(content)
+    stages = parse_skill_stages(frontmatter)
+    outputs = parse_skill_outputs(frontmatter)
+    return content, stages, outputs
 
 
 def build_skill_prompt(skill_name: str, topic: str, workspace_dir: str) -> SkillPrompt:
@@ -268,35 +543,43 @@ def build_skill_prompt(skill_name: str, topic: str, workspace_dir: str) -> Skill
 
     Falls back to a bare query string when SKILL.md is missing or has no
     csip.stages[] (catalog is empty and the response stays `unstructured`).
+    The outputs manifest is injected into the prompt header so the LLM
+    sees the declared deliverables alongside the stage list.
     """
     loaded = _load_skill(skill_name, workspace_dir)
     if loaded is None:
         return SkillPrompt(prompt=f"Use the {skill_name} skill to: {topic}", catalog=_empty_catalog())
-    content, stages = loaded
+    content, stages, outputs = loaded
     if not stages:
         return SkillPrompt(prompt=f"Use the {skill_name} skill to: {topic}", catalog=_empty_catalog())
 
     manifest = _STAGE_MANIFEST_TEMPLATE.format(
         skill_name=skill_name,
         stage_list=_format_stage_list(stages),
+        marker_quick_reference=_format_marker_quick_reference(stages),
+        outputs_block=_format_outputs_block(outputs),
     )
     body = _extract_body(content)
     prompt = f"{manifest}\n\n{body}\n\nUse the {skill_name} skill to: {topic}"
-    return SkillPrompt(prompt=prompt, catalog=build_catalog(stages))
+    return SkillPrompt(prompt=prompt, catalog=build_catalog(stages, outputs))
 
 
 def load_catalog(skill_name: str, workspace_dir: str) -> StageCatalog:
-    """Rebuild the label catalog without constructing a full prompt.
+    """Rebuild the label catalog (and outputs manifest) without constructing
+    a full prompt.
 
-    Used by chat() — manifest is only injected on the first turn (start);
-    continued turns inherit it via SDK resume but still need the catalog
-    to translate marker ids back into labels.
+    Used by chat() — the stage manifest text is only injected on the first
+    turn (start); continued turns inherit it via SDK resume but still need
+    the catalog to translate marker ids back into labels and to drive
+    manifest-based output collection at turn-done.
     """
     loaded = _load_skill(skill_name, workspace_dir)
     if loaded is None:
         return _empty_catalog()
-    _, stages = loaded
-    return build_catalog(stages) if stages else _empty_catalog()
+    _, stages, outputs = loaded
+    if not stages:
+        return _empty_catalog()
+    return build_catalog(stages, outputs)
 
 
 # ---------------------------------------------------------------------------

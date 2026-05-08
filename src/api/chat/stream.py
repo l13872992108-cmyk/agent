@@ -11,6 +11,8 @@ from claude_agent_sdk import (
     ClaudeSDKClient,
     ResultMessage,
     TextBlock,
+    ThinkingBlock,
+    ToolResultBlock,
     ToolUseBlock,
 )
 
@@ -66,9 +68,51 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
             for block in msg.content:
                 if isinstance(block, TextBlock):
                     _append_chunk(chunks, block.text)
+                    # First 200 chars of every text chunk — gives operators a
+                    # streaming view of what the model is saying without dumping
+                    # the full prose into logs (the prose is also returned on
+                    # the API response, so duplicating it here is wasteful).
+                    snippet = block.text.strip().replace("\n", " ")[:200]
+                    if snippet:
+                        logger.info("[turn-text] %s", snippet)
+                elif isinstance(block, ThinkingBlock):
+                    # Extended thinking blocks — the model's internal reasoning
+                    # before user-visible prose. Hugely useful for debugging why
+                    # a turn went one way vs another. Log full text at DEBUG,
+                    # snippet at INFO so default logs stay readable.
+                    text = getattr(block, "thinking", None) or getattr(block, "text", "") or ""
+                    snippet = text.strip().replace("\n", " ")[:300]
+                    logger.info("[turn-thinking] len=%d %s", len(text), snippet)
+                    logger.debug("[turn-thinking-full] %s", text)
                 elif isinstance(block, ToolUseBlock):
                     if block.name == "Skill":
                         skill_loaded = True
+                    # Inputs already go to the audit log via PreToolUse hook,
+                    # but having them on the regular logger too lets ops
+                    # correlate "what did the model decide to call" against
+                    # neighbouring text/thinking blocks in one timeline.
+                    raw_input = getattr(block, "input", None)
+                    input_preview = repr(raw_input)[:240] if raw_input is not None else ""
+                    logger.info("[turn-tool-use] name=%s id=%s input=%s",
+                                block.name, getattr(block, "id", "?"), input_preview)
+                elif isinstance(block, ToolResultBlock):
+                    # Tool results aren't in audit; this is the only place they
+                    # surface. Truncate aggressively — KB queries can return
+                    # tens of KB of UGC text we don't want flooding the log.
+                    content = block.content
+                    if isinstance(content, list):
+                        text = " ".join(
+                            (getattr(c, "text", None) or "") for c in content
+                        )
+                    else:
+                        text = str(content or "")
+                    snippet = text.strip().replace("\n", " ")[:200]
+                    logger.info(
+                        "[turn-tool-result] tool_use_id=%s is_error=%s len=%d %s",
+                        getattr(block, "tool_use_id", "?"),
+                        getattr(block, "is_error", False),
+                        len(text), snippet,
+                    )
         elif isinstance(msg, ResultMessage):
             _append_chunk(chunks, msg.result or "")
             sdk_session_id = msg.session_id

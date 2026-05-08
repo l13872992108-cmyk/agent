@@ -19,7 +19,7 @@ from typing import Optional
 from claude_agent_sdk import ClaudeSDKClient
 
 from config import get_project_root, get_request_timeout
-from security import check_prompt_injection
+from security import check_prompt_injection, get_audit_logger
 
 from . import csip
 from . import results as results_mod
@@ -89,10 +89,151 @@ def _provision_workspace(session_id: str, project_name: str) -> Path:
 # Per-turn execution
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Conversational outputs retry
+#
+# When a turn lands ``done=true`` but the declared ``csip.outputs`` aren't
+# correctly produced (missing file, empty, or non-UTF-8 for text types),
+# the platform nudges the LLM **on the same SDK conversation** — same
+# pattern as ``chat.collect_turn``'s marker retry. This means the LLM
+# sees a fresh ``[平台校验]`` user message in its existing context and
+# can issue Write / Edit calls against the very state it just produced,
+# rather than starting a new turn from outside.
+#
+# Bounded to one retry. After the retry, ``_finalize_done_turn`` re-runs
+# the manifest validator via ``save_result``; surviving misses propagate
+# as ``warnings=['missing_required_output:<name>']`` on the API response.
+# ---------------------------------------------------------------------------
+
+# Cap retry collect at 10 min — same as ``chat._RETRY_TIMEOUT_CAP``. We
+# mirror it here instead of importing because that constant is a private
+# of the marker module and the cap should be specific to *this* retry.
+_OUTPUTS_RETRY_TIMEOUT_CAP = 600
+
+
+def _build_outputs_retry_prompt(issues: list[tuple[str, str]]) -> str:
+    """Compose the corrective ``[平台校验]`` user message for the retry.
+
+    Listing each issue with its specific reason (missing / empty /
+    invalid_utf8) lets the LLM choose the right corrective action — write
+    a fresh file, replace an empty one, or re-encode a binary blob —
+    without us having to spell out a generic "please fix it" instruction.
+    """
+    bullets = []
+    for name, reason in issues:
+        if reason == "missing":
+            bullets.append(
+                f"- `{name}`：在 output/ 目录下找不到。"
+                f"用 Write 工具，**file_path 直接写 `output/{name}`**"
+                "（你的工作目录已经是 session workspace，不要加 `workspace/` 前缀，"
+                "否则会写到 `workspace/output/` 这种错位置）。"
+            )
+        elif reason == "empty":
+            bullets.append(
+                f"- `{name}`：文件存在但为空（0 字节）。"
+                f"用 Write 工具 file_path=`output/{name}` 重新写入完整内容。"
+            )
+        elif reason == "invalid_utf8":
+            bullets.append(
+                f"- `{name}`：声明为文本类型但内容不是有效 UTF-8。"
+                f"用 Write 工具 file_path=`output/{name}` 写入纯文本内容（不要写入二进制）。"
+            )
+        else:
+            bullets.append(f"- `{name}`：{reason}")
+    return (
+        "[平台校验] 你声明的 csip.outputs 必填产物有以下问题：\n"
+        + "\n".join(bullets)
+        + "\n\n请修正后回应一句简短确认（不需要重写 [STATE: ...] marker，"
+        "也不需要解释原因，专注修正即可）。"
+    )
+
+
+def _sum_opt(a, b):
+    if a is None and b is None:
+        return None
+    return (a or 0) + (b or 0)
+
+
+async def _collect_with_outputs_retry(
+    client: ClaudeSDKClient,
+    catalog: csip.StageCatalog,
+    workspace: Optional[Path],
+    *,
+    timeout: int,
+) -> dict:
+    """Wrap ``collect_turn`` with conversational outputs retry.
+
+    On ``done=true`` with declared outputs and a real workspace path,
+    walk the manifest, identify required failures (missing / empty /
+    non-UTF-8 text), nudge the LLM on the same SDK conversation, and
+    merge the retry frame's metadata back into the original turn.
+
+    ``allow_retry=False`` on the retry's own ``collect_turn`` keeps the
+    marker re-injection logic from compounding — if the retry response
+    has no marker, fall back to the current state rather than triggering
+    yet another nudge.
+    """
+    turn = await collect_turn(client, catalog, timeout=timeout)
+    if not turn.get("done") or not catalog.outputs or workspace is None:
+        return turn
+
+    from .storage.scanner import collect_declared_outputs, required_issues
+
+    issues = required_issues(collect_declared_outputs(workspace, list(catalog.outputs)))
+    if not issues:
+        return turn
+
+    _audit.warning(
+        "MANIFEST_RETRY workspace=%s issues=%s",
+        workspace, [(n, r) for n, r in issues],
+    )
+    await client.query(_build_outputs_retry_prompt(issues))
+    retry = await collect_turn(
+        client, catalog,
+        timeout=min(timeout, _OUTPUTS_RETRY_TIMEOUT_CAP),
+        allow_retry=False,
+    )
+
+    merged = dict(turn)
+    # Use the retry's prose when present (the LLM's "wrote it" ack);
+    # otherwise keep the original status=completed message so downstream
+    # summary generation has something to work with.
+    if retry.get("message"):
+        merged["message"] = retry["message"]
+    merged["duration_ms"] = _sum_opt(turn.get("duration_ms"), retry.get("duration_ms"))
+    merged["cost_usd"] = _sum_opt(turn.get("cost_usd"), retry.get("cost_usd"))
+    # Prefer the retry's session_state only if it's still terminal — a
+    # mid-state marker would falsely re-open the workflow on the client.
+    retry_state = retry.get("session_state") or {}
+    if retry_state.get("status") == "completed":
+        merged["session_state"] = retry_state
+        merged["done"] = True
+
+    issues_after = required_issues(
+        collect_declared_outputs(workspace, list(catalog.outputs))
+    )
+    if issues_after:
+        _audit.warning(
+            "MANIFEST_DEGRADED workspace=%s issues=%s",
+            workspace, [(n, r) for n, r in issues_after],
+        )
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# Per-turn execution
+# ---------------------------------------------------------------------------
+
+def _workspace_from_options(options) -> Optional[Path]:
+    cwd = getattr(options, "cwd", None)
+    return Path(cwd) if cwd else None
+
+
 async def _try_pooled_turn(
     session_id: str,
     prompt: str,
     catalog: csip.StageCatalog,
+    workspace: Optional[Path],
     timeout: int,
 ) -> Optional[dict]:
     """Best-effort cache hit. Returns the turn dict on success, ``None`` on
@@ -104,7 +245,9 @@ async def _try_pooled_turn(
     try:
         try:
             await cached.query(prompt)
-            result = await collect_turn(cached, catalog, timeout=timeout)
+            result = await _collect_with_outputs_retry(
+                cached, catalog, workspace, timeout=timeout,
+            )
         except Exception as exc:
             logger.warning(
                 "[pool] cached client failed for session=%s: %r — evicting",
@@ -141,11 +284,16 @@ async def _run_turn(
     Cold path: build a new client from ``options`` (which include ``resume``
     when chatting), connect, query, collect. On success, cache it for next
     turn. On failure, disconnect and re-raise without caching.
+
+    Both paths run ``_collect_with_outputs_retry`` so any
+    ``csip.outputs`` failures get one corrective nudge **inside the same
+    SDK conversation** before the turn dict propagates upward.
     """
     timeout = get_request_timeout(project_name)
+    workspace = _workspace_from_options(options)
 
     if session_id is not None:
-        cached = await _try_pooled_turn(session_id, prompt, catalog, timeout)
+        cached = await _try_pooled_turn(session_id, prompt, catalog, workspace, timeout)
         if cached is not None:
             return cached
 
@@ -156,7 +304,9 @@ async def _run_turn(
         await client.connect()
         try:
             await client.query(prompt)
-            result = await collect_turn(client, catalog, timeout=timeout)
+            result = await _collect_with_outputs_retry(
+                client, catalog, workspace, timeout=timeout,
+            )
         except Exception:
             try:
                 await client.disconnect()
@@ -246,6 +396,9 @@ def _pool_stats() -> dict:
     }
 
 
+_audit = get_audit_logger()
+
+
 @timed("finalize_done_turn")
 async def _finalize_done_turn(
     session_id: str,
@@ -253,27 +406,33 @@ async def _finalize_done_turn(
     turn: dict,
     *,
     model: Optional[str],
+    outputs: tuple = (),
 ) -> dict:
-    """On done=true: register artifacts, generate clean summary, attach resources.
+    """On done=true: register manifest-declared artifacts and shape the
+    user-visible summary.
 
-    Resource registration runs whenever the turn signals completion, even when
-    the LLM left ``message`` empty (some skills emit a marker-only completion
-    after writing the deliverable to disk in earlier turns). The workspace
-    scan inside ``save_result`` is what actually picks up the files; ``message``
-    is only used to scrub inline paths from the prose.
+    The conversational outputs retry already ran inside ``_run_turn``
+    (see ``_collect_with_outputs_retry``); by the time we get here the
+    workspace is in its final state. This function just snapshots it
+    via ``save_result`` (manifest-driven) and surfaces any required
+    misses that survived the retry as response warnings.
     """
     if not turn.get("done"):
         return turn
 
     raw_msg = turn.get("message") or ""
-    sanitized_text, _ = storage.save_result(session_id, raw_msg, workspace_dir=workspace)
+    sanitized_text, save_summary = storage.save_result(
+        session_id, raw_msg, workspace_dir=workspace, outputs=list(outputs),
+    )
+
+    warnings: list[str] = [
+        f"missing_required_output:{name}" for name in save_summary.missing_required
+    ]
     resources = storage.list_session_resources(session_id)
 
     if sanitized_text.strip():
         summary = await generate_clean_summary(sanitized_text, model=model)
     else:
-        # Marker-only completion: synthesise a minimal user-visible message from
-        # the registered resources so the API response isn't empty.
         if resources:
             filenames = ", ".join(r["filename"] for r in resources)
             summary = f"工作流已完成。产出文件：{filenames}。"
@@ -284,6 +443,7 @@ async def _finalize_done_turn(
         **turn,
         "message": summary,
         "resources": resources,
+        "warnings": warnings,
     }
 
 
@@ -316,11 +476,12 @@ async def run_skill(
     workspace = _provision_workspace(session_id, project_name)
     options = csip.build_options(project_name, cwd_override=str(workspace))
     skill_prompt = csip.build_skill_prompt(skill_name, topic, str(workspace))
+    catalog = skill_prompt.catalog
 
     turn = await _run_turn(
         options=options,
         prompt=skill_prompt.prompt,
-        catalog=skill_prompt.catalog,
+        catalog=catalog,
         project_name=project_name,
         session_id=session_id,
     )
@@ -344,7 +505,9 @@ async def run_skill(
     })
 
     finalized = await _finalize_done_turn(
-        session_id, str(workspace), turn, model=getattr(options, "model", None),
+        session_id, str(workspace), turn,
+        model=getattr(options, "model", None),
+        outputs=catalog.outputs,
     )
     finalized["session_id"] = session_id
     logger.info(
@@ -371,8 +534,9 @@ async def chat(*, session_id: str, feedback: str) -> dict:
         raise ValueError(f"Session has no SDK resume id (run never produced one): {session_id}")
 
     workspace = meta.get("workspace_dir") or str(_workspace_for(session_id))
+    project_name = meta.get("project_name")
     options = csip.build_options(
-        meta.get("project_name"),
+        project_name,
         model=meta.get("model"),
         resume=sdk_session_id,
         cwd_override=workspace,
@@ -383,7 +547,7 @@ async def chat(*, session_id: str, feedback: str) -> dict:
         options=options,
         prompt=feedback,
         catalog=catalog,
-        project_name=meta.get("project_name"),
+        project_name=project_name,
         session_id=session_id,
     )
 
@@ -394,7 +558,9 @@ async def chat(*, session_id: str, feedback: str) -> dict:
     })
 
     finalized = await _finalize_done_turn(
-        session_id, workspace, turn, model=meta.get("model"),
+        session_id, workspace, turn,
+        model=meta.get("model"),
+        outputs=catalog.outputs,
     )
     finalized["session_id"] = session_id
     logger.info(

@@ -121,14 +121,12 @@ async def test_run_skill_marks_completed_status_when_done(monkeypatch, tmp_path,
 @pytest.mark.asyncio
 async def test_run_skill_finalizes_resources_even_when_message_empty(monkeypatch, tmp_path, tmp_results_dir):
     """Regression: marker-only completion (empty message) must still register
-    files dropped to workspace.
+    declared outputs that the skill wrote to ``workspace/output/``.
 
-    Trigger: datavibe Stage 6 — Claude writes ``final_report.md`` + ``output/
-    report.html`` via Bash, then on the next turn emits a ``status=completed``
-    marker with a near-empty prose body. Pre-fix, ``_finalize_done_turn``
-    skipped ``save_result`` because ``message`` was falsy, leaving the registry
-    empty and the API returning ``resources: []`` despite the workspace
-    containing the deliverable.
+    Manifest-driven semantics: only files declared in ``csip.outputs`` and
+    actually present under ``workspace/output/<name>`` are collected. The
+    skill's ``status=completed`` body can be empty — registration runs
+    regardless because it's driven by the manifest, not the prose.
     """
     collect_result = {
         "message": "",                       # ← empty body, marker-only turn
@@ -142,10 +140,37 @@ async def test_run_skill_finalizes_resources_even_when_message_empty(monkeypatch
 
     sid = sessions.new_session_id()
     workspace = tmp_path / sid / "workspace"
-    workspace.mkdir(parents=True)
-    (workspace / "final_report.md").write_text("# 最终报告\n详细内容。", encoding="utf-8")
-    (workspace / "output").mkdir()
-    (workspace / "output" / "report.html").write_text("<html></html>", encoding="utf-8")
+    skill_dir = workspace / ".claude" / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        """---
+name: demo
+description: test fixture
+csip:
+  mode: conversation
+  stages:
+    - id: final_report
+      label: Final
+  outputs:
+    - name: final_report.md
+      type: text/markdown
+      required: true
+    - name: report.html
+      type: text/html
+      required: true
+---
+
+# Demo skill body
+""",
+        encoding="utf-8",
+    )
+
+    output_dir = workspace / "output"
+    output_dir.mkdir(parents=True)
+    (output_dir / "final_report.md").write_text(
+        "# 最终报告\n详细内容。", encoding="utf-8",
+    )
+    (output_dir / "report.html").write_text("<html></html>", encoding="utf-8")
 
     monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner, "_provision_workspace", lambda sid, project: workspace)
@@ -154,26 +179,247 @@ async def test_run_skill_finalizes_resources_even_when_message_empty(monkeypatch
         return collect_result
 
     monkeypatch.setattr(runner, "collect_turn", _fake_collect)
-    # Don't actually call the summary LLM.
     monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="ignored"))
 
     result = await runner.run_skill(
         session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
     )
 
-    # Resources should be registered from workspace scan even with empty message.
     resources = result.get("resources") or []
     filenames = sorted(r["filename"] for r in resources)
-    assert "final_report.md" in filenames, (
-        f"final_report.md not registered despite living in workspace. "
-        f"resources: {resources}"
+    assert filenames == ["final_report.md", "report.html"], (
+        f"manifest-declared outputs not registered. resources: {resources}"
     )
-    assert "report.html" in filenames, (
-        f"output/report.html not registered. resources: {resources}"
-    )
-    # Synthesised fallback message must be non-empty (so API doesn't return "").
     assert result.get("message"), "fallback message should be non-empty"
     assert "完成" in result["message"]
+
+
+def _write_skill_with_outputs(workspace, *, outputs_block: str) -> None:
+    skill_dir = workspace / ".claude" / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: demo\n"
+        "description: test fixture\n"
+        "csip:\n"
+        "  mode: conversation\n"
+        "  stages:\n"
+        "    - id: final\n"
+        "      label: Final\n"
+        f"  outputs:\n{outputs_block}"
+        "---\n\n# body\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_skill_retries_once_when_required_output_missing(monkeypatch, tmp_path, tmp_results_dir):
+    """First turn declares done with required output absent → platform issues
+    one retry prompt; on retry the LLM writes the file and the response
+    surfaces no warnings."""
+    sid = sessions.new_session_id()
+    workspace = tmp_path / sid / "workspace"
+    workspace.mkdir(parents=True)
+    _write_skill_with_outputs(
+        workspace,
+        outputs_block="    - name: final_report.md\n      type: text/markdown\n",
+    )
+    (workspace / "output").mkdir(parents=True)
+
+    turns = iter([
+        {  # first turn — done but file missing
+            "message": "ready",
+            "skill_loaded": True,
+            "sdk_session_id": "sdk-1",
+            "session_state": {"status": "completed", "stage_id": "final"},
+            "done": True,
+            "duration_ms": 10,
+            "cost_usd": 0.001,
+        },
+        {  # retry turn — assistant writes the file then acknowledges
+            "message": "wrote it",
+            "skill_loaded": True,
+            "sdk_session_id": "sdk-1",
+            "session_state": {"status": "completed", "stage_id": "final"},
+            "done": True,
+            "duration_ms": 5,
+            "cost_usd": 0.0005,
+        },
+    ])
+
+    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner, "_provision_workspace", lambda s, p: workspace)
+    monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="summary"))
+
+    call_count = {"n": 0}
+
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+        call_count["n"] += 1
+        # Side-effect: between the first turn (which "completed" but with the
+        # file missing) and the second collect, the assistant writes the file.
+        if call_count["n"] == 2:
+            (workspace / "output" / "final_report.md").write_text("# final", encoding="utf-8")
+        return next(turns)
+
+    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
+
+    result = await runner.run_skill(
+        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+    )
+
+    assert call_count["n"] == 2, "expected exactly one retry collect"
+    assert result.get("warnings") == []
+    filenames = sorted(r["filename"] for r in result["resources"])
+    assert filenames == ["final_report.md"]
+
+
+@pytest.mark.asyncio
+async def test_run_skill_retries_in_conversation_when_output_empty(monkeypatch, tmp_path, tmp_results_dir):
+    """Format issue (empty file) triggers the same conversational retry as
+    missing files — the LLM gets a `[平台校验]` nudge on the same SDK
+    session and overwrites the empty file with real content."""
+    sid = sessions.new_session_id()
+    workspace = tmp_path / sid / "workspace"
+    workspace.mkdir(parents=True)
+    _write_skill_with_outputs(
+        workspace,
+        outputs_block="    - name: final_report.md\n      type: text/markdown\n",
+    )
+    out_dir = workspace / "output"
+    out_dir.mkdir(parents=True)
+    # Pre-populate an EMPTY file — exists but format_issue=empty.
+    (out_dir / "final_report.md").write_text("", encoding="utf-8")
+
+    completed_turn = {
+        "message": "ready",
+        "skill_loaded": True,
+        "sdk_session_id": "sdk-1",
+        "session_state": {"status": "completed", "stage_id": "final"},
+        "done": True,
+        "duration_ms": 10,
+        "cost_usd": 0.001,
+    }
+
+    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner, "_provision_workspace", lambda s, p: workspace)
+    monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="summary"))
+
+    call_count = {"n": 0}
+
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+        call_count["n"] += 1
+        if call_count["n"] == 2:
+            # Retry round: assistant overwrites the empty file with real content.
+            (out_dir / "final_report.md").write_text("# real report", encoding="utf-8")
+        return completed_turn
+
+    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
+
+    result = await runner.run_skill(
+        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+    )
+
+    assert call_count["n"] == 2, "platform should re-collect once after the retry nudge"
+    # The retry happened inside _run_turn (same SDK session), and on success
+    # there should be no warning surfaced to the client.
+    assert result.get("warnings") == []
+    filenames = sorted(r["filename"] for r in result["resources"])
+    assert filenames == ["final_report.md"]
+
+
+@pytest.mark.asyncio
+async def test_run_skill_retry_uses_same_pooled_client(monkeypatch, tmp_path, tmp_results_dir):
+    """Conversational retry must reuse the existing SDK client — that's the
+    contract that puts the corrective prompt in the same conversation, not
+    a new one. Asserts the cached client receives a second ``query`` call."""
+    sid = sessions.new_session_id()
+    workspace = tmp_path / sid / "workspace"
+    workspace.mkdir(parents=True)
+    _write_skill_with_outputs(
+        workspace,
+        outputs_block="    - name: final_report.md\n      type: text/markdown\n",
+    )
+    (workspace / "output").mkdir(parents=True)
+
+    completed_turn = {
+        "message": "ready",
+        "skill_loaded": True,
+        "sdk_session_id": "sdk-1",
+        "session_state": {"status": "completed", "stage_id": "final"},
+        "done": True,
+        "duration_ms": 10,
+        "cost_usd": 0.001,
+    }
+
+    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner, "_provision_workspace", lambda s, p: workspace)
+    monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="summary"))
+
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+        # Second call writes the file so retry succeeds.
+        if len(client.queries) == 2:
+            (workspace / "output" / "final_report.md").write_text("# ok", encoding="utf-8")
+        return completed_turn
+
+    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
+
+    await runner.run_skill(
+        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+    )
+
+    # Exactly one client was instantiated (no second connect for the retry)
+    # and it received TWO ``query`` calls — the original prompt and the
+    # ``[平台校验]`` corrective prompt.
+    assert len(_FakeClient.instances) == 1
+    queries = _FakeClient.instances[0].queries
+    assert len(queries) == 2
+    assert "[平台校验]" in queries[1]
+    assert "final_report.md" in queries[1]
+
+
+@pytest.mark.asyncio
+async def test_run_skill_degrades_to_warning_when_retry_still_missing(monkeypatch, tmp_path, tmp_results_dir):
+    """If the retry doesn't produce the file either, platform surfaces a
+    ``missing_required_output`` warning instead of blocking — one retry only."""
+    sid = sessions.new_session_id()
+    workspace = tmp_path / sid / "workspace"
+    workspace.mkdir(parents=True)
+    _write_skill_with_outputs(
+        workspace,
+        outputs_block="    - name: final_report.md\n      type: text/markdown\n",
+    )
+    (workspace / "output").mkdir(parents=True)
+
+    completed_turn = {
+        "message": "ready",
+        "skill_loaded": True,
+        "sdk_session_id": "sdk-1",
+        "session_state": {"status": "completed", "stage_id": "final"},
+        "done": True,
+        "duration_ms": 10,
+        "cost_usd": 0.001,
+    }
+
+    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner, "_provision_workspace", lambda s, p: workspace)
+    monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="summary"))
+
+    call_count = {"n": 0}
+
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+        call_count["n"] += 1
+        # File never gets written, even on retry.
+        return completed_turn
+
+    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
+
+    result = await runner.run_skill(
+        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+    )
+
+    assert call_count["n"] == 2, "platform should retry exactly once"
+    assert "missing_required_output:final_report.md" in result.get("warnings", [])
+    assert result["resources"] == []
 
 
 @pytest.mark.asyncio

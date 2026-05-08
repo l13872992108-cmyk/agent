@@ -224,8 +224,19 @@ def configure_logging(
 
 
 def configure_logging_from_env() -> None:
-    """Convenience: read ``LOG_LEVEL`` and ``LOG_DIR`` env vars and configure."""
+    """Convenience: read ``LOG_LEVEL`` and ``LOG_DIR`` env vars and configure.
+
+    Defaults to writing to ``./logs/agent.log`` (next to the audit log) so
+    operators have a single place to inspect. Set ``LOG_DIR=`` (empty) to
+    explicitly disable file logging — useful in unit tests where the
+    handler would clobber pytest's capture.
+    """
     level = os.environ.get("LOG_LEVEL", "INFO")
-    log_dir_str = os.environ.get("LOG_DIR", "")
-    log_dir = Path(log_dir_str) if log_dir_str else None
-    configure_logging(level=level, log_dir=log_dir)
+    log_dir_str = os.environ.get("LOG_DIR")
+    if log_dir_str is None:
+        log_dir: Path | None = Path("logs")
+    elif log_dir_str == "":
+        log_dir = None
+    else:
+        log_dir = Path(log_dir_str)
+    configure_logging(level=level, log_dir=log_dir, log_filename="agent.log")
