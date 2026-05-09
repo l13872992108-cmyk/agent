@@ -183,7 +183,7 @@ async def _call_online_search(query: str) -> str:
 
     start = time.monotonic()
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with httpx.AsyncClient(timeout=180.0) as client:
             resp = await client.post(
                 _DASHSCOPE_URL,
                 headers={
@@ -194,9 +194,38 @@ async def _call_online_search(query: str) -> str:
             )
             resp.raise_for_status()
             data = resp.json()
+    except httpx.HTTPStatusError as exc:
+        # Surface the actual provider error body — `str(HTTPStatusError)` is
+        # often empty when the API returns a structured JSON error (Aliyun
+        # DashScope's `{"code":"InvalidApiKey",...}` is the canonical case).
+        try:
+            err_detail = exc.response.text[:500]
+        except Exception:
+            err_detail = repr(exc)
+        if os.environ.get("ONLINE_SEARCH_BING_FALLBACK", "false").lower() in ("true", "1", "yes"):
+            logger.warning(
+                "[online-search] primary provider HTTP %s, falling back to Bing HTML search: %s",
+                exc.response.status_code, err_detail,
+            )
+            return await _fallback_html_search(query)
+        logger.warning(
+            "[online-search] primary provider HTTP %s (Bing fallback disabled): %s",
+            exc.response.status_code, err_detail,
+        )
+        return f"Error: search provider HTTP {exc.response.status_code}: {err_detail}"
     except Exception as exc:
-        logger.warning("[online-search] primary provider failed, falling back to Bing HTML search: %s", exc)
-        return await _fallback_html_search(query)
+        # Non-HTTP failures (timeout, connection refused, JSON parse, etc.).
+        if os.environ.get("ONLINE_SEARCH_BING_FALLBACK", "false").lower() in ("true", "1", "yes"):
+            logger.warning(
+                "[online-search] primary provider failed (%s), falling back to Bing HTML search: %s",
+                type(exc).__name__, exc,
+            )
+            return await _fallback_html_search(query)
+        logger.warning(
+            "[online-search] primary provider failed (%s, Bing fallback disabled): %s",
+            type(exc).__name__, exc,
+        )
+        return f"Error: search provider failed ({type(exc).__name__}): {exc}"
 
     elapsed_ms = (time.monotonic() - start) * 1000
 

@@ -78,3 +78,20 @@
 ## 工具
 
 - **YS 基础知识库**：用户提到"知识库"时，直接调用 `ysinsight-knowledge-qa` skill 查询，不要问用户也不要去文件系统搜索。
+
+## 路径规范（强制）
+
+**你的 cwd 已经是当前 session 的 workspace。**所有引用 `.claude/skills/...`、`output/...`、`scripts/...` 等路径时：
+
+- ✅ 用 `./.claude/skills/<name>/SKILL.md` 或 `.claude/skills/<name>/SKILL.md`（相对当前 cwd）
+- ❌ 永远不要写 `~/.claude/skills/...` 或 `/Users/.../.claude/skills/...`
+
+`~/.claude/` 指向**主机用户的** Claude Code 配置目录，**不是** workspace 里的 `.claude/`。Platform 的 sandbox 会拒绝任何对 `~/...`、`/Users/...` 等 workspace 之外的访问，写错路径会得到 `permissionDecision=deny`。
+
+读 skill 配置的正确写法：
+
+```
+✅ Read .claude/skills/ysinsight-knowledge-qa/SKILL.md
+❌ Read ~/.claude/skills/ysinsight-knowledge-qa/SKILL.md
+❌ Bash: cat ~/.claude/skills/ysinsight-knowledge-qa/SKILL.md
+```

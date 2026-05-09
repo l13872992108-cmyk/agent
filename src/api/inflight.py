@@ -118,3 +118,91 @@ def reset_for_tests() -> None:
     """Test-only: drop all entries without awaiting tasks. Production code
     must never call this."""
     _inflight.clear()
+    _inflight_streams.clear()
+    _thinking_channels.clear()
+
+
+# ---------------------------------------------------------------------------
+# Streaming variants
+#
+# Streaming turns don't expose an asyncio.Task to awaiters — instead each
+# subscriber attaches to an EventChannel that the producer writes to. The
+# verdict semantics (new / attach / conflict) match the batch path so the
+# route handler can share a single fingerprint check.
+# ---------------------------------------------------------------------------
+
+@dataclass
+class InFlightStreamTurn:
+    """Streaming counterpart of :class:`InFlightTurn`.
+
+    Holds the EventChannel that the producer publishes to. Caller is
+    responsible for ``release_stream`` once the producer has closed the
+    channel — there's no Task done-callback hook here.
+    """
+    channel: object  # api.chat.channel.EventChannel — fwd-typed to avoid cycle
+    prompt_fingerprint: str
+    started_at: float
+
+
+_inflight_streams: dict[str, InFlightStreamTurn] = {}
+_stream_lock = asyncio.Lock()
+
+
+async def acquire_stream(
+    session_id: str,
+    prompt_fingerprint: str,
+    channel_factory: Callable[[], object],
+) -> tuple[Verdict, InFlightStreamTurn]:
+    """Atomic check-or-register for a streaming turn.
+
+    Same verdicts as :func:`acquire`. The factory only runs on ``new``;
+    cleanup is the caller's job (``release_stream`` after channel close).
+    """
+    async with _stream_lock:
+        existing = _inflight_streams.get(session_id)
+        if existing is None:
+            ch = channel_factory()
+            entry = InFlightStreamTurn(
+                channel=ch,
+                prompt_fingerprint=prompt_fingerprint,
+                started_at=time.time(),
+            )
+            _inflight_streams[session_id] = entry
+            return ("new", entry)
+        if existing.prompt_fingerprint == prompt_fingerprint:
+            return ("attach", existing)
+        return ("conflict", existing)
+
+
+async def release_stream(session_id: str) -> None:
+    """Drop the stream entry once the channel has been closed."""
+    async with _stream_lock:
+        _inflight_streams.pop(session_id, None)
+
+
+def get_stream(session_id: str) -> InFlightStreamTurn | None:
+    """Lookup helper — used by HTTP layer to detect attach vs new."""
+    return _inflight_streams.get(session_id)
+
+
+# ---------------------------------------------------------------------------
+# Sidecar (thinking) channel registry
+#
+# Sidecar subscribers don't go through ``acquire_stream`` — they read from
+# whatever channel the producer registers here for the lifetime of one
+# main turn. Empty when no turn is in-flight (sidecar 404).
+# ---------------------------------------------------------------------------
+
+_thinking_channels: dict[str, object] = {}
+
+
+def register_thinking_channel(session_id: str, channel: object) -> None:
+    _thinking_channels[session_id] = channel
+
+
+def unregister_thinking_channel(session_id: str) -> None:
+    _thinking_channels.pop(session_id, None)
+
+
+def get_thinking_channel(session_id: str) -> object | None:
+    return _thinking_channels.get(session_id)

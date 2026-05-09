@@ -47,7 +47,7 @@ Canonical triage labels used as-is. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Single-context repo — one `CONTEXT.md` at repo root + `docs/adr/` for architectural decisions. See `docs/agents/domain.md`.
+Single-context repo — one `CONTEXT.md` at repo root + 设计决策溯源见 `docs/99.design-rationale.md`。
 
 
 **修改 `src/` 文件后，必须同步更新以下内容（无需用户提醒）。**

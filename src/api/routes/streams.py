@@ -1,0 +1,190 @@
+"""Streaming SSE endpoints — main /chat/stream + sidecar /thinking/stream.
+
+Both endpoints are gated by env flags so deployments can ship the change
+dark and enable them per environment:
+
+- ``STREAM_ENDPOINT_ENABLED`` controls ``POST /chat/stream``
+- ``STREAM_THINKING_SIDECAR_ENABLED`` controls ``GET /thinking/stream``
+
+When disabled, the route returns 404 (matches "endpoint does not exist"
+from a client's perspective).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from typing import AsyncIterator
+
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
+from slowapi import Limiter
+
+from .. import inflight, runner
+from .. import sessions as sessions_mod
+from ..chat.channel import EventChannel
+from ..chat.sse import encode_event
+from ..models import ChatRequest, SkillRunRequest
+from ._responses import http_error
+
+from _logging import get_logger, set_session
+
+log = get_logger("api.routes.streams")
+
+
+def _flag(name: str) -> bool:
+    return os.environ.get(name, "false").lower() in ("true", "1", "yes")
+
+
+def register(app: FastAPI, limiter: Limiter) -> None:
+
+    @app.post("/api/v1/sessions/{session_id}/chat/stream")
+    @limiter.limit("60/minute")
+    async def chat_stream_endpoint(
+        request: Request,
+        session_id: str,
+        req: ChatRequest,
+        lang: str = "zh",
+    ):
+        request_id = request.state.request_id
+        set_session(session_id)
+        if not _flag("STREAM_ENDPOINT_ENABLED"):
+            raise http_error(request_id, 404, "Streaming endpoint disabled")
+        if sessions_mod.get(session_id) is None:
+            raise http_error(request_id, 404, f"Session not found: {session_id}")
+
+        prompt_fp = inflight.fingerprint(req.feedback)
+        verdict, entry = await inflight.acquire_stream(
+            session_id, prompt_fp, EventChannel,
+        )
+        if verdict == "conflict":
+            raise http_error(
+                request_id, 409,
+                "Session has an in-flight stream with a different prompt. "
+                "Wait for it to complete or query GET /api/v1/sessions/{session_id}.",
+            )
+
+        # On 'new' kick off the producer; 'attach' shares the live channel.
+        if verdict == "new":
+            thinking_channel = EventChannel()
+            asyncio.create_task(runner._stream_producer(
+                session_id=session_id,
+                feedback=req.feedback,
+                lang=lang,
+                main_channel=entry.channel,
+                thinking_channel=thinking_channel,
+            ))
+
+        sub = entry.channel.subscribe()
+
+        async def _gen() -> AsyncIterator[bytes]:
+            event_id = 0
+            async for evt in sub:
+                event_id += 1
+                yield encode_event(
+                    event=evt["event"], id=str(event_id), data=evt["data"],
+                ).encode("utf-8")
+
+        return StreamingResponse(_gen(), media_type="text/event-stream")
+
+    @app.post(
+        "/api/v1/projects/{project_name}/conversations/{skill_name}/start/stream"
+    )
+    @limiter.limit("60/minute")
+    async def conversation_start_stream_endpoint(
+        request: Request,
+        project_name: str,
+        skill_name: str,
+        req: SkillRunRequest,
+        lang: str = "zh",
+    ):
+        """SSE-streaming counterpart of POST /conversations/{skill}/start.
+
+        Allocates a fresh ``session_id``, kicks off
+        ``runner._run_skill_stream_producer`` and returns the SSE event
+        stream. The first event is a synthetic ``session_id`` frame so
+        clients learn the session id before any turn-level events arrive.
+        """
+        request_id = request.state.request_id
+        if not _flag("STREAM_ENDPOINT_ENABLED"):
+            raise http_error(request_id, 404, "Streaming endpoint disabled")
+
+        session_id = sessions_mod.new_session_id()
+        set_session(session_id)
+
+        prompt_fp = inflight.fingerprint(req.topic)
+        verdict, entry = await inflight.acquire_stream(
+            session_id, prompt_fp, EventChannel,
+        )
+        # A freshly-allocated session_id can never collide; treat anything
+        # other than 'new' as a server-side bug rather than client conflict.
+        if verdict != "new":
+            raise http_error(
+                request_id, 500,
+                f"Unexpected inflight verdict for new session_id: {verdict}",
+            )
+
+        # Subscribe first (the channel drops events when nobody's
+        # listening), then publish the synthetic session_id frame so
+        # it's the first event delivered to the subscriber.
+        sub = entry.channel.subscribe()
+        await entry.channel.publish({
+            "event": "session_id",
+            "data": {"session_id": session_id},
+        })
+
+        thinking_channel = EventChannel()
+        asyncio.create_task(runner._run_skill_stream_producer(
+            session_id=session_id,
+            skill_name=skill_name,
+            topic=req.topic,
+            project_name=project_name,
+            lang=lang,
+            main_channel=entry.channel,
+            thinking_channel=thinking_channel,
+        ))
+
+        async def _gen() -> AsyncIterator[bytes]:
+            event_id = 0
+            async for evt in sub:
+                event_id += 1
+                yield encode_event(
+                    event=evt["event"], id=str(event_id), data=evt["data"],
+                ).encode("utf-8")
+
+        return StreamingResponse(_gen(), media_type="text/event-stream")
+
+    @app.get("/api/v1/sessions/{session_id}/thinking/stream")
+    @limiter.limit("60/minute")
+    async def thinking_stream_endpoint(
+        request: Request, session_id: str, lang: str = "zh",
+    ):
+        request_id = request.state.request_id
+        set_session(session_id)
+        if not _flag("STREAM_THINKING_SIDECAR_ENABLED"):
+            raise http_error(request_id, 404, "Thinking sidecar disabled")
+        if sessions_mod.get(session_id) is None:
+            raise http_error(request_id, 404, f"Session not found: {session_id}")
+        channel = inflight.get_thinking_channel(session_id)
+        if channel is None:
+            raise http_error(
+                request_id, 404,
+                "No in-flight turn for this session — sidecar has nothing to "
+                "stream. Start a /chat/stream first.",
+            )
+
+        sub = channel.subscribe()
+
+        async def _gen() -> AsyncIterator[bytes]:
+            event_id = 0
+            async for evt in sub:
+                event_id += 1
+                yield encode_event(
+                    event=evt["event"], id=str(event_id), data=evt["data"],
+                ).encode("utf-8")
+            event_id += 1
+            yield encode_event(
+                event="done", id=str(event_id), data={},
+            ).encode("utf-8")
+
+        return StreamingResponse(_gen(), media_type="text/event-stream")

@@ -134,6 +134,25 @@ class AsyncContinueResponse(BaseModel):
     status: str = Field(default="queued")
 
 
+class InterruptResponse(BaseModel):
+    """Result of POST /sessions/{id}/interrupt.
+
+    Two flags so callers can distinguish between "graceful SDK-level stop took
+    effect" vs "we had to fall back to task cancellation". In normal flow both
+    are ``true`` for an actually-running turn, both ``false`` for an idle
+    session — neither outcome is an error, just an observation.
+    """
+    session_id: str
+    client_interrupted: bool = Field(
+        default=False,
+        description="True when the pooled SDK client received the graceful interrupt signal.",
+    )
+    task_cancelled: bool = Field(
+        default=False,
+        description="True when an inflight asyncio task was cancelled.",
+    )
+
+
 class AsyncStatusResponse(BaseModel):
     session_id: str
     skill_name: Optional[str] = None

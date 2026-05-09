@@ -17,6 +17,7 @@ from ..models import (
     AsyncStatusResponse,
     ChatRequest,
     ChatResponse,
+    InterruptResponse,
 )
 from ._responses import http_error, to_chat_response
 
@@ -126,6 +127,39 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             async_result=async_status.get("result"),
             async_error=async_status.get("error"),
         )
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/interrupt",
+        response_model=InterruptResponse,
+    )
+    @limiter.limit("60/minute")
+    async def interrupt_session_endpoint(request: Request, session_id: str):
+        """Cancel the in-flight turn without closing the session.
+
+        Synchronous: blocks until the SDK-level interrupt is sent AND the
+        inflight task has unwound (or a 5s safety timeout fires). When this
+        endpoint returns, the next ``/chat`` or ``/continue`` is safe to
+        send — the session resumes via SDK ``resume=`` from the last
+        persisted turn; the cancelled turn is dropped, not committed.
+
+        Use case: user sent a message, the LLM is still working, user wants
+        to stop and re-input. Unlike ``DELETE /sessions/{id}`` which closes
+        the session entirely, this leaves the session alive.
+
+        Idempotent on idle sessions — both flags come back ``false``, status
+        200, no error. That makes a "click stop" UI safe to wire to this
+        endpoint without state checks on the caller.
+        """
+        request_id = request.state.request_id
+        set_session(session_id)
+        if sessions_mod.get(session_id) is None:
+            raise http_error(request_id, 404, f"Session not found: {session_id}")
+        result = await runner.interrupt_turn(session_id)
+        log.info(
+            "session interrupted client=%s task=%s",
+            result["client_interrupted"], result["task_cancelled"],
+        )
+        return InterruptResponse(session_id=session_id, **result)
 
     @app.delete("/api/v1/sessions/{session_id}")
     @limiter.limit("100/minute")

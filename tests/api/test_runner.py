@@ -26,6 +26,12 @@ class _FakeClient:
     async def connect(self): self.connected = True
     async def disconnect(self): self.disconnected = True
     async def query(self, prompt: str): self.queries.append(prompt)
+    interrupt_calls: int = 0
+    interrupt_raises: Exception | None = None
+    async def interrupt(self):
+        type(self).interrupt_calls += 1
+        if type(self).interrupt_raises is not None:
+            raise type(self).interrupt_raises
 
     def receive_response(self): raise NotImplementedError
 
@@ -33,6 +39,8 @@ class _FakeClient:
 @pytest.fixture(autouse=True)
 def _reset_fake_clients():
     _FakeClient.instances.clear()
+    _FakeClient.interrupt_calls = 0
+    _FakeClient.interrupt_raises = None
     runner._pool.clear()
     runner._pool_last_use.clear()
     runner._in_use.clear()
@@ -832,3 +840,77 @@ async def test_pool_in_use_set_cleared_after_failed_turn(monkeypatch, tmp_path):
             session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
         )
     assert sid not in runner._in_use, "_in_use leaked after exception"
+
+
+# ---------------------------------------------------------------------------
+# Interrupt
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_interrupt_idle_session_is_noop(monkeypatch, tmp_path):
+    """Interrupting a session with no in-flight turn returns both flags False —
+    not an error. Lets a "click stop" UI fire without checking state first."""
+    sid = sessions.new_session_id()
+    result = await runner.interrupt_turn(sid)
+    assert result == {"client_interrupted": False, "task_cancelled": False}
+
+
+@pytest.mark.asyncio
+async def test_interrupt_calls_pooled_client(monkeypatch, tmp_path):
+    """When a pooled client exists, interrupt_turn calls client.interrupt()."""
+    sid = sessions.new_session_id()
+    fake = _FakeClient(options=None)
+    runner._pool[sid] = fake
+
+    result = await runner.interrupt_turn(sid)
+    assert _FakeClient.interrupt_calls == 1
+    assert result["client_interrupted"] is True
+    assert result["task_cancelled"] is False  # no inflight task registered
+
+
+@pytest.mark.asyncio
+async def test_interrupt_swallows_client_failure(monkeypatch, tmp_path):
+    """If client.interrupt() raises (e.g. stream already closed), interrupt_turn
+    must NOT propagate — falls back to task cancellation, returns the flag."""
+    sid = sessions.new_session_id()
+    fake = _FakeClient(options=None)
+    _FakeClient.interrupt_raises = RuntimeError("stream closed")
+    runner._pool[sid] = fake
+
+    result = await runner.interrupt_turn(sid)
+    assert result["client_interrupted"] is False  # call raised, flag stays False
+    assert _FakeClient.interrupt_calls == 1  # but call was attempted
+
+
+@pytest.mark.asyncio
+async def test_interrupt_cancels_inflight_task(monkeypatch, tmp_path):
+    """When inflight has a registered task, interrupt cancels it and waits for
+    unwind so async_status=cancelled is persisted before the endpoint returns."""
+    from api import inflight
+
+    sid = sessions.new_session_id()
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def _slow_turn():
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    task = asyncio.create_task(_slow_turn())
+    # Hand-craft an inflight entry — bypasses acquire's lock for the test
+    import time
+    inflight._inflight[sid] = inflight.InFlightTurn(
+        prompt_fingerprint="x" * 40, task=task, started_at=time.monotonic(),
+    )
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    result = await runner.interrupt_turn(sid)
+
+    assert result["task_cancelled"] is True
+    assert cancelled.is_set(), "task did not actually unwind"
+    assert task.done()
+    inflight._inflight.pop(sid, None)

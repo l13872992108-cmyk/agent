@@ -189,7 +189,7 @@ csip:
 
 **目标：** 把已确认的网络假设翻译成自然语言问题，调用 `ysinsight-knowledge-qa` 查询 YS 内部社媒知识库，拿回原始内容后交给 Stage 4 分析。
 
-**调用方式：** `ysinsight-knowledge-qa` 通过 Bash 调用其打包脚本。完整规范见 `.claude/skills/ysinsight-knowledge-qa/SKILL.md`，要点：
+**调用方式：** `ysinsight-knowledge-qa` 通过 Bash 调用其打包脚本。完整规范见 **当前 workspace 内的** `./.claude/skills/ysinsight-knowledge-qa/SKILL.md`（**不是** `~/.claude/skills/`，那是用户自己电脑上的 Claude Code 配置，平台 sandbox 内被屏蔽，访问会被拒）。要点：
 
 - 走语义匹配，不是关键词检索；问题质量决定召回质量
 - **Merge over split**：一个假设方向用一句合并问题（覆盖场景/情绪/决策），不要拆成 3 句单独发
@@ -227,7 +227,7 @@ csip:
 
 ### Step B：调用 ysinsight-knowledge-qa 执行查询
 
-**调用规范的权威源是 `.claude/skills/ysinsight-knowledge-qa/SKILL.md`**——首次调用前用 Read 工具读它，里面有 literal 命令、参数、Exit Code、并发上限、NEVER 列表。**不要凭印象写命令**（之前踩过：LLM 写 wrapper、用 `python3 -c`、漏 `--database` 参数都是因为没读 KB SKILL.md）。
+**调用规范的权威源是 workspace 内的 `./.claude/skills/ysinsight-knowledge-qa/SKILL.md`**——首次调用前用 `Read` 工具读它（路径必须以 `./` 或 `.claude/...` 开头，cwd 已经是 workspace；**不要写 `~/.claude/skills/...`**，那个路径指向用户主机，sandbox 拒绝访问）。里面有 literal 命令、参数、Exit Code、并发上限、NEVER 列表。**不要凭印象写命令**（之前踩过：LLM 写 wrapper、用 `python3 -c`、漏 `--database` 参数都是因为没读 KB SKILL.md）。
 
 datavibe 这边只声明 KB 调用的业务参数：
 

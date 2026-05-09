@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from slowapi import Limiter
 
-from . import health, resources, sessions, skills
+from . import health, resources, sessions, skills, streams
 
 
 def register_routes(app: FastAPI, limiter: Limiter) -> None:
@@ -14,3 +14,4 @@ def register_routes(app: FastAPI, limiter: Limiter) -> None:
     skills.register(app, limiter)
     sessions.register(app, limiter)
     resources.register(app, limiter)
+    streams.register(app, limiter)

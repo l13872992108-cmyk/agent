@@ -24,6 +24,7 @@ from .guard import (
     make_hook_protect_writes,
 )
 from .sanitize import sanitize_text, scan_output_patterns
+from .streaming_sanitizer import StreamingSanitizer
 
 __all__ = [
     "PromptInjectionError",
@@ -43,4 +44,5 @@ __all__ = [
     "make_hook_protect_writes",
     "sanitize_text",
     "scan_output_patterns",
+    "StreamingSanitizer",
 ]
