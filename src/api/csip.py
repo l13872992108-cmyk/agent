@@ -12,10 +12,7 @@ from typing import Optional, Union
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from claude_agent_sdk import ClaudeAgentOptions
-
 from _logging import get_logger
-from config import build_agent_options
 
 logger = get_logger(__name__)
 
@@ -233,10 +230,22 @@ _FRONTMATTER_END_RE = re.compile(r"^---\n.*?\n---\n", re.DOTALL)
 
 
 def _parse_frontmatter(content: str) -> dict:
+    """Extract and parse the YAML frontmatter block.
+
+    Returns an empty dict for any of: no frontmatter present, malformed
+    YAML, YAML that parses to a non-mapping (list / scalar). Never raises —
+    a broken skill must not crash the platform; the caller (``validate_*``)
+    treats empty as "skip CSIP for this skill".
+    """
     match = _FRONTMATTER_RE.match(content)
     if not match:
         return {}
-    return yaml.safe_load(match.group(1)) or {}
+    try:
+        parsed = yaml.safe_load(match.group(1))
+    except yaml.YAMLError as exc:
+        logger.warning("[csip] frontmatter YAML parse failed: %s", exc)
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def validate_skill_frontmatter(content: str) -> Optional[SkillFrontmatter]:
@@ -518,10 +527,16 @@ def _format_marker_quick_reference(stages: list[dict]) -> str:
 
 @dataclass
 class SkillPrompt:
-    """Output of prompt construction: text to send + label catalog for response shaping."""
+    """Output of prompt construction: text to send + label catalog for response shaping.
+
+    ``raw_content`` is the full ``SKILL.md`` file (empty when the manifest
+    is missing) — surfaced so callers can hand it to
+    ``security.register_skill_content`` for per-session output scrubbing.
+    """
 
     prompt: str
     catalog: StageCatalog
+    raw_content: str = ""
 
 
 def _load_skill(
@@ -548,10 +563,17 @@ def build_skill_prompt(skill_name: str, topic: str, workspace_dir: str) -> Skill
     """
     loaded = _load_skill(skill_name, workspace_dir)
     if loaded is None:
-        return SkillPrompt(prompt=f"Use the {skill_name} skill to: {topic}", catalog=_empty_catalog())
+        return SkillPrompt(
+            prompt=f"Use the {skill_name} skill to: {topic}",
+            catalog=_empty_catalog(),
+        )
     content, stages, outputs = loaded
     if not stages:
-        return SkillPrompt(prompt=f"Use the {skill_name} skill to: {topic}", catalog=_empty_catalog())
+        return SkillPrompt(
+            prompt=f"Use the {skill_name} skill to: {topic}",
+            catalog=_empty_catalog(),
+            raw_content=content,
+        )
 
     manifest = _STAGE_MANIFEST_TEMPLATE.format(
         skill_name=skill_name,
@@ -561,7 +583,25 @@ def build_skill_prompt(skill_name: str, topic: str, workspace_dir: str) -> Skill
     )
     body = _extract_body(content)
     prompt = f"{manifest}\n\n{body}\n\nUse the {skill_name} skill to: {topic}"
-    return SkillPrompt(prompt=prompt, catalog=build_catalog(stages, outputs))
+    return SkillPrompt(
+        prompt=prompt,
+        catalog=build_catalog(stages, outputs),
+        raw_content=content,
+    )
+
+
+def read_skill_raw(skill_name: str, workspace_dir: str) -> str:
+    """Return the raw ``SKILL.md`` content for ``skill_name`` (empty
+    string when the file is missing).
+
+    Used by the continued-chat producer to refresh the per-session skill
+    fingerprint without rebuilding the full prompt+catalog (which is only
+    needed on the first turn).
+    """
+    skill_path = Path(workspace_dir) / ".claude" / "skills" / skill_name / "SKILL.md"
+    if not skill_path.exists():
+        return ""
+    return skill_path.read_text(encoding="utf-8")
 
 
 def load_catalog(skill_name: str, workspace_dir: str) -> StageCatalog:
@@ -583,20 +623,12 @@ def load_catalog(skill_name: str, workspace_dir: str) -> StageCatalog:
 
 
 # ---------------------------------------------------------------------------
-# Agent options
+# Agent options — moved to ``api.sdk_options``
 # ---------------------------------------------------------------------------
+#
+# ``build_options`` previously lived here, but it's an SDK transport
+# concern (``ClaudeAgentOptions`` factory), not CSIP grammar. Re-exported
+# from ``api.sdk_options`` so existing callers (`csip.build_options(...)`)
+# keep working; new code should import from ``api.sdk_options``.
 
-def build_options(
-    project_name: Optional[str],
-    *,
-    model: Optional[str] = None,
-    resume: Optional[str] = None,
-    cwd_override: Optional[str] = None,
-) -> ClaudeAgentOptions:
-    """Wrap config.build_agent_options for callers that don't need MCP injection."""
-    return build_agent_options(
-        project_name=project_name,
-        model=model,
-        resume=resume,
-        cwd_override=cwd_override,
-    )
+from .sdk_options import build_options  # noqa: E402,F401  (back-compat re-export)

@@ -86,7 +86,7 @@ def client() -> TestClient:
 @pytest.fixture
 def tmp_results_dir(tmp_path, monkeypatch):
     """Redirect RESULTS_DIR / REGISTRY_FILE to a temp directory."""
-    from api import results as results_mod
+    from api.storage import cleanup as results_mod
     from api.storage import registry as registry_mod
 
     results = tmp_path / "results"

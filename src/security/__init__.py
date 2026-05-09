@@ -23,12 +23,19 @@ from .guard import (
     make_hook_protect_sensitive_files,
     make_hook_protect_writes,
 )
+from .grounding import find_missing_kb_files
 from .sanitize import sanitize_text, scan_output_patterns
+from .skill_registry import (
+    register_skill_content,
+    scrub_skill_text,
+    unregister_skill_content,
+)
 from .streaming_sanitizer import StreamingSanitizer
 
 __all__ = [
     "PromptInjectionError",
     "check_prompt_injection",
+    "find_missing_kb_files",
     "get_audit_logger",
     "hook_audit_post_tool",
     "hook_audit_pre_tool",
@@ -42,7 +49,10 @@ __all__ = [
     "make_hook_bash_policy",
     "make_hook_protect_sensitive_files",
     "make_hook_protect_writes",
+    "register_skill_content",
     "sanitize_text",
     "scan_output_patterns",
+    "scrub_skill_text",
     "StreamingSanitizer",
+    "unregister_skill_content",
 ]

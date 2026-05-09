@@ -17,7 +17,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from . import results as results_mod
+from .storage import cleanup as results_mod
 
 
 # Module-level so tests can monkeypatch ``_db.DB_FILE`` to a tmp path.

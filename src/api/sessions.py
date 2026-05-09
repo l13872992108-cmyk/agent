@@ -33,7 +33,7 @@ from typing import Any, Optional
 from _logging import get_logger
 
 from . import _db
-from . import results as results_mod
+from .storage import cleanup as results_mod
 
 logger = get_logger(__name__)
 

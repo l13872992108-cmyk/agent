@@ -1,19 +1,30 @@
 """Output sanitisation — defense-in-depth path scrubbing + exit-side scan.
 
-The skill prompt explicitly tells the LLM not to leak absolute paths into
-``message``. This module is the safety net: any absolute path that *did* end
-up in the prose gets rewritten to a placeholder before the response leaves
-the API. Covered prefix families:
+The skill prompt explicitly tells the LLM not to leak absolute paths or
+secrets into ``message``. This module is the safety net: anything that
+slipped through gets rewritten to a placeholder before the response
+leaves the API.
 
-- The platform's ``results/`` directory (per-session workspace + output)
-- Anything under the repo root (could expose internal layout)
-- macOS / Linux home directories (``/Users/<user>/...`` / ``/home/<user>/...``)
-- Tilde-style home references (``~/...``)
-- Privileged system paths (``/etc/...``, ``/var/...``, ``/private/...``)
-- Container app dir (``/app/...``) for Docker deployments
+Covered families:
 
-Path-like substrings ending at whitespace, quotes, or shell metacharacters
-are matched conservatively — we don't try to parse them, just redact.
+- **Filesystem paths** → ``[结果文件]``
+  - The platform's ``results/`` directory (per-session workspace + output)
+  - Anything under the repo root (could expose internal layout)
+  - macOS / Linux home directories (``/Users/<user>/...`` / ``/home/<user>/...``)
+  - Tilde-style home references (``~/...``)
+  - Privileged system paths (``/etc/...``, ``/var/...``, ``/private/...``)
+  - Container app dir (``/app/...``) for Docker deployments
+- **URLs containing IP literals** → ``[URL]``  (internal service endpoints
+  like ``http://10.0.0.1/api`` or ``http://8.166.112.153/knowledge-engine``)
+- **Bearer tokens** → ``Bearer [REDACTED]``
+- **JWTs** (any ``eyJ...`` triple-segment token) → ``[REDACTED]``
+- **Labeled secret values** — ``token`` / ``api_key`` / ``password`` / ``secret``
+  / ``access_key`` / ``auth_token`` (and dash/underscore variants) followed
+  by ``=``, ``:``, or quoted ``is "..."`` → key+separator preserved, value
+  replaced with ``[REDACTED]``
+
+Match boundaries are conservative — we stop at whitespace, quotes, or
+shell metacharacters rather than trying to parse the surrounding prose.
 
 ``scan_output_patterns`` is the exit-side companion to the entry guard in
 ``guard.check_prompt_injection``. It scans the user-visible text against the
@@ -26,9 +37,15 @@ warnings, never mutate the text.
 from __future__ import annotations
 
 import re
+from typing import Callable, Union
 
 from .audit import get_audit_logger
 from .constants import OUTPUT_PATTERNS, PROJECT_ROOT
+from .skill_registry import scrub_skill_text
+
+# ---------------------------------------------------------------------------
+# Filesystem path families
+# ---------------------------------------------------------------------------
 
 # Common terminator class for path matches: stop at whitespace, quotes,
 # angle brackets, pipes, asterisks, question marks. Backticks and parens
@@ -53,31 +70,113 @@ _ETC_RE = re.compile(r"(?:/private)?/etc/" + _PATH_TAIL)
 _VAR_RE = re.compile(r"(?:/private)?/var/" + _PATH_TAIL)
 _APP_RE = re.compile(r"(?<![A-Za-z0-9_])/app/" + _PATH_TAIL)
 
-_PLACEHOLDER = "[结果文件]"
+_PATH_PLACEHOLDER = "[结果文件]"
 
-# Order matters: scrub the most specific (results/) first so the result_path
-# placeholder isn't itself eaten by the broader REPO_ROOT regex.
-_REGEXES = (
-    _RESULTS_PATH_RE,
-    _REPO_ROOT_PATH_RE,
-    _USERS_HOME_RE,
-    _LINUX_HOME_RE,
-    _TILDE_HOME_RE,
-    _ETC_RE,
-    _VAR_RE,
-    _APP_RE,
+# ---------------------------------------------------------------------------
+# URLs / tokens / secrets
+# ---------------------------------------------------------------------------
+
+# URL whose host is an IPv4 literal — almost always an internal service
+# endpoint that shouldn't appear in user-visible prose. Public URLs with
+# DNS names are intentionally left alone (legitimate documentation links).
+#
+# The path/query terminator class differs from ``_PATH_TAIL``: URLs need
+# ``?`` and ``&`` (query separators) and ``;`` (matrix params) to be
+# *included* in the match, but should still stop at prose punctuation
+# (comma, parens, brackets, quotes, whitespace).
+_URL_WITH_IP_RE = re.compile(
+    r"https?://"
+    r"(?:\d{1,3}\.){3}\d{1,3}"
+    r"(?::\d+)?"
+    r"(?:/[^\s'\"<>|`(){}\[\],]*)?"
+)
+
+# JWT: ``eyJ`` (base64 of ``{"``) followed by three dot-separated segments.
+# High-specificity — won't false-positive on UUIDs, hashes, or random IDs.
+_JWT_RE = re.compile(
+    r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b"
+)
+
+# ``Bearer <something>`` in HTTP-auth-style prose.
+_BEARER_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]+")
+
+# ``key = value`` / ``key: value`` / ``"key": "value"`` — preserves the key
+# and separator so the prose still reads naturally; only the value is
+# replaced. ``\[`` is in the value exclusion set so ``[REDACTED]`` doesn't
+# match itself on a re-run (idempotency).
+_SECRET_KEY_ALTERNATION = (
+    r"token|api[_-]?key|password|passwd|secret"
+    r"|access[_-]?key|auth[_-]?token|client[_-]?secret"
+)
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?i)"
+    r"\b(?P<key>" + _SECRET_KEY_ALTERNATION + r")\b"
+    r"(?P<close_q>[\"']?)"
+    r"(?P<sep>\s*[:=]\s*)"
+    r"(?P<open_q>[\"'`]?)"
+    r"(?P<val>[^\s\"'`,;)\]\[]+)"
+)
+
+# ``the token is "value"`` form — requires quotes around the value to avoid
+# false-positives on prose like "the password is required".
+_SECRET_IS_QUOTED_RE = re.compile(
+    r"(?i)"
+    r"\b(?P<key>" + _SECRET_KEY_ALTERNATION + r")"
+    r"\s+is\s+"
+    r"(?P<q>[\"'`])"
+    r"(?P<val>[^\"'`\n]+)"
+    r"(?P=q)"
+)
+
+
+def _redact_assign(m: "re.Match[str]") -> str:
+    return f"{m['key']}{m['close_q']}{m['sep']}{m['open_q']}[REDACTED]"
+
+
+def _redact_is_quoted(m: "re.Match[str]") -> str:
+    return f"{m['key']} is {m['q']}[REDACTED]{m['q']}"
+
+
+# Order: most specific first.
+#  1. JWT — captures structured tokens before generic key=val gets to them.
+#  2. URL-with-IP — replaces the whole URL (including any embedded path)
+#     before path families run, so we don't end up with ``http://1.2.3.4[结果文件]``.
+#  3. Path families.
+#  4. Bearer / secret-assignment / secret-is-quoted last — they only act
+#     on what survives.
+_Replacement = Union[str, Callable[["re.Match[str]"], str]]
+_RULES: tuple[tuple["re.Pattern[str]", _Replacement], ...] = (
+    (_JWT_RE, "[REDACTED]"),
+    (_URL_WITH_IP_RE, "[URL]"),
+    (_RESULTS_PATH_RE, _PATH_PLACEHOLDER),
+    (_REPO_ROOT_PATH_RE, _PATH_PLACEHOLDER),
+    (_USERS_HOME_RE, _PATH_PLACEHOLDER),
+    (_LINUX_HOME_RE, _PATH_PLACEHOLDER),
+    (_TILDE_HOME_RE, _PATH_PLACEHOLDER),
+    (_ETC_RE, _PATH_PLACEHOLDER),
+    (_VAR_RE, _PATH_PLACEHOLDER),
+    (_APP_RE, _PATH_PLACEHOLDER),
+    (_BEARER_RE, "Bearer [REDACTED]"),
+    (_SECRET_ASSIGN_RE, _redact_assign),
+    (_SECRET_IS_QUOTED_RE, _redact_is_quoted),
 )
 
 
 def sanitize_text(text: str) -> str:
-    """Replace absolute filesystem paths with the placeholder ``[结果文件]``.
+    """Replace absolute paths, IP-literal URLs, labeled secret values, and
+    any verbatim ``SKILL.md`` content registered against the active session
+    with redaction placeholders.
 
-    Idempotent: running twice produces the same output.
+    Idempotent: running twice produces the same output. The skill-content
+    scrub uses the logging contextvar (``_logging.current_session``) to
+    look up which session is "active" — outside any session context the
+    skill scrub is a no-op.
     """
     if not text:
         return text
-    for pattern in _REGEXES:
-        text = pattern.sub(_PLACEHOLDER, text)
+    for pattern, replacement in _RULES:
+        text = pattern.sub(replacement, text)
+    text = scrub_skill_text(text)
     return text
 
 

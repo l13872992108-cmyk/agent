@@ -39,7 +39,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from security import sanitize_text, scan_output_patterns
+from security import StreamingSanitizer, sanitize_text, scan_output_patterns
 
 from _logging import get_logger
 
@@ -50,6 +50,11 @@ logger = get_logger(__name__)
 
 _MAIN = "main"
 _THINKING = "thinking"
+
+# Sliding-window size for the text path scrub. Sized to comfortably exceed
+# any plausible absolute path the model would reference (PATH_MAX is 4 KiB
+# but real ``/Users/...`` references rarely exceed a few hundred chars).
+_TEXT_SANITIZER_WINDOW = 1024
 
 
 def _now_iso() -> str:
@@ -63,6 +68,12 @@ def _chunks(text: str, n: int) -> list[str]:
 
 
 def _sanitize(raw: str, *, source: str) -> str:
+    """Block-granularity sanitize used for thinking content.
+
+    Thinking blocks are not split mid-sentence by the SDK and the sidecar
+    optimises for low-latency display, so the cross-block path-leak risk
+    that motivates the streaming sanitizer for ``text`` doesn't apply.
+    """
     cleaned = sanitize_text(raw)
     scan_output_patterns(cleaned, source=source)
     return cleaned
@@ -74,8 +85,15 @@ async def stream_turn(
     *,
     timeout: int,
     lang: str = "zh",
+    raw_text_sink: list[str] | None = None,
 ) -> AsyncIterator[tuple[str, dict]]:
-    """Drain one ``client.receive_response()`` cycle as SSE event tuples."""
+    """Drain one ``client.receive_response()`` cycle as SSE event tuples.
+
+    ``raw_text_sink``, when supplied, accumulates the *pre-sanitize* text
+    blocks (markers stripped from the final block) so callers can run
+    end-of-turn checks like grounding against the model's true output
+    rather than the redacted wire view.
+    """
 
     turn_id = uuid.uuid4().hex
     yield _MAIN, {
@@ -91,6 +109,9 @@ async def stream_turn(
     last_phase: str | None = None
     text_flush = int(os.environ.get("STREAM_TEXT_BLOCK_FLUSH_CHARS", "512"))
     thinking_flush = int(os.environ.get("STREAM_THINKING_BLOCK_FLUSH_CHARS", "512"))
+    text_sanitizer = StreamingSanitizer(
+        window=_TEXT_SANITIZER_WINDOW, source="stream-text",
+    )
 
     def _phase_evt(new_phase: str):
         nonlocal last_phase
@@ -115,9 +136,14 @@ async def stream_turn(
                 if isinstance(block, TextBlock):
                     if pending_text is not None:
                         # The previously held text block is now confirmed
-                        # not to be the last one — emit it cleanly.
-                        cleaned = _sanitize(pending_text, source="stream-text")
-                        for chunk in _chunks(cleaned, text_flush):
+                        # not to be the last one — feed it through the
+                        # sliding-window sanitizer so a path string that
+                        # straddles this block and the next is still
+                        # caught when the next block's text arrives.
+                        if raw_text_sink is not None:
+                            raw_text_sink.append(pending_text)
+                        emitted = text_sanitizer.feed(pending_text)
+                        for chunk in _chunks(emitted, text_flush):
                             yield _MAIN, {
                                 "event": "text_chunk",
                                 "data": {"text": chunk},
@@ -173,12 +199,27 @@ async def stream_turn(
             state = parsed
         body = strip_markers(pending_text)
         if body:
-            cleaned = _sanitize(body, source="stream-text")
-            for chunk in _chunks(cleaned, text_flush):
-                yield _MAIN, {
-                    "event": "text_chunk",
-                    "data": {"text": chunk},
-                }
+            if raw_text_sink is not None:
+                raw_text_sink.append(body)
+            tail = text_sanitizer.feed(body) + text_sanitizer.flush()
+        else:
+            # Final block was just the marker — drain any tail held over
+            # from prior blocks so it still ships to the client.
+            tail = text_sanitizer.flush()
+        for chunk in _chunks(tail, text_flush):
+            yield _MAIN, {
+                "event": "text_chunk",
+                "data": {"text": chunk},
+            }
+    else:
+        # No text blocks at all — still drain in case prior feeds left
+        # bytes in the buffer (defensive; should be empty here).
+        tail = text_sanitizer.flush()
+        for chunk in _chunks(tail, text_flush):
+            yield _MAIN, {
+                "event": "text_chunk",
+                "data": {"text": chunk},
+            }
 
     pe = _phase_evt("finalizing")
     if pe:

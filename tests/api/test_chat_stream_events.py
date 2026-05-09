@@ -269,6 +269,97 @@ async def test_path_in_text_is_sanitized():
     assert "/Users/alice/secret.txt" not in full
 
 
+async def test_path_split_across_text_blocks_is_still_scrubbed():
+    """Sliding-window sanitizer catches a path string whose prefix lands in
+    one TextBlock and suffix lands in the next — block-granularity
+    sanitize would have leaked it."""
+    client = _FakeClient([[
+        _FakeAssistantMessage([
+            _FakeTextBlock("first half /Users/al"),
+            _FakeTextBlock(
+                "ice/secret.txt\n[STATE: stage=s1 status=completed user_action=none]"
+            ),
+        ]),
+        _FakeResultMessage(),
+    ]])
+    events = await _drain(client)()
+    full = "".join(
+        e["data"]["text"] for ch, e in events if e["event"] == "text_chunk"
+    )
+    assert "/Users/alice/secret.txt" not in full
+    assert "[结果文件]" in full
+
+
+async def test_raw_text_sink_collects_pre_sanitize_text():
+    """``raw_text_sink`` lets the producer run grounding on the model's
+    real output, not the redacted wire view."""
+    sink: list[str] = []
+    client = _FakeClient([[
+        _FakeAssistantMessage([
+            _FakeTextBlock("part one "),
+            _FakeTextBlock(
+                "see /Users/alice/x.md\n[STATE: stage=s1 status=completed user_action=none]"
+            ),
+        ]),
+        _FakeResultMessage(),
+    ]])
+    await _drain(client, raw_text_sink=sink)()
+    joined = "\n".join(sink)
+    assert "/Users/alice/x.md" in joined
+    assert "[STATE:" not in joined  # marker stripped from final block
+
+
+async def test_thinking_block_redacts_url_token_and_jwt():
+    """The leak that prompted these patches lived in thinking. Verify the
+    full sanitize ruleset (URL with IP / labeled token / JWT) runs on
+    thinking blocks before they ship to the sidecar."""
+    jwt = "eyJabc.eyJdef.signature"
+    client = _FakeClient([[
+        _FakeAssistantMessage([
+            _FakeThinkingBlock(
+                "URL is `http://8.166.112.153/knowledge-engine`, "
+                f"token is `123123`, and the JWT is {jwt}"
+            ),
+            _FakeTextBlock(
+                "ok\n[STATE: stage=s1 status=completed user_action=none]"
+            ),
+        ]),
+        _FakeResultMessage(),
+    ]])
+    events = await _drain(client)()
+    thinking = "".join(
+        e["data"]["text"] for ch, e in events
+        if ch == "thinking" and e["event"] == "thinking_chunk"
+    )
+    assert "8.166.112.153" not in thinking
+    assert "knowledge-engine" not in thinking
+    assert "123123" not in thinking
+    assert jwt not in thinking
+    assert "[URL]" in thinking
+    assert "[REDACTED]" in thinking
+
+
+async def test_text_block_redacts_url_and_secret():
+    """Same families on the main text channel — paths *and* the new
+    URL/secret families flow through the streaming sanitizer."""
+    client = _FakeClient([[
+        _FakeAssistantMessage([_FakeTextBlock(
+            "Connecting to http://10.0.0.1:8080/api with "
+            "token=secret-abc-123 to start.\n"
+            "[STATE: stage=s1 status=completed user_action=none]"
+        )]),
+        _FakeResultMessage(),
+    ]])
+    events = await _drain(client)()
+    text = "".join(
+        e["data"]["text"] for ch, e in events if e["event"] == "text_chunk"
+    )
+    assert "10.0.0.1" not in text
+    assert "secret-abc-123" not in text
+    assert "[URL]" in text
+    assert "[REDACTED]" in text
+
+
 async def test_marker_retry_disabled_in_streaming_v1():
     """Streaming v1 does not implement marker retry — missing marker just yields
     no state event and turn_end.done=False. (Retry will be a separate task.)"""

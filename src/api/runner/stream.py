@@ -1,0 +1,539 @@
+"""Streaming SSE producers + heartbeat + no-subscriber watchdog.
+
+Two entry points share most of their machinery:
+
+- ``_run_skill_stream_producer`` — first-turn streaming start, mirrors the
+  setup of ``run_skill`` (workspace provisioning, fresh skill prompt,
+  bind sdk_session_id post-turn).
+- ``_stream_producer`` — continued chat stream, mirrors ``chat`` (look up
+  meta, resume SDK conversation, accept ``feedback`` text).
+
+The body of both — drive ``stream_events.stream_turn``, fan into the two
+channels, run done-turn finalization (warnings + summary trailers),
+publish errors on cancel, and drain the watchdog/heartbeat sibling tasks
+— lives in ``_drive_stream_turn`` so a fix to one path applies to both.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from claude_agent_sdk import ClaudeSDKClient
+
+from config import get_request_timeout
+from security import (
+    check_prompt_injection,
+    find_missing_kb_files,
+    register_skill_content,
+)
+
+from .. import csip
+from .. import inflight
+from .. import sessions
+from .. import storage
+from . import pool as pool
+from . import workspace as ws
+from _logging import get_logger, set_session
+
+logger = get_logger("api.runner")
+
+
+# ---------------------------------------------------------------------------
+# Heartbeat + no-subscriber watchdog
+# ---------------------------------------------------------------------------
+
+async def _heartbeat_emitter(
+    main_channel,
+    phase_state: dict,
+    lang: str,
+    *,
+    interval_ms: Optional[int] = None,
+    quiet_after_ms: int = 500,
+) -> None:
+    """Emit ``heartbeat`` events on ``main_channel`` during quiet stretches.
+
+    Frontends use the heartbeat ``label`` to rotate placeholder text in
+    the in-flight bubble — without this, long thinking / tool-execution
+    phases look frozen to the user.
+
+    Behavior:
+
+    - Every ``interval_ms`` (env ``STREAM_HEARTBEAT_INTERVAL_MS``,
+      default 1000) publish ``{"event": "heartbeat", "data": {...}}``.
+    - Skip the beat when a real event landed within the last
+      ``quiet_after_ms`` — avoids piling a heartbeat on top of a fresh
+      ``text_chunk`` / ``tool_use`` frame and keeps the rotation tied to
+      *idle* time rather than wall-clock time.
+    - Read the current phase from ``phase_state["current"]``; the
+      producer mutates this when a ``phase`` event flows through.
+    - ``phase_state["last_event_at"]`` is the monotonic timestamp of the
+      most recent non-heartbeat publish; producer must update it.
+    - Cancellation by the producer's ``finally`` is the normal exit;
+      ``CancelledError`` propagates so ``asyncio.gather`` can clean up.
+    """
+    if interval_ms is None:
+        interval_ms = int(os.environ.get("STREAM_HEARTBEAT_INTERVAL_MS", "1000"))
+    interval = max(interval_ms / 1000, 0.1)
+    started_at = time.monotonic()
+
+    from ..chat import heartbeat_labels
+
+    while True:
+        await asyncio.sleep(interval)
+        now = time.monotonic()
+        last_evt = phase_state.get("last_event_at") or 0.0
+        # If a real event published within the quiet window, skip this beat
+        # so the heartbeat doesn't stomp on freshly-arrived content.
+        if (now - last_evt) * 1000 < quiet_after_ms:
+            continue
+        phase = phase_state.get("current") or "thinking"
+        label = heartbeat_labels.pick_label(phase=phase, lang=lang)
+        elapsed_ms = int((now - started_at) * 1000)
+        try:
+            await main_channel.publish({
+                "event": "heartbeat",
+                "data": {
+                    "elapsed_ms": elapsed_ms,
+                    "phase": phase,
+                    "label": label,
+                },
+            })
+        except Exception:  # nosec — channel may have closed mid-publish
+            return
+
+
+async def _no_subscriber_watchdog(
+    main_channel, session_id: str, grace_ms: int,
+) -> None:
+    """Periodically check whether ``main_channel`` still has subscribers.
+
+    If the count drops to zero AND stays there past ``grace_ms``, call
+    ``interrupt_turn(session_id)`` so the orphaned turn doesn't keep
+    burning SDK time. Sidecar subscribers are intentionally NOT counted —
+    sidecar is a passive observer (see streaming spec §9.3).
+    """
+    # Lazy import: ``interrupt_turn`` lives in the package ``__init__`` and
+    # transitively imports this stream module — importing it eagerly would
+    # cycle. Per-call import is cheap (one dict lookup after first call).
+    from . import interrupt_turn
+
+    poll_ms = max(min(grace_ms // 4, 5000), 250)
+    empty_since: Optional[float] = None
+    while True:
+        await asyncio.sleep(poll_ms / 1000)
+        count = getattr(main_channel, "subscriber_count", 0)
+        if count > 0:
+            empty_since = None
+            continue
+        now = time.monotonic()
+        if empty_since is None:
+            empty_since = now
+            continue
+        if (now - empty_since) * 1000 >= grace_ms:
+            logger.warning(
+                "[stream] no subscribers for %s after %dms; interrupting",
+                session_id, grace_ms,
+            )
+            try:
+                await interrupt_turn(session_id)
+            except Exception as exc:
+                logger.warning(
+                    "[stream] watchdog interrupt failed for %s: %r",
+                    session_id, exc,
+                )
+            return
+
+
+# ---------------------------------------------------------------------------
+# Client acquisition (shared between both producers)
+# ---------------------------------------------------------------------------
+
+async def _acquire_stream_client(
+    session_id: str, options,
+) -> tuple[ClaudeSDKClient, bool]:
+    """Return (client, came_from_pool). Cold path on miss."""
+    cached = pool.get_cached(session_id)
+    if cached is not None:
+        return cached, True
+    client = ClaudeSDKClient(options=options)
+    await client.connect()
+    return client, False
+
+
+# ---------------------------------------------------------------------------
+# Common drive — used by both producers below
+# ---------------------------------------------------------------------------
+
+async def _publish_done_trailers(
+    *,
+    session_id: str,
+    workspace: str | Path,
+    accumulated_text: list[str],
+    raw_text_sink: list[str],
+    catalog: csip.StageCatalog,
+    main_channel,
+    model: Optional[str],
+) -> None:
+    """Run save_result + grounding + clean_summary; publish warnings + summary
+    + done frames on ``main_channel``. Called only when the turn ended with
+    ``done=true``."""
+    from ..chat.summary import generate_clean_summary
+
+    raw_text = "\n".join(accumulated_text).strip()
+    workspace_str = str(workspace)
+    sanitized_text, save_summary = storage.save_result(
+        session_id, raw_text,
+        workspace_dir=workspace_str, outputs=list(catalog.outputs),
+    )
+    warnings = [
+        f"missing_required_output:{n}" for n in save_summary.missing_required
+    ]
+    missing_kb = find_missing_kb_files(
+        "\n".join(raw_text_sink), workspace_str,
+    )
+    warnings.extend(f"missing_kb_file:{p}" for p in missing_kb)
+    resources = storage.list_session_resources(session_id)
+    await main_channel.publish({
+        "event": "warnings",
+        "data": {"warnings": warnings, "resources": resources},
+    })
+    if sanitized_text:
+        summary_text = await generate_clean_summary(sanitized_text, model=model)
+    else:
+        if resources:
+            files = ", ".join(r["filename"] for r in resources)
+            summary_text = f"工作流已完成。产出文件：{files}。"
+        else:
+            summary_text = "工作流已完成。"
+    await main_channel.publish({
+        "event": "summary",
+        "data": {"summary": summary_text},
+    })
+
+
+async def _publish_terminal_error(
+    *, exc: BaseException, session_id: str, log_tag: str,
+    main_channel, thinking_channel,
+) -> tuple[bool, str, str]:
+    """Publish ``event: error`` on both channels and return
+    ``(is_cancel, code, msg)`` for the caller's cleanup branch."""
+    is_cancel = isinstance(exc, asyncio.CancelledError)
+    code = "interrupted" if is_cancel else "stream_failed"
+    msg = "Turn interrupted" if is_cancel else str(exc)
+    logger.warning("[%s] %s for session=%s: %s", log_tag, code, session_id, msg)
+    for ch in (main_channel, thinking_channel):
+        try:
+            await ch.publish({
+                "event": "error",
+                "data": {"code": code, "message": msg},
+            })
+        except Exception:  # nosec — channel may already be closed
+            pass
+    return is_cancel, code, msg
+
+
+async def _drive_stream_turn(
+    *,
+    session_id: str,
+    client: ClaudeSDKClient,
+    catalog: csip.StageCatalog,
+    timeout: int,
+    lang: str,
+    main_channel,
+    thinking_channel,
+    phase_state: dict,
+    raw_text_sink: list[str],
+) -> tuple[bool, list[str], Optional[dict], Optional[int], Optional[float], Optional[str]]:
+    """Drain ``stream_events.stream_turn`` into channels, return summary state.
+
+    Returns: ``(done_flag, accumulated_text, session_state, duration_ms,
+    cost_usd, sdk_session_id)``. ``session_state`` is only populated when
+    a ``state`` event flows through (i.e. the marker parsed successfully).
+    """
+    from ..chat import stream_events
+
+    accumulated_text: list[str] = []
+    done_flag = False
+    session_state: Optional[dict] = None
+    duration_ms: Optional[int] = None
+    cost_usd: Optional[float] = None
+    sdk_returned: Optional[str] = None
+
+    async for ch, evt in stream_events.stream_turn(
+        client, catalog, timeout=timeout, lang=lang,
+        raw_text_sink=raw_text_sink,
+    ):
+        if ch == "main":
+            await main_channel.publish(evt)
+            phase_state["last_event_at"] = time.monotonic()
+            event = evt["event"]
+            data = evt["data"]
+            if event == "phase":
+                phase_state["current"] = data.get("phase") or phase_state["current"]
+            elif event == "text_chunk":
+                accumulated_text.append(data.get("text", ""))
+            elif event == "state":
+                session_state = dict(data)
+            elif event == "turn_end":
+                done_flag = bool(data.get("done"))
+                duration_ms = data.get("duration_ms")
+                cost_usd = data.get("cost_usd")
+                sdk_returned = data.get("sdk_session_id")
+        else:  # thinking
+            await thinking_channel.publish(evt)
+
+    return done_flag, accumulated_text, session_state, duration_ms, cost_usd, sdk_returned
+
+
+# ---------------------------------------------------------------------------
+# Producer entry points
+# ---------------------------------------------------------------------------
+
+async def _stream_producer(
+    *,
+    session_id: str,
+    feedback: str,
+    lang: str,
+    main_channel,
+    thinking_channel,
+) -> None:
+    """Run one streaming **continued** chat turn."""
+    set_session(session_id)
+    logger.info("stream feedback_len=%d", len(feedback))
+    inflight.register_thinking_channel(session_id, thinking_channel)
+    grace_ms = int(os.environ.get("STREAM_NO_SUBSCRIBER_GRACE_MS", "30000"))
+    watchdog_task = asyncio.create_task(
+        _no_subscriber_watchdog(main_channel, session_id, grace_ms),
+    )
+    phase_state: dict = {"current": "thinking", "last_event_at": 0.0}
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_emitter(main_channel, phase_state, lang),
+    )
+    raw_text_sink: list[str] = []
+    used_pool = False
+    client: Optional[ClaudeSDKClient] = None
+    try:
+        check_prompt_injection(feedback)
+        meta = sessions.get(session_id)
+        if meta is None:
+            raise ValueError(f"Session not found: {session_id}")
+        sdk_session_id = sessions.get_sdk_session(session_id)
+        if not sdk_session_id:
+            raise ValueError(
+                f"Session has no SDK resume id (run never produced one): {session_id}"
+            )
+        workspace = meta.get("workspace_dir") or str(ws.workspace_for(session_id))
+        project_name = meta.get("project_name")
+        options = csip.build_options(
+            project_name,
+            model=meta.get("model"),
+            resume=sdk_session_id,
+            cwd_override=workspace,
+        )
+        skill_name = meta.get("skill_name") or ""
+        catalog = csip.load_catalog(skill_name, workspace)
+        register_skill_content(
+            session_id, csip.read_skill_raw(skill_name, workspace),
+        )
+        timeout = get_request_timeout(project_name)
+
+        client, used_pool = await _acquire_stream_client(session_id, options)
+        pool.mark_in_use(session_id)
+        try:
+            await client.query(feedback)
+            (
+                done_flag, accumulated_text, _state,
+                _duration_ms, _cost_usd, _sdk_returned,
+            ) = await _drive_stream_turn(
+                session_id=session_id,
+                client=client,
+                catalog=catalog,
+                timeout=timeout,
+                lang=lang,
+                main_channel=main_channel,
+                thinking_channel=thinking_channel,
+                phase_state=phase_state,
+                raw_text_sink=raw_text_sink,
+            )
+
+            await sessions.update(session_id, {
+                "last_active_at": datetime.now(timezone.utc),
+                "status": "completed" if done_flag else "active",
+            })
+
+            if done_flag:
+                await _publish_done_trailers(
+                    session_id=session_id,
+                    workspace=workspace,
+                    accumulated_text=accumulated_text,
+                    raw_text_sink=raw_text_sink,
+                    catalog=catalog,
+                    main_channel=main_channel,
+                    model=meta.get("model"),
+                )
+
+            await main_channel.publish({"event": "done", "data": {}})
+
+            # Cache the client for the next turn (mirrors batch path
+            # behaviour). On failure paths below we drop it.
+            if not used_pool:
+                pool.cache_client(session_id, client)
+            else:
+                pool.touch(session_id)
+        finally:
+            pool.unmark_in_use(session_id)
+    except (Exception, asyncio.CancelledError) as exc:
+        is_cancel, _code, _msg = await _publish_terminal_error(
+            exc=exc, session_id=session_id, log_tag="stream",
+            main_channel=main_channel, thinking_channel=thinking_channel,
+        )
+        # If a fresh (non-pooled) client was created, disconnect it; pooled
+        # clients stay where they are unless the failure suggests they're
+        # broken — for simplicity v1 keeps them.
+        if client is not None and not used_pool:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        if is_cancel:
+            raise
+    finally:
+        watchdog_task.cancel()
+        heartbeat_task.cancel()
+        for t in (watchdog_task, heartbeat_task):
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+        inflight.unregister_thinking_channel(session_id)
+        await main_channel.close()
+        await thinking_channel.close()
+        await inflight.release_stream(session_id)
+
+
+async def _run_skill_stream_producer(
+    *,
+    session_id: str,
+    skill_name: str,
+    topic: str,
+    project_name: str,
+    lang: str,
+    main_channel,
+    thinking_channel,
+) -> None:
+    """Streaming counterpart of :func:`runner_batch.run_skill`."""
+    set_session(session_id)
+    logger.info(
+        "stream-start skill=%s project=%s topic_len=%d",
+        skill_name, project_name, len(topic),
+    )
+    inflight.register_thinking_channel(session_id, thinking_channel)
+    grace_ms = int(os.environ.get("STREAM_NO_SUBSCRIBER_GRACE_MS", "30000"))
+    watchdog_task = asyncio.create_task(
+        _no_subscriber_watchdog(main_channel, session_id, grace_ms),
+    )
+    phase_state: dict = {"current": "thinking", "last_event_at": 0.0}
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_emitter(main_channel, phase_state, lang),
+    )
+    raw_text_sink: list[str] = []
+    used_pool = False
+    client: Optional[ClaudeSDKClient] = None
+    try:
+        check_prompt_injection(topic)
+
+        workspace = ws.provision_workspace(session_id, project_name)
+        options = csip.build_options(project_name, cwd_override=str(workspace))
+        skill_prompt = csip.build_skill_prompt(skill_name, topic, str(workspace))
+        catalog = skill_prompt.catalog
+        register_skill_content(session_id, skill_prompt.raw_content)
+        timeout = get_request_timeout(project_name)
+
+        client, used_pool = await _acquire_stream_client(session_id, options)
+        pool.mark_in_use(session_id)
+        try:
+            await client.query(skill_prompt.prompt)
+            (
+                done_flag, accumulated_text, session_state,
+                _duration_ms, _cost_usd, sdk_returned,
+            ) = await _drive_stream_turn(
+                session_id=session_id,
+                client=client,
+                catalog=catalog,
+                timeout=timeout,
+                lang=lang,
+                main_channel=main_channel,
+                thinking_channel=thinking_channel,
+                phase_state=phase_state,
+                raw_text_sink=raw_text_sink,
+            )
+
+            # Persist session metadata + sdk binding so /chat/stream can
+            # resume from this run (mirror run_skill's post-turn block).
+            if sdk_returned:
+                await sessions.bind_sdk_session(session_id, sdk_returned)
+            else:
+                logger.warning(
+                    "no sdk_session_id returned — chat() will not be resumable"
+                )
+
+            now = datetime.now(timezone.utc)
+            await sessions.upsert(session_id, {
+                "skill_name": skill_name,
+                "project_name": project_name,
+                "model": getattr(options, "model", None),
+                "created_at": now,
+                "last_active_at": now,
+                "status": "completed" if done_flag else "active",
+                "session_state": session_state,
+                "workspace_dir": str(workspace),
+            })
+
+            if done_flag:
+                await _publish_done_trailers(
+                    session_id=session_id,
+                    workspace=workspace,
+                    accumulated_text=accumulated_text,
+                    raw_text_sink=raw_text_sink,
+                    catalog=catalog,
+                    main_channel=main_channel,
+                    model=getattr(options, "model", None),
+                )
+
+            await main_channel.publish({"event": "done", "data": {}})
+
+            if not used_pool:
+                pool.cache_client(session_id, client)
+            else:
+                pool.touch(session_id)
+        finally:
+            pool.unmark_in_use(session_id)
+    except (Exception, asyncio.CancelledError) as exc:
+        is_cancel, _code, _msg = await _publish_terminal_error(
+            exc=exc, session_id=session_id, log_tag="stream-start",
+            main_channel=main_channel, thinking_channel=thinking_channel,
+        )
+        if client is not None and not used_pool:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        if is_cancel:
+            raise
+    finally:
+        watchdog_task.cancel()
+        heartbeat_task.cancel()
+        for t in (watchdog_task, heartbeat_task):
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+        inflight.unregister_thinking_channel(session_id)
+        await main_channel.close()
+        await thinking_channel.close()
+        await inflight.release_stream(session_id)

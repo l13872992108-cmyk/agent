@@ -140,11 +140,26 @@ def test_datavibe_full_flow_via_http_api():
 
     log.info("=== datavibe API e2e: starting ===")
 
+    # Auth: when ``API_AUTH_TOKEN`` is set the app installs
+    # ``BearerTokenMiddleware`` which 401s anything missing the header.
+    # When unset, middleware is bypassed and headers don't matter.
+    auth_token = os.environ.get("API_AUTH_TOKEN", "").strip()
+    auth_headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+
     with TestClient(app) as client:
+        if auth_headers:
+            # Sanity: missing-header request must 401 — proves auth wired.
+            probe = client.post(START_ENDPOINT, json={"topic": "ping"})
+            assert probe.status_code == 401, (
+                f"API_AUTH_TOKEN set but request without header returned "
+                f"{probe.status_code}; auth middleware not installed?"
+            )
+
         # ---- POST /start ----
         resp = client.post(
             START_ENDPOINT,
             json={"topic": INITIAL_BRIEFING},
+            headers=auth_headers,
         )
         assert resp.status_code == 200, (
             f"POST /start returned {resp.status_code}: {resp.text[:1000]}"
@@ -182,6 +197,7 @@ def test_datavibe_full_flow_via_http_api():
             resp = client.post(
                 f"/api/v1/sessions/{session_id}/chat",
                 json={"feedback": feedback},
+                headers=auth_headers,
             )
             assert resp.status_code == 200, (
                 f"POST /chat turn {turn} returned {resp.status_code}: {resp.text[:1000]}"
@@ -207,7 +223,10 @@ def test_datavibe_full_flow_via_http_api():
         assert last_body["done"] is True
 
         # ---- GET /sessions/{id}/resources ----
-        resp = client.get(f"/api/v1/sessions/{session_id}/resources")
+        resp = client.get(
+            f"/api/v1/sessions/{session_id}/resources",
+            headers=auth_headers,
+        )
         assert resp.status_code == 200, f"resources list HTTP {resp.status_code}: {resp.text}"
         resources = resp.json()["resources"]
         assert resources, "no resources registered after workflow completion"
@@ -224,7 +243,10 @@ def test_datavibe_full_flow_via_http_api():
 
         # ---- GET /sessions/{id}/resources/{rid} ----
         rid = md_resource["resource_id"]
-        resp = client.get(f"/api/v1/sessions/{session_id}/resources/{rid}")
+        resp = client.get(
+            f"/api/v1/sessions/{session_id}/resources/{rid}",
+            headers=auth_headers,
+        )
         assert resp.status_code == 200, (
             f"resource download HTTP {resp.status_code}: {resp.text[:500]}"
         )

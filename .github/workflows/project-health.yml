@@ -1,0 +1,36 @@
+name: Project Health
+
+on:
+  pull_request:
+    branches:
+      - '**'
+  push:
+    branches:
+      - '**'
+
+jobs:
+  build:
+    runs-on: self-hosted
+    strategy:
+      matrix:
+        python-version: ["3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Install dependencies
+        run: uv sync --all-extras
+
+      - name: Run unit tests (skip integration)
+        # Integration tests under tests/integration/ require live LLM /
+        # KB / search credentials and 17+ minutes per run; CI skips them.
+        # Trigger them manually when needed.
+        run: uv run pytest tests/ -v -m "not integration"

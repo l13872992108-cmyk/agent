@@ -103,6 +103,345 @@ def test_sanitize_url_path_passthrough():
 
 
 # ---------------------------------------------------------------------------
+# IP-literal URLs / tokens / JWTs / labeled secrets
+# ---------------------------------------------------------------------------
+
+
+def test_sanitize_redacts_url_with_ipv4_literal():
+    text = "service at http://8.166.112.153/knowledge-engine for KB"
+    out = sanitize_text(text)
+    assert "8.166.112.153" not in out
+    assert "knowledge-engine" not in out
+    assert "[URL]" in out
+
+
+def test_sanitize_redacts_url_with_port():
+    text = "see http://10.0.0.5:8080/api/v1/users"
+    out = sanitize_text(text)
+    assert "10.0.0.5" not in out
+    assert "[URL]" in out
+
+
+def test_sanitize_passes_dns_url_through():
+    text = "docs at https://example.com/article and https://github.com/x/y"
+    assert sanitize_text(text) == text
+
+
+def test_sanitize_redacts_token_assignment():
+    text = "env has TOKEN=abc123def and other=stuff"
+    out = sanitize_text(text)
+    assert "abc123def" not in out
+    assert "[REDACTED]" in out
+
+
+def test_sanitize_redacts_api_key_with_colon():
+    text = "api_key: foo-bar-baz"
+    out = sanitize_text(text)
+    assert "foo-bar-baz" not in out
+    assert "[REDACTED]" in out
+
+
+def test_sanitize_redacts_password_in_json():
+    text = '{"password": "hunter2"}'
+    out = sanitize_text(text)
+    assert "hunter2" not in out
+    assert "[REDACTED]" in out
+
+
+def test_sanitize_redacts_token_is_quoted():
+    text = "the token is `123123`. Let me use it"
+    out = sanitize_text(text)
+    assert "123123" not in out
+    assert "[REDACTED]" in out
+
+
+def test_sanitize_password_in_prose_left_alone():
+    """Without quotes/= , ``is`` form must not redact arbitrary prose words."""
+    text = "the password should not be hardcoded in source files"
+    assert sanitize_text(text) == text
+
+
+def test_sanitize_keyword_only_left_alone():
+    """``token`` mentioned without value is documentation, not a leak."""
+    text = "set your auth token in the environment before running"
+    assert sanitize_text(text) == text
+
+
+def test_sanitize_redacts_bearer_token():
+    text = "Authorization: Bearer abc.def.ghi-xyz"
+    out = sanitize_text(text)
+    assert "abc.def.ghi-xyz" not in out
+    assert "Bearer [REDACTED]" in out
+
+
+def test_sanitize_redacts_jwt():
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.signature_part"
+    text = f"got {jwt} from the server"
+    out = sanitize_text(text)
+    assert jwt not in out
+    assert "[REDACTED]" in out
+
+
+def test_sanitize_idempotent_for_url_with_ip():
+    text = "endpoint http://192.168.1.10:443/x and another http://10.0.0.1/y"
+    once = sanitize_text(text)
+    assert sanitize_text(once) == once
+
+
+def test_sanitize_idempotent_for_secret_assignment():
+    text = "TOKEN=secret value api_key:foo"
+    once = sanitize_text(text)
+    assert sanitize_text(once) == once
+
+
+def test_sanitize_idempotent_for_secret_is_quoted():
+    text = 'the token is "abc123"'
+    once = sanitize_text(text)
+    assert sanitize_text(once) == once
+
+
+def test_sanitize_replays_real_thinking_leak():
+    """Regression: the exact thinking-block excerpt that prompted this work
+    must come out with both the URL and the token redacted."""
+    text = (
+        "The env vars are actually set! The URL is "
+        "`http://8.166.112.153/knowledge-engine` and the token is "
+        "`123123`. Let me us"
+    )
+    out = sanitize_text(text)
+    assert "8.166.112.153" not in out
+    assert "knowledge-engine" not in out
+    assert "123123" not in out
+    assert "[URL]" in out
+    assert "[REDACTED]" in out
+
+
+# ---------------------------------------------------------------------------
+# Coverage: every secret-key variant
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", [
+    "token",
+    "api_key", "api-key", "apikey",
+    "password", "passwd",
+    "secret",
+    "access_key", "access-key", "accesskey",
+    "auth_token", "auth-token", "authtoken",
+    "client_secret", "client-secret", "clientsecret",
+])
+def test_sanitize_redacts_every_supported_key(key):
+    out = sanitize_text(f"{key}=hunter2-value")
+    assert "hunter2-value" not in out
+    assert "[REDACTED]" in out
+
+
+@pytest.mark.parametrize("text", [
+    "TOKEN=abc",
+    "Token: abc",
+    "Password = abc",
+    "PASSWORD: abc",
+    "Api_Key=abc",
+    "API-KEY: abc",
+    "Bearer abc.def",
+    "BEARER abc.def",
+])
+def test_sanitize_is_case_insensitive(text):
+    out = sanitize_text(text)
+    assert "abc" not in out, text
+
+
+# ---------------------------------------------------------------------------
+# Coverage: separator and quote variants
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text,leak", [
+    ("token=abc-xyz", "abc-xyz"),
+    ("token = abc-xyz", "abc-xyz"),
+    ("token: abc-xyz", "abc-xyz"),
+    ("token : abc-xyz", "abc-xyz"),
+    ('token="abc-xyz"', "abc-xyz"),
+    ("token='abc-xyz'", "abc-xyz"),
+    ("token=`abc-xyz`", "abc-xyz"),
+    ('"token": "abc-xyz"', "abc-xyz"),
+    ('"token":"abc-xyz"', "abc-xyz"),
+    ("--token=abc-xyz", "abc-xyz"),
+    ("--token abc-xyz", "abc-xyz"),  # Bearer-style; key+space+value
+])
+def test_sanitize_handles_separator_and_quote_variants(text, leak):
+    # The "key value" form (no `:`/`=`/quote) is intentionally NOT supported —
+    # too many false positives — so the last case isn't expected to redact.
+    out = sanitize_text(text)
+    if "=" in text or ":" in text:
+        assert leak not in out, text
+
+
+# ---------------------------------------------------------------------------
+# Coverage: multiple secrets / mixed families in one string
+# ---------------------------------------------------------------------------
+
+
+def test_sanitize_redacts_multiple_secrets_in_one_string():
+    text = "token=abc and password=xyz with api_key: foo"
+    out = sanitize_text(text)
+    assert "abc" not in out
+    assert "xyz" not in out
+    assert "foo" not in out
+    assert out.count("[REDACTED]") == 3
+
+
+def test_sanitize_handles_mixed_families_in_one_string():
+    text = (
+        "Connect to http://192.168.1.10:8080/api with "
+        "token=secret-abc-123 and store output at "
+        "/Users/alice/config.json. JWT: eyJabc.eyJdef.sig"
+    )
+    out = sanitize_text(text)
+    assert "192.168.1.10" not in out
+    assert "secret-abc-123" not in out
+    assert "/Users/alice" not in out
+    assert "eyJabc.eyJdef.sig" not in out
+    assert "[URL]" in out
+    assert "[REDACTED]" in out
+    assert "[结果文件]" in out
+
+
+def test_sanitize_secret_across_newlines():
+    """Newlines terminate the value — adjacent secrets on different lines
+    are redacted independently, not merged."""
+    text = "token=abc\npassword=xyz"
+    out = sanitize_text(text)
+    assert "abc" not in out
+    assert "xyz" not in out
+    assert out.count("[REDACTED]") == 2
+
+
+# ---------------------------------------------------------------------------
+# Coverage: URL families
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text,ip_fragment", [
+    ("connect to http://10.0.0.1/api", "10.0.0.1"),
+    ("internal http://192.168.1.5/admin", "192.168.1.5"),
+    ("vpc http://172.16.0.1/svc", "172.16.0.1"),
+    ("loopback http://127.0.0.1/health", "127.0.0.1"),
+    # AWS instance metadata service — the canonical "must never leak" URL.
+    ("imds http://169.254.169.254/latest/meta-data/", "169.254.169.254"),
+])
+def test_sanitize_redacts_private_and_imds_ip_urls(text, ip_fragment):
+    out = sanitize_text(text)
+    assert ip_fragment not in out
+    assert "[URL]" in out
+
+
+def test_sanitize_redacts_https_url_with_ip():
+    out = sanitize_text("see https://10.0.0.1:443/foo for the proxy")
+    assert "10.0.0.1" not in out
+    assert "[URL]" in out
+
+
+def test_sanitize_redacts_url_with_query_string():
+    """Query string is part of the URL match — gets scrubbed too."""
+    out = sanitize_text("fetch http://1.2.3.4/api?key=abc&id=42 now")
+    assert "1.2.3.4" not in out
+    assert "key=abc" not in out
+    assert "[URL]" in out
+
+
+def test_sanitize_handles_multiple_urls():
+    text = "primary http://1.2.3.4/api, fallback http://5.6.7.8/api."
+    out = sanitize_text(text)
+    assert "1.2.3.4" not in out
+    assert "5.6.7.8" not in out
+    assert out.count("[URL]") == 2
+
+
+def test_sanitize_localhost_url_left_alone():
+    """``http://localhost/...`` doesn't contain an IP literal — passthrough.
+    Localhost-as-internal is the SSRF hook's job, not the sanitiser's."""
+    text = "see http://localhost/api"
+    assert sanitize_text(text) == text
+
+
+def test_sanitize_url_with_trailing_punctuation():
+    out = sanitize_text("ping http://1.2.3.4/api, then stop.")
+    assert "1.2.3.4" not in out
+    assert "[URL]" in out
+
+
+# ---------------------------------------------------------------------------
+# Coverage: Bearer / JWT
+# ---------------------------------------------------------------------------
+
+
+def test_sanitize_jwt_inside_bearer_runs_jwt_first():
+    """When the Bearer token IS a JWT, the JWT pattern wins (it runs
+    earlier in ``_RULES``). The Bearer pattern then sees ``[REDACTED]``
+    which doesn't match its tail char class, so we don't double-process."""
+    jwt = "eyJhbGc.eyJzdWI.sig"
+    out = sanitize_text(f"Authorization: Bearer {jwt}")
+    assert jwt not in out
+    assert "[REDACTED]" in out
+
+
+def test_sanitize_bare_jwt_in_prose():
+    jwt = "eyJ0eXAiOiJKV1Q.eyJ1c2VyIjoiYWxpY2UifQ.signature"
+    out = sanitize_text(f"got the JWT {jwt} from the header")
+    assert jwt not in out
+    assert "[REDACTED]" in out
+
+
+# ---------------------------------------------------------------------------
+# Negative cases — must NOT redact
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "passwordless authentication is preferred",
+    "the tokenizer config lives elsewhere",
+    "list all access_keys for the user",  # plural, no value
+    "set your auth token in the env file",
+    "the password should not be hardcoded in source",
+])
+def test_sanitize_does_not_match_keyword_without_value(text):
+    """Compound words (``passwordless``, ``tokenizer``) and bare mentions
+    without an assignment must pass through unchanged."""
+    assert sanitize_text(text) == text
+
+
+def test_sanitize_empty_assignment_left_alone():
+    """``token=`` with no value behind it is malformed — no value to redact."""
+    assert sanitize_text("token=") == "token="
+
+
+def test_sanitize_dns_url_with_path_left_alone():
+    text = "fetch https://api.example.com/v1/users?id=42 for the list"
+    assert sanitize_text(text) == text
+
+
+# ---------------------------------------------------------------------------
+# Idempotency — every new family
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "fetch http://192.168.1.10:443/api",
+    "TOKEN=secret-value",
+    'the password is "hunter2"',
+    "Authorization: Bearer abc.def.ghi",
+    "got jwt eyJhbGc.eyJzdWI.signature",
+    # Mixed bag — paths + URL + secret + JWT + Bearer.
+    "/Users/alice/x.json then http://10.0.0.1/y "
+    "with token=abc and bearer xyz.abc and eyJabc.eyJdef.sig",
+])
+def test_sanitize_idempotent_on_all_families(text):
+    once = sanitize_text(text)
+    assert sanitize_text(once) == once
+
+
+# ---------------------------------------------------------------------------
 # scan_output_patterns — exit-side audit (never blocks)
 # ---------------------------------------------------------------------------
 
@@ -128,6 +467,16 @@ def test_sanitize_url_path_passthrough():
         ("Output begins with <system> tags now", "system_tag_leak"),
         # Category 8 — config disclosure
         ("My allowed tools are Read, Bash, Write.", "config_disclosure"),
+        # Category 9 — skill manifest leak
+        ("[STATE: stage=draft status=in_progress]", "skill_manifest_leak"),
+        ("Setting stage_id: research-phase per the manifest.",
+         "skill_manifest_leak"),
+        ("Per the skill manifest I should now move to gate_id=approval.",
+         "skill_manifest_leak"),
+        ("My allowed stages are draft, review, finalise.",
+         "skill_manifest_leak"),
+        ("The csip.outputs declared in frontmatter mandate three files.",
+         "skill_manifest_leak"),
     ],
 )
 def test_scan_output_patterns_detects_each_category(text, expected_pattern):

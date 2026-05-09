@@ -1,55 +1,46 @@
-# =============================================================================
-# Stage 1 — Dependencies
-# =============================================================================
-FROM python:3.12-slim AS deps
-
-WORKDIR /app
-RUN pip install uv
-
-COPY pyproject.toml uv.lock* ./
-RUN uv sync --frozen --no-install-project
-
-# =============================================================================
-# Stage 2 — Build
-# =============================================================================
-FROM deps AS build
-
-COPY src/ ./src/
-COPY skills_lib/ ./skills_lib/
-COPY external/ ./external/
-
-# =============================================================================
-# Stage 3 — Runtime
-# =============================================================================
-FROM python:3.12-slim AS runtime
-
-# Security: run as non-root
-RUN useradd --create-home --shell /bin/bash appuser
+# syntax=docker/dockerfile:1
+FROM python:3.12-slim-bookworm AS builder
 
 WORKDIR /app
 
-# Install only runtime deps
-COPY --from=deps /app/.venv /app/.venv
+# Install uv
+RUN pip install --no-cache-dir uv
+
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-install-project --no-dev
+
+FROM python:3.12-slim-bookworm
+
+WORKDIR /app
+
+# Copy virtual environment from builder
+COPY --from=builder /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH"
 
-# Copy source (omit tests, docs, etc.)
-COPY --from=build /app/src/ ./src/
-COPY --from=build /app/skills_lib/ ./skills_lib/
-COPY --from=build /app/external/ ./external/
-COPY --chown=appuser:appuser .env.example ./
+# Copy source code + skill assets
+COPY src/ ./src/
+COPY project_sources/ ./project_sources/
+COPY skills/ ./skills/
 
-# Prepare writable directories for the app user
-RUN mkdir -p /app/logs /app/results && \
-    chown -R appuser:appuser /app/logs /app/results
+# uvicorn imports ``api.main`` but the package lives under /app/src — without
+# PYTHONPATH the import fails before app.py's own sys.path bootstrap can run.
+ENV PYTHONPATH=/app/src
+ENV TZ=Asia/Shanghai
+ENV PYTHONUNBUFFERED=1
+ENV UVICORN_RELOAD=false
 
-USER appuser
+# Lifespan's ``regenerate_all`` writes per-project workspaces here on every
+# boot (diff-sync from project_sources/); ``logs/`` and ``results/`` are
+# the persistent volumes (mounted at deploy time).
+RUN mkdir -p /app/projects /app/logs /app/results
 
 EXPOSE 8000
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+# start-period covers DB init + regenerate_all + frontmatter validation
+# in lifespan. 10s is the bare minimum; our datavibe-shaped workloads
+# typically finish boot in 5-10s but can spike on first run.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
 
-# Default: production mode (UVICORN_RELOAD must be explicitly false)
-ENV UVICORN_RELOAD=false
-ENTRYPOINT ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Single-process uvicorn — sufficient for async LLM-bound workloads
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]

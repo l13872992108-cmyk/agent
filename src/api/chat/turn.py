@@ -1,4 +1,14 @@
-"""Stream consumption + per-turn collection (with TD-006 retry)."""
+"""Per-turn (batch) consumption: drain SDK output, sanitize, parse marker.
+
+Despite the SDK calling its iterator "stream", this is the **non-streaming**
+collection path used by ``run_skill`` / ``chat`` — drain to completion,
+return one ``_TurnFrame``, no SSE. The SSE counterpart lives in
+``api.chat.stream_events``.
+
+Includes TD-006 retry: when the model forgets the trailing ``[STATE: ...]``
+marker we send one nudge and retry once before falling back to
+``unstructured`` state.
+"""
 
 from __future__ import annotations
 
@@ -72,7 +82,11 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                     # streaming view of what the model is saying without dumping
                     # the full prose into logs (the prose is also returned on
                     # the API response, so duplicating it here is wasteful).
-                    snippet = block.text.strip().replace("\n", " ")[:200]
+                    # Sanitize before logging: this snippet runs *before* the
+                    # turn-level ``sanitize_text`` at the end of the function,
+                    # so a token / IP-URL leaked by the model would otherwise
+                    # land in ``logs/agent.log`` unredacted.
+                    snippet = sanitize_text(block.text).strip().replace("\n", " ")[:200]
                     if snippet:
                         logger.info("[turn-text] %s", snippet)
                 elif isinstance(block, ThinkingBlock):
@@ -81,9 +95,10 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                     # a turn went one way vs another. Log full text at DEBUG,
                     # snippet at INFO so default logs stay readable.
                     text = getattr(block, "thinking", None) or getattr(block, "text", "") or ""
-                    snippet = text.strip().replace("\n", " ")[:300]
+                    sanitized_text = sanitize_text(text)
+                    snippet = sanitized_text.strip().replace("\n", " ")[:300]
                     logger.info("[turn-thinking] len=%d %s", len(text), snippet)
-                    logger.debug("[turn-thinking-full] %s", text)
+                    logger.debug("[turn-thinking-full] %s", sanitized_text)
                 elif isinstance(block, ToolUseBlock):
                     if block.name == "Skill":
                         skill_loaded = True
@@ -99,6 +114,9 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                     # Tool results aren't in audit; this is the only place they
                     # surface. Truncate aggressively — KB queries can return
                     # tens of KB of UGC text we don't want flooding the log.
+                    # Tool results may carry attacker-controlled content
+                    # (search hits, fetched pages, KB docs) so the same
+                    # sanitize rules apply before we log it.
                     content = block.content
                     if isinstance(content, list):
                         text = " ".join(
@@ -106,7 +124,7 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                         )
                     else:
                         text = str(content or "")
-                    snippet = text.strip().replace("\n", " ")[:200]
+                    snippet = sanitize_text(text).strip().replace("\n", " ")[:200]
                     logger.info(
                         "[turn-tool-result] tool_use_id=%s is_error=%s len=%d %s",
                         getattr(block, "tool_use_id", "?"),
@@ -123,7 +141,15 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
     # Exit-side scan: patterns that suggest the LLM is leaking system state,
     # claiming privileged actions, or echoing injection prose. Audit-only —
     # never blocks the response. See security.constants.OUTPUT_PATTERNS.
-    scan_output_patterns(sanitized, source="turn")
+    #
+    # Scan against the marker-stripped form so the trailing CSIP
+    # ``[STATE: stage=...]`` line — which is the protocol channel between
+    # runtime and SDK and *expected* in every well-formed turn — doesn't
+    # trigger ``skill_manifest_leak``. We still return the un-stripped
+    # ``sanitized`` text because ``collect_turn`` needs the marker for
+    # ``parse_state`` before its own ``strip_markers`` call shapes the
+    # client-facing message.
+    scan_output_patterns(strip_markers(sanitized), source="turn")
     return _TurnFrame(
         text=sanitized,
         skill_loaded=skill_loaded,

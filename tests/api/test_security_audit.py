@@ -34,6 +34,28 @@ async def test_pre_tool_hook_logs_async_marker(audit_caplog):
 
 
 @pytest.mark.asyncio
+async def test_pre_tool_hook_sanitizes_bash_command(audit_caplog):
+    """Bash commands flow through the model's prose; argv can contain
+    secrets the model echoed from env / context. Audit must scrub them
+    before writing — otherwise the audit log itself becomes the leak channel."""
+    bash_cmd = (
+        "curl -H 'Authorization: Bearer abc.def.ghi' "
+        "http://10.0.0.5/api?token=secret-xyz-123"
+    )
+    await audit.hook_audit_pre_tool(
+        {"tool_name": "Bash", "tool_input": {"command": bash_cmd}},
+        "id-bash",
+        None,
+    )
+    pre_lines = [r.message for r in audit_caplog.records if "PRE  tool=Bash" in r.message]
+    assert pre_lines, "expected at least one PRE Bash audit line"
+    full = "\n".join(pre_lines)
+    assert "10.0.0.5" not in full
+    assert "secret-xyz-123" not in full
+    assert "abc.def.ghi" not in full
+
+
+@pytest.mark.asyncio
 async def test_post_tool_hook_logs_completion(audit_caplog):
     result = await audit.hook_audit_post_tool(
         {"tool_name": "Read"},

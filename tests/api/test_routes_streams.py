@@ -10,6 +10,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from api import inflight, runner, sessions
+from api.runner import batch as runner_batch, pool as runner_pool, stream as runner_stream, workspace as runner_workspace
 from api.chat.channel import EventChannel
 from api.main import app
 
@@ -58,8 +59,9 @@ def _parse_sse(raw: str) -> list[dict]:
 
 @pytest.fixture
 async def seeded_session(monkeypatch, tmp_path):
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
 
     async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
         return {
@@ -71,7 +73,7 @@ async def seeded_session(monkeypatch, tmp_path):
             "duration_ms": 1,
             "cost_usd": 0.0,
         }
-    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
     sid = sessions.new_session_id()
     await runner.run_skill(
         session_id=sid, skill_name="demo",
@@ -240,15 +242,15 @@ async def test_chat_stream_interrupt_emits_error_to_main_and_sidecar(
 
     from api.chat import stream_events
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         # Yield once so the producer emits turn_start, then hang so we can
         # cancel the producer mid-flight.
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         await asyncio.sleep(5)
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     main_sub = main_ch.subscribe()
@@ -336,13 +338,14 @@ async def test_start_stream_happy_path_yields_sse(monkeypatch):
 
 async def test_start_stream_creates_new_session_in_db(monkeypatch, tmp_path):
     """After the producer runs, sessions.get(sid) should return metadata."""
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
 
     from api.chat import stream_events
     from api.chat import summary as summary_mod
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "main", {"event": "text_chunk", "data": {"text": "ok"}}
         yield "main", {"event": "turn_end", "data": {

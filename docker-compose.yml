@@ -16,6 +16,9 @@ services:
       YSINSIGHT_KNOWLEDGE_QA_TOKEN: ${YSINSIGHT_KNOWLEDGE_QA_TOKEN:-}
       # CORS — must be explicitly set
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      # Bearer token gate on /api/v1/* — REQUIRED in production.
+      # Unset → middleware skipped → endpoints open (warned at startup).
+      API_AUTH_TOKEN: ${API_AUTH_TOKEN:-}
       # Distributed rate limits via Redis
       RATE_LIMIT_STORAGE_URL: ${RATE_LIMIT_STORAGE_URL:-}
       UVICORN_RELOAD: "false"

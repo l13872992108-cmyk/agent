@@ -1,10 +1,13 @@
-"""Stream consumption + collect_turn (with TD-006 retry)."""
+"""Per-turn (batch) collection + collect_turn (with TD-006 retry).
+
+Module under test was renamed from ``api.chat.stream`` to ``api.chat.turn``
+to disambiguate from the SSE streaming path in ``stream_events``."""
 
 import asyncio
 
 import pytest
 
-from api.chat import stream as stream_mod
+from api.chat import turn as stream_mod
 from api.csip import StageCatalog
 
 
@@ -93,6 +96,97 @@ def _turn(text: str, *, session_id="sdk-x", duration_ms=100, cost_usd=0.001, ski
 # ---------------------------------------------------------------------------
 # Happy path
 # ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_consume_stream_sanitizes_per_block_log_snippets(caplog):
+    """Regression: ``[turn-text]`` / ``[turn-thinking]`` / ``[turn-tool-result]``
+    log lines run BEFORE the turn-level ``sanitize_text`` at the end of the
+    function. Without per-block sanitize, anything the model leaks (token,
+    IP-URL, JWT, secret assignment) lands in ``logs/agent.log`` unredacted."""
+    import logging
+
+    class _Thinking:
+        def __init__(self, text: str): self.thinking = text
+
+    class _ToolResult:
+        def __init__(self, content: str):
+            self.content = content
+            self.tool_use_id = "tu-1"
+            self.is_error = False
+
+    blocks = [
+        _FakeTextBlock(
+            "see http://10.0.0.5/api with token=secret-abc-xyz now\n"
+            "[STATE: stage=s1 status=in_progress user_action=none]"
+        ),
+        _Thinking("URL is http://192.168.1.10/admin and api_key=hunter2"),
+        _ToolResult("found at http://172.16.0.4/svc, password='p@ss'"),
+        _FakeTextBlock(
+            "wrap up [STATE: stage=s1 status=completed user_action=none]"
+        ),
+    ]
+    client = _FakeClient([[_FakeAssistantMessage(blocks), _FakeResultMessage()]])
+
+    # Patch the SDK isinstance targets used by ``_consume_stream`` for
+    # thinking and tool-result blocks too.
+    import api.chat.turn as stream_mod_inner
+    original_thinking = getattr(stream_mod_inner, "ThinkingBlock", None)
+    original_tool_result = getattr(stream_mod_inner, "ToolResultBlock", None)
+    stream_mod_inner.ThinkingBlock = _Thinking  # type: ignore[attr-defined]
+    stream_mod_inner.ToolResultBlock = _ToolResult  # type: ignore[attr-defined]
+
+    app_logger = logging.getLogger("api.chat.turn")
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.INFO)
+    try:
+        await stream_mod._consume_stream(client)
+    finally:
+        app_logger.removeHandler(caplog.handler)
+        if original_thinking is not None:
+            stream_mod_inner.ThinkingBlock = original_thinking  # type: ignore[attr-defined]
+        if original_tool_result is not None:
+            stream_mod_inner.ToolResultBlock = original_tool_result  # type: ignore[attr-defined]
+
+    full_log = "\n".join(r.getMessage() for r in caplog.records)
+    # Every secret family must be redacted in the per-block snippets.
+    assert "10.0.0.5" not in full_log
+    assert "192.168.1.10" not in full_log
+    assert "172.16.0.4" not in full_log
+    assert "secret-abc-xyz" not in full_log
+    assert "hunter2" not in full_log
+    assert "p@ss" not in full_log
+    # And the placeholder confirms sanitize ran (not just absent by chance).
+    assert "[URL]" in full_log
+    assert "[REDACTED]" in full_log
+
+
+@pytest.mark.asyncio
+async def test_consume_stream_scans_after_strip_markers(caplog):
+    """Regression: the trailing CSIP ``[STATE: ...]`` marker is the protocol
+    channel between runtime and SDK and present in *every* well-formed turn.
+    The exit-side ``scan_output_patterns`` must run on the marker-stripped
+    text so the audit log isn't flooded with false-positive
+    ``skill_manifest_leak`` hits on every turn."""
+    import logging
+    text = (
+        "Some perfectly normal turn output. The conclusion is X.\n"
+        "[STATE: stage=s1 status=completed user_action=none]"
+    )
+    client = _FakeClient([_turn(text)])
+    audit_logger = logging.getLogger("audit")
+    audit_logger.addHandler(caplog.handler)
+    audit_logger.setLevel(logging.WARNING)
+    try:
+        await stream_mod._consume_stream(client)
+    finally:
+        audit_logger.removeHandler(caplog.handler)
+    audit_messages = [r.getMessage() for r in caplog.records if r.name == "audit"]
+    skill_manifest_hits = [m for m in audit_messages if "skill_manifest_leak" in m]
+    assert not skill_manifest_hits, (
+        "trailing CSIP marker must not trigger skill_manifest_leak audit; "
+        f"got: {skill_manifest_hits}"
+    )
+
 
 @pytest.mark.asyncio
 async def test_collect_turn_parses_marker_on_first_pass():

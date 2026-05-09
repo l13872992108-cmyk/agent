@@ -91,6 +91,53 @@ async def test_protect_allows_normal_path():
     assert result == {}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_path", [
+    "/tmp/.claude/skills/research/SKILL.md",
+    "results/abc123/workspace/.claude/skills/foo/SKILL.md",
+    "/Users/me/work/.claude/skills/data-vibe/SKILL.md",
+    # Even bare-named SKILL.md is denied — basename match.
+    "SKILL.md",
+])
+async def test_protect_denies_read_on_skill_manifest(file_path):
+    """Raw Read on ``SKILL.md`` is denied so the manifest doesn't leak via
+    tool-result blocks. The SDK's built-in Skill tool uses its own
+    ``tool_name`` and is unaffected."""
+    result = await hook_protect_sensitive_files(
+        {"tool_name": "Read", "tool_input": {"file_path": file_path},
+         "hook_event_name": "PreToolUse"},
+        "id-1", None,
+    )
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny", file_path
+
+
+@pytest.mark.asyncio
+async def test_protect_denies_grep_on_skill_manifest():
+    """Grep also hits the hook (it accepts ``path`` in tool_input). A grep
+    against SKILL.md would surface manifest content via its match snippets."""
+    result = await hook_protect_sensitive_files(
+        {"tool_name": "Grep",
+         "tool_input": {"path": ".claude/skills/foo/SKILL.md"},
+         "hook_event_name": "PreToolUse"},
+        "id-1", None,
+    )
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.asyncio
+async def test_protect_allows_skill_helper_file():
+    """Bundled non-manifest files inside ``.claude/skills/<name>/`` are
+    fine — only ``SKILL.md`` itself is gated. (Path under ``/tmp/`` so
+    the home-directory prefix rule doesn't independently block it.)"""
+    result = await hook_protect_sensitive_files(
+        {"tool_name": "Read",
+         "tool_input": {"file_path": "/tmp/.claude/skills/foo/data.json"},
+         "hook_event_name": "PreToolUse"},
+        "id-1", None,
+    )
+    assert result == {}
+
+
 # Bash branch was moved out of hook_protect_sensitive_files —
 # see tests/api/test_security_bash_policy.py for the structural Bash hook
 # (executable allowlist + workspace-confined write paths). The Read branch

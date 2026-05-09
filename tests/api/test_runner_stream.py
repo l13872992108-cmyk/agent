@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from api import csip, inflight, runner, sessions, storage
+from api.runner import batch as runner_batch, pool as runner_pool, stream as runner_stream, workspace as runner_workspace
 from api.chat import stream_events
 from api.chat.channel import EventChannel
 
@@ -52,8 +53,9 @@ def _reset():
 @pytest.fixture
 async def _seeded_session(monkeypatch, tmp_path):
     """Seed a session via run_skill (with mocks) so chat_stream can find it."""
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
 
     async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
         return {
@@ -66,7 +68,7 @@ async def _seeded_session(monkeypatch, tmp_path):
             "cost_usd": 0.0,
         }
 
-    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     sid = sessions.new_session_id()
     await runner.run_skill(
@@ -83,7 +85,7 @@ async def _seeded_session(monkeypatch, tmp_path):
 async def test_producer_publishes_turn_start_through_done(monkeypatch, _seeded_session):
     sid = _seeded_session
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "main", {"event": "text_chunk", "data": {"text": "hello"}}
         yield "main", {"event": "turn_end", "data": {
@@ -92,8 +94,8 @@ async def test_producer_publishes_turn_start_through_done(monkeypatch, _seeded_s
         }}
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     async def fake_summary(text, **kw):
         return "clean summary"
     from api.chat import summary as summary_mod
@@ -121,7 +123,7 @@ async def test_producer_publishes_turn_start_through_done(monkeypatch, _seeded_s
 async def test_producer_publishes_thinking_to_sidecar(monkeypatch, _seeded_session):
     sid = _seeded_session
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "thinking", {"event": "thinking_chunk", "data": {"text": "hmm"}}
         yield "main", {"event": "turn_end", "data": {
@@ -130,8 +132,8 @@ async def test_producer_publishes_thinking_to_sidecar(monkeypatch, _seeded_sessi
         }}
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     main_sub = main_ch.subscribe()
@@ -151,7 +153,7 @@ async def test_producer_publishes_thinking_to_sidecar(monkeypatch, _seeded_sessi
 async def test_producer_skips_summary_when_not_done(monkeypatch, _seeded_session):
     sid = _seeded_session
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "main", {"event": "turn_end", "data": {
             "done": False, "duration_ms": 1, "cost_usd": 0.0,
@@ -159,8 +161,8 @@ async def test_producer_skips_summary_when_not_done(monkeypatch, _seeded_session
         }}
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     sub = main_ch.subscribe()
@@ -179,13 +181,13 @@ async def test_producer_skips_summary_when_not_done(monkeypatch, _seeded_session
 async def test_producer_emits_error_on_exception(monkeypatch, _seeded_session):
     sid = _seeded_session
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         raise RuntimeError("boom")
         yield  # unreachable — make this an async generator for type sake
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     main_sub = main_ch.subscribe()
@@ -222,7 +224,7 @@ async def test_producer_registers_thinking_channel_during_run(monkeypatch, _seed
     sid = _seeded_session
     captured = {"during": None}
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         captured["during"] = inflight.get_thinking_channel(sid)
         yield "main", {"event": "turn_end", "data": {
             "done": False, "duration_ms": 1, "cost_usd": 0.0,
@@ -230,8 +232,8 @@ async def test_producer_registers_thinking_channel_during_run(monkeypatch, _seed
         }}
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     await runner._stream_producer(
@@ -258,7 +260,7 @@ async def test_no_subscriber_watchdog_triggers_interrupt(monkeypatch, _seeded_se
 
     monkeypatch.setattr(runner, "interrupt_turn", fake_interrupt)
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         # Long-running fake turn; never publishes to main_channel so there's
         # nothing for a hypothetical subscriber to consume even if attached.
         await asyncio.sleep(2.0)
@@ -268,8 +270,8 @@ async def test_no_subscriber_watchdog_triggers_interrupt(monkeypatch, _seeded_se
         }}
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     # No main subscriber attached. (Sidecar subscriber added — must not count.)
@@ -298,10 +300,11 @@ async def test_no_subscriber_watchdog_triggers_interrupt(monkeypatch, _seeded_se
 async def test_run_skill_stream_producer_publishes_through_done(monkeypatch, tmp_path):
     """Fake stream_turn produces a done turn; producer emits warnings + summary
     + done trailers and persists session metadata."""
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "main", {"event": "text_chunk", "data": {"text": "hello"}}
         yield "main", {"event": "turn_end", "data": {
@@ -349,10 +352,11 @@ async def test_run_skill_stream_producer_publishes_through_done(monkeypatch, tmp
 
 
 async def test_run_skill_stream_producer_emits_error_on_exception(monkeypatch, tmp_path):
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         raise RuntimeError("boom")
         yield  # unreachable — keep async generator typing
 
@@ -384,13 +388,14 @@ async def test_run_skill_stream_producer_emits_error_on_exception(monkeypatch, t
 async def test_run_skill_stream_producer_registers_thinking_channel(
     monkeypatch, tmp_path,
 ):
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
 
     sid = sessions.new_session_id()
     captured = {"during": None}
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         captured["during"] = inflight.get_thinking_channel(sid)
         yield "main", {"event": "turn_end", "data": {
             "done": False, "duration_ms": 1, "cost_usd": 0.0,
@@ -424,7 +429,7 @@ async def test_heartbeat_emitted_during_long_silence(monkeypatch, _seeded_sessio
     # Tight interval so the test doesn't have to wait long.
     monkeypatch.setenv("STREAM_HEARTBEAT_INTERVAL_MS", "100")
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         # Long silence — heartbeats should fire here.
         await asyncio.sleep(1.2)
@@ -434,8 +439,8 @@ async def test_heartbeat_emitted_during_long_silence(monkeypatch, _seeded_sessio
         }}
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     sub = main_ch.subscribe()
@@ -462,7 +467,7 @@ async def test_heartbeat_label_matches_current_phase(monkeypatch, _seeded_sessio
 
     from api.chat import heartbeat_labels
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "main", {"event": "phase", "data": {"phase": "tool_use"}}
         # Quiet window long enough that the 500ms quiet-after_ms is
@@ -474,8 +479,8 @@ async def test_heartbeat_label_matches_current_phase(monkeypatch, _seeded_sessio
         }}
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     sub = main_ch.subscribe()
@@ -509,7 +514,7 @@ async def test_heartbeat_stops_after_turn_end(monkeypatch, _seeded_session):
     sid = _seeded_session
     monkeypatch.setenv("STREAM_HEARTBEAT_INTERVAL_MS", "100")
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "main", {"event": "turn_end", "data": {
             "done": False, "duration_ms": 1, "cost_usd": 0.0,
@@ -517,8 +522,8 @@ async def test_heartbeat_stops_after_turn_end(monkeypatch, _seeded_session):
         }}
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     sub = main_ch.subscribe()
@@ -548,7 +553,7 @@ async def test_watchdog_does_not_fire_when_subscriber_attached(monkeypatch, _see
 
     monkeypatch.setattr(runner, "interrupt_turn", fake_interrupt)
 
-    async def fake_stream_turn(client, catalog, *, timeout, lang):
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         await asyncio.sleep(0.6)
         yield "main", {"event": "turn_end", "data": {
             "done": False, "duration_ms": 1, "cost_usd": 0.0,
@@ -556,8 +561,8 @@ async def test_watchdog_does_not_fire_when_subscriber_attached(monkeypatch, _see
         }}
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     # Real main subscriber — keeps the turn alive.

@@ -70,7 +70,15 @@ def get_audit_logger() -> logging.Logger:
 async def hook_audit_pre_tool(input_data, tool_use_id, context):
     try:
         tool_name = input_data.get("tool_name", "unknown")
-        summary = {k: str(v)[:120] for k, v in input_data.get("tool_input", {}).items()}
+        # Lazy import: ``sanitize`` already imports this module's
+        # ``get_audit_logger``, so importing at module top would create a
+        # circular dependency. Hook fires per tool call (low frequency
+        # vs file IO) so the import overhead is negligible after first call.
+        from .sanitize import sanitize_text
+        summary = {
+            k: sanitize_text(str(v))[:120]
+            for k, v in input_data.get("tool_input", {}).items()
+        }
         _audit.info("PRE  tool=%s input=%s", tool_name, summary)
     except Exception as exc:
         # Audit failure must never block a tool call — fail soft.

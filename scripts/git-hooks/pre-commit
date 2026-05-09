@@ -1,0 +1,15 @@
+#!/bin/bash
+# Run unit tests before commit.
+# Source-tracked hook: install via scripts/install-git-hooks.sh.
+#
+# Skip ``-m integration`` since those tests hit live LLM / KB / search
+# (17+ min per run). Pre-commit must be fast or contributors will
+# disable it.
+
+set -e
+
+echo "[pre-commit] Running unit tests..."
+
+uv run pytest tests/ -q --tb=short -m "not integration"
+
+echo "[pre-commit] OK"

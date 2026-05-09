@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from api import app as app_module
+from api import middleware as middleware_module
 from api import runner
 
 
@@ -57,11 +57,13 @@ def _at_capacity(monkeypatch):
     """Pin the in-flight counter at the cap so the next incoming request
     sees a 'queue full' state without us needing to actually hold real
     long-lived requests open."""
-    monkeypatch.setattr(app_module, "_inflight", app_module._API_GLOBAL_CONCURRENCY)
+    monkeypatch.setattr(
+        middleware_module, "_inflight", middleware_module.API_GLOBAL_CONCURRENCY,
+    )
     yield
     # ``monkeypatch`` already restores the module attribute on teardown,
     # but be defensive in case someone refactors the fixture.
-    app_module._inflight = 0
+    middleware_module._inflight = 0
 
 
 def test_concurrency_cap_returns_429(client, _at_capacity):
@@ -91,10 +93,10 @@ def test_inflight_releases_after_request(client, monkeypatch):
             "duration_ms": 10, "cost_usd": 0.0,
         }),
     )
-    before = app_module._inflight_count()
+    before = middleware_module.inflight_count()
     resp = client.post(
         "/api/v1/projects/datavibe/conversations/demo/start",
         json={"topic": "ok"},
     )
     assert resp.status_code == 200
-    assert app_module._inflight_count() == before
+    assert middleware_module.inflight_count() == before

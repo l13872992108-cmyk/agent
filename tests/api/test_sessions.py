@@ -208,7 +208,7 @@ async def test_legacy_session_map_migrated_to_sqlite(monkeypatch, tmp_path):
     """TD-008/TD-018: existing _session_map.json is imported once and renamed."""
     import json
 
-    from api import results as results_mod
+    from api.storage import cleanup as results_mod
 
     monkeypatch.setattr(results_mod, "RESULTS_DIR", tmp_path)
     legacy = tmp_path / "_session_map.json"

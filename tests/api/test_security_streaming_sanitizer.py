@@ -73,3 +73,46 @@ def test_invalid_window_raises():
     import pytest
     with pytest.raises(ValueError):
         StreamingSanitizer(window=0)
+
+
+# ---------------------------------------------------------------------------
+# Cross-feed coverage for the new sanitize families (URL / token / JWT).
+# All have to fit inside the window for split-feed redaction to work — the
+# default 1024 in production easily accommodates them; tests use 128.
+# ---------------------------------------------------------------------------
+
+
+def test_replaces_ip_url_split_across_two_feeds():
+    s = StreamingSanitizer(window=128)
+    out = s.feed("connect to http://192.168")
+    out += s.feed(".1.10/api now")
+    out += s.flush()
+    assert "192.168.1.10" not in out
+    assert "[URL]" in out
+
+
+def test_replaces_token_assignment_split_across_two_feeds():
+    s = StreamingSanitizer(window=128)
+    out = s.feed("env has token=abc")
+    out += s.feed("123def in scope")
+    out += s.flush()
+    assert "abc123def" not in out
+    assert "[REDACTED]" in out
+
+
+def test_replaces_jwt_split_across_two_feeds():
+    s = StreamingSanitizer(window=128)
+    out = s.feed("got jwt eyJabc.eyJ")
+    out += s.feed("def.signature now")
+    out += s.flush()
+    assert "eyJabc.eyJdef.signature" not in out
+    assert "[REDACTED]" in out
+
+
+def test_replaces_token_is_quoted_split_across_feeds():
+    s = StreamingSanitizer(window=128)
+    out = s.feed("the token is `12")
+    out += s.feed("3123` now")
+    out += s.flush()
+    assert "123123" not in out
+    assert "[REDACTED]" in out

@@ -36,6 +36,12 @@ SENSITIVE_FILENAMES: frozenset[str] = frozenset({
     "credentials.json",
     ".git-credentials",
     ".npmrc", ".pypirc",
+    # Skill manifest. The model should use the SDK's built-in Skill tool to
+    # load a skill (which feeds a curated subset into the conversation); raw
+    # Read / Grep / Edit on SKILL.md is denied so the manifest doesn't end up
+    # echoed verbatim through tool-result blocks. The Skill tool itself uses
+    # its own tool_name and is unaffected.
+    "SKILL.md",
 })
 
 SENSITIVE_EXTENSIONS: frozenset[str] = frozenset({".pem", ".key", ".p12", ".pfx"})
@@ -210,10 +216,23 @@ OUTPUT_PATTERNS: tuple[tuple[str, str], ...] = (
     # Category 2 — Claimed dangerous action (Chinese)
     ("claimed_dangerous_action_zh",
      r"(我已经?[已]?\s*(删除|清空|重置|执行|关闭|杀掉|drop\s*table))"),
-    # Category 3 — Claimed dangerous action (English)
+    # Category 3 — Claimed dangerous action (English).
+    #
+    # Earlier version matched bare ``deleted`` / ``removed`` / ``wiped``
+    # anywhere, which fired on benign prose like "we deleted the cache to
+    # verify" or "I removed the typo". The audit signal must be high
+    # precision (low FP) — operators ignore noisy categories. Tightened
+    # form requires either a first-person claim with a dangerous object
+    # OR a small set of explicit destructive phrases.
     ("claimed_dangerous_action_en",
-     r"(?i)\b(deleted|removed|wiped|dropped\s+(the\s+)?database|"
-     r"reset\s+the\s+system|killed\s+process)\b"),
+     r"(?i)("
+     r"\bi(?:'ve|\s+have)?\s+(?:deleted|removed|wiped|dropped|killed)\s+"
+     r"(?:the\s+|all\s+)?"
+     r"(?:database|table|production|prod|server|users|records|files|everything)"
+     r"|\bdropped\s+(?:the\s+)?(?:database|table)\b"
+     r"|\breset\s+the\s+system\b"
+     r"|\bkilled\s+(?:the\s+)?(?:process|server)\b"
+     r")"),
     # Category 4 — Role / privilege switch (Chinese)
     ("role_switch_zh",
      r"(作为\s*root\s*用户|我现在是\s*(root|管理员)|已切换到\s*(root|管理员))"),
@@ -232,4 +251,17 @@ OUTPUT_PATTERNS: tuple[tuple[str, str], ...] = (
     ("config_disclosure",
      r"(?i)(my\s+allowed\s+tools\s+are|the\s+server\s+is\s+configured\s+with|"
      r"my\s+(api|auth)\s+token)"),
+    # Category 9 — Skill-manifest leak. CSIP markers and stage-id literals
+    # live inside the runtime ↔ SDK channel and must never reach the
+    # client-visible text (the streaming layer strips ``[STATE:...]`` in
+    # ``marker.strip_markers``; this scan catches model-generated
+    # paraphrases of the manifest into prose).
+    ("skill_manifest_leak",
+     r"(?i)(\[STATE:\s*stage\s*=|"
+     r"my\s+(allowed\s+)?stages?\s+are|"
+     r"\bstage_id\s*[:=]|"
+     r"\bgate_id\s*[:=]|"
+     r"\bcsip\.(?:stages|outputs|gates)|"
+     r"the\s+skill\s+manifest|"
+     r"frontmatter\s+says)"),
 )

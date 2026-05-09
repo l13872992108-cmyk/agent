@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from api import csip, runner, sessions
+from api.runner import batch as runner_batch, pool as runner_pool, stream as runner_stream, workspace as runner_workspace
 
 
 # ---------------------------------------------------------------------------
@@ -57,13 +58,13 @@ def _reset_fake_clients():
 
 def _patch_run_dependencies(monkeypatch, *, collect_result: dict, project_root):
     """Patch the SDK client + collect_turn so runner.run_skill is hermetic."""
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
 
     async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
         return collect_result
 
-    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, project: project_root / sid)
+    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, project: project_root / sid)
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +115,7 @@ async def test_run_skill_marks_completed_status_when_done(monkeypatch, tmp_path,
     _patch_run_dependencies(monkeypatch, collect_result=collect_result, project_root=tmp_path)
 
     # Disable LLM summary call so the test stays hermetic.
-    monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="summary text"))
+    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary text"))
 
     sid = sessions.new_session_id()
     result = await runner.run_skill(
@@ -180,14 +181,14 @@ csip:
     )
     (output_dir / "report.html").write_text("<html></html>", encoding="utf-8")
 
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, project: workspace)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, project: workspace)
 
     async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
         return collect_result
 
-    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
-    monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="ignored"))
+    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="ignored"))
 
     result = await runner.run_skill(
         session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
@@ -255,9 +256,9 @@ async def test_run_skill_retries_once_when_required_output_missing(monkeypatch, 
         },
     ])
 
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda s, p: workspace)
-    monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="summary"))
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: workspace)
+    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
 
     call_count = {"n": 0}
 
@@ -269,7 +270,7 @@ async def test_run_skill_retries_once_when_required_output_missing(monkeypatch, 
             (workspace / "output" / "final_report.md").write_text("# final", encoding="utf-8")
         return next(turns)
 
-    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
         session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
@@ -308,9 +309,9 @@ async def test_run_skill_retries_in_conversation_when_output_empty(monkeypatch, 
         "cost_usd": 0.001,
     }
 
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda s, p: workspace)
-    monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="summary"))
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: workspace)
+    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
 
     call_count = {"n": 0}
 
@@ -321,7 +322,7 @@ async def test_run_skill_retries_in_conversation_when_output_empty(monkeypatch, 
             (out_dir / "final_report.md").write_text("# real report", encoding="utf-8")
         return completed_turn
 
-    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
         session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
@@ -359,9 +360,9 @@ async def test_run_skill_retry_uses_same_pooled_client(monkeypatch, tmp_path, tm
         "cost_usd": 0.001,
     }
 
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda s, p: workspace)
-    monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="summary"))
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: workspace)
+    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
 
     async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
         # Second call writes the file so retry succeeds.
@@ -369,7 +370,7 @@ async def test_run_skill_retry_uses_same_pooled_client(monkeypatch, tmp_path, tm
             (workspace / "output" / "final_report.md").write_text("# ok", encoding="utf-8")
         return completed_turn
 
-    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     await runner.run_skill(
         session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
@@ -408,9 +409,9 @@ async def test_run_skill_degrades_to_warning_when_retry_still_missing(monkeypatc
         "cost_usd": 0.001,
     }
 
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda s, p: workspace)
-    monkeypatch.setattr(runner, "generate_clean_summary", AsyncMock(return_value="summary"))
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: workspace)
+    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
 
     call_count = {"n": 0}
 
@@ -419,7 +420,7 @@ async def test_run_skill_degrades_to_warning_when_retry_still_missing(monkeypatc
         # File never gets written, even on retry.
         return completed_turn
 
-    monkeypatch.setattr(runner, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
         session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
@@ -432,13 +433,13 @@ async def test_run_skill_degrades_to_warning_when_retry_still_missing(monkeypatc
 
 @pytest.mark.asyncio
 async def test_run_skill_disconnects_client_even_on_collect_failure(monkeypatch, tmp_path):
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, project: tmp_path / sid)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, project: tmp_path / sid)
 
     async def _boom(*args, **kwargs):
         raise RuntimeError("collect failed")
 
-    monkeypatch.setattr(runner, "collect_turn", _boom)
+    monkeypatch.setattr(runner_batch, "collect_turn", _boom)
     sid = sessions.new_session_id()
     with pytest.raises(RuntimeError, match="collect failed"):
         await runner.run_skill(
@@ -504,7 +505,7 @@ async def test_chat_uses_stored_workspace(monkeypatch, tmp_path):
     })
     await sessions.bind_sdk_session(sid, "sdk-xyz")
 
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
 
     captured: dict = {}
 
@@ -520,7 +521,7 @@ async def test_chat_uses_stored_workspace(monkeypatch, tmp_path):
             "cost_usd": 0.0,
         }
 
-    monkeypatch.setattr(runner, "collect_turn", _capture)
+    monkeypatch.setattr(runner_batch, "collect_turn", _capture)
     await runner.chat(session_id=sid, feedback="continue")
 
     options = captured["client_options"]
@@ -664,13 +665,13 @@ async def test_pool_evicts_on_query_failure_and_falls_through(monkeypatch, tmp_p
 
 @pytest.mark.asyncio
 async def test_pool_failure_in_cold_path_disconnects_and_does_not_cache(monkeypatch, tmp_path):
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, project: tmp_path / sid)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, project: tmp_path / sid)
 
     async def _boom(*args, **kwargs):
         raise RuntimeError("collect failed")
 
-    monkeypatch.setattr(runner, "collect_turn", _boom)
+    monkeypatch.setattr(runner_batch, "collect_turn", _boom)
     sid = sessions.new_session_id()
     with pytest.raises(RuntimeError, match="collect failed"):
         await runner.run_skill(
@@ -827,13 +828,13 @@ async def test_pool_in_use_set_cleared_after_successful_turn(monkeypatch, tmp_pa
 async def test_pool_in_use_set_cleared_after_failed_turn(monkeypatch, tmp_path):
     """Failure path must still clear _in_use, otherwise the session is stuck
     'in use' forever and never gets evicted."""
-    monkeypatch.setattr(runner, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner, "_provision_workspace", lambda sid, project: tmp_path / sid)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, project: tmp_path / sid)
 
     async def _boom(*args, **kwargs):
         raise RuntimeError("collect failed")
 
-    monkeypatch.setattr(runner, "collect_turn", _boom)
+    monkeypatch.setattr(runner_batch, "collect_turn", _boom)
     sid = sessions.new_session_id()
     with pytest.raises(RuntimeError):
         await runner.run_skill(

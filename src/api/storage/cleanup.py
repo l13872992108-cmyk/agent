@@ -1,4 +1,14 @@
-"""Shared directory and file path constants."""
+"""``results/`` directory paths + idle-session cleanup.
+
+Owns ``RESULTS_DIR`` (the per-session workspace + artifact root),
+``REGISTRY_FILE`` (legacy JSON registry, retained only for migration),
+and the periodic eviction sweep that removes session directories whose
+``mtime`` is older than ``RESULTS_TTL_HOURS``.
+
+Lives in ``storage`` because the artifact registry and workspace IO are
+the only things that touch this directory; nothing here belongs in the
+HTTP / runtime layer.
+"""
 
 import os
 import shutil

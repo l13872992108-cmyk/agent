@@ -24,7 +24,7 @@ from _logging import get_logger
 from security.constants import BLOCKED_PATH_PREFIXES
 
 from .. import _db
-from .. import results as results_mod
+from . import cleanup as results_mod
 from .media import media_type
 from .scanner import collect_declared_outputs
 
