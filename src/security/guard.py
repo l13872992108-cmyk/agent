@@ -426,6 +426,26 @@ async def hook_scan_tool_response(input_data, tool_use_id, context):
 
 
 # ---------------------------------------------------------------------------
+# Module-level hook — no workspace context, prefix blocklist always enforced
+# ---------------------------------------------------------------------------
+
+@_safe_blocking("hook_protect_sensitive_files")
+async def hook_protect_sensitive_files(input_data, tool_use_id, context):
+    """Deny Read/Write/Edit on sensitive paths from any cwd.
+
+    This is the module-level variant used by tests and by sessions that have
+    not yet established a workspace. Unlike ``make_hook_protect_sensitive_files``
+    it has no workspace exemption — every path must pass the prefix blocklist.
+    """
+    tool_input = input_data.get("tool_input", {})
+    file_path = tool_input.get("file_path", "") or tool_input.get("path", "")
+    if not file_path:
+        return {}
+    deny = _check_sensitive_path(file_path, input_data.get("tool_name", ""), workspace=None)
+    return deny if deny is not None else {}
+
+
+# ---------------------------------------------------------------------------
 # Per-session factories — bind the workspace path into the hook closure
 # ---------------------------------------------------------------------------
 
