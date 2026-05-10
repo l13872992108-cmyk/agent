@@ -262,7 +262,10 @@ def build_agent_options(
                 HookMatcher(matcher="Bash", hooks=[hook_bash_policy]),
                 HookMatcher(matcher="Write", hooks=[hook_protect_writes, hook_protect_sensitive]),
                 HookMatcher(matcher="Edit", hooks=[hook_protect_writes, hook_protect_sensitive]),
-                HookMatcher(matcher="WebFetch", hooks=[hook_block_ssrf]),
+                # SSRF hook is universal (no matcher) — it self-filters to
+                # WebFetch + mcp__* internally so any MCP tool that accepts a
+                # URL argument under any field name still gets gated.
+                HookMatcher(hooks=[hook_block_ssrf]),
                 HookMatcher(hooks=[hook_audit_pre_tool]),
             ],
             "PostToolUse": [

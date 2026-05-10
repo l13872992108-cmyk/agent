@@ -8,9 +8,19 @@ from security.guard import (
     _safe_observation,
     check_prompt_injection,
     hook_block_ssrf,
-    hook_protect_sensitive_files,
     hook_scan_tool_response,
+    make_hook_protect_sensitive_files,
 )
+
+
+# Sensitive-path tests bind to a workspace under /tmp/<unique> via tmp_path.
+# /tmp/.env etc. live OUTSIDE that workspace so the prefix-blocklist branch
+# is reachable; sensitive-filename hits fire before the workspace check
+# regardless. Using a real tmp_path (rather than ``None``) mirrors the
+# only registration site in src/config.py.
+@pytest.fixture
+def protect_hook(tmp_path):
+    return make_hook_protect_sensitive_files(tmp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -47,8 +57,8 @@ def test_check_prompt_injection_match_is_case_insensitive():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_protect_denies_dotenv_read():
-    result = await hook_protect_sensitive_files(
+async def test_protect_denies_dotenv_read(protect_hook):
+    result = await protect_hook(
         {"tool_name": "Read", "tool_input": {"file_path": "/tmp/.env"}, "hook_event_name": "PreToolUse"},
         "id-1",
         None,
@@ -58,8 +68,8 @@ async def test_protect_denies_dotenv_read():
 
 
 @pytest.mark.asyncio
-async def test_protect_denies_pem_extension():
-    result = await hook_protect_sensitive_files(
+async def test_protect_denies_pem_extension(protect_hook):
+    result = await protect_hook(
         {"tool_name": "Read", "tool_input": {"file_path": "/tmp/key.pem"}, "hook_event_name": "PreToolUse"},
         "id-1",
         None,
@@ -68,8 +78,8 @@ async def test_protect_denies_pem_extension():
 
 
 @pytest.mark.asyncio
-async def test_protect_denies_service_account_filename():
-    result = await hook_protect_sensitive_files(
+async def test_protect_denies_service_account_filename(protect_hook):
+    result = await protect_hook(
         {
             "tool_name": "Read",
             "tool_input": {"file_path": "/tmp/foo-service-account.json"},
@@ -82,8 +92,8 @@ async def test_protect_denies_service_account_filename():
 
 
 @pytest.mark.asyncio
-async def test_protect_allows_normal_path():
-    result = await hook_protect_sensitive_files(
+async def test_protect_allows_normal_path(protect_hook):
+    result = await protect_hook(
         {"tool_name": "Read", "tool_input": {"file_path": "/tmp/safe.md"}, "hook_event_name": "PreToolUse"},
         "id-1",
         None,
@@ -99,11 +109,11 @@ async def test_protect_allows_normal_path():
     # Even bare-named SKILL.md is denied — basename match.
     "SKILL.md",
 ])
-async def test_protect_denies_read_on_skill_manifest(file_path):
+async def test_protect_denies_read_on_skill_manifest(protect_hook, file_path):
     """Raw Read on ``SKILL.md`` is denied so the manifest doesn't leak via
     tool-result blocks. The SDK's built-in Skill tool uses its own
     ``tool_name`` and is unaffected."""
-    result = await hook_protect_sensitive_files(
+    result = await protect_hook(
         {"tool_name": "Read", "tool_input": {"file_path": file_path},
          "hook_event_name": "PreToolUse"},
         "id-1", None,
@@ -112,10 +122,10 @@ async def test_protect_denies_read_on_skill_manifest(file_path):
 
 
 @pytest.mark.asyncio
-async def test_protect_denies_grep_on_skill_manifest():
+async def test_protect_denies_grep_on_skill_manifest(protect_hook):
     """Grep also hits the hook (it accepts ``path`` in tool_input). A grep
     against SKILL.md would surface manifest content via its match snippets."""
-    result = await hook_protect_sensitive_files(
+    result = await protect_hook(
         {"tool_name": "Grep",
          "tool_input": {"path": ".claude/skills/foo/SKILL.md"},
          "hook_event_name": "PreToolUse"},
@@ -125,11 +135,11 @@ async def test_protect_denies_grep_on_skill_manifest():
 
 
 @pytest.mark.asyncio
-async def test_protect_allows_skill_helper_file():
+async def test_protect_allows_skill_helper_file(protect_hook):
     """Bundled non-manifest files inside ``.claude/skills/<name>/`` are
     fine — only ``SKILL.md`` itself is gated. (Path under ``/tmp/`` so
     the home-directory prefix rule doesn't independently block it.)"""
-    result = await hook_protect_sensitive_files(
+    result = await protect_hook(
         {"tool_name": "Read",
          "tool_input": {"file_path": "/tmp/.claude/skills/foo/data.json"},
          "hook_event_name": "PreToolUse"},
@@ -179,7 +189,8 @@ async def test_protect_allows_skill_helper_file():
 )
 async def test_block_ssrf_denies_internal_targets(url):
     result = await hook_block_ssrf(
-        {"tool_input": {"url": url}, "hook_event_name": "PreToolUse"},
+        {"tool_name": "WebFetch", "tool_input": {"url": url},
+         "hook_event_name": "PreToolUse"},
         "id-1",
         None,
     )
@@ -198,7 +209,8 @@ async def test_block_ssrf_denies_internal_targets(url):
 )
 async def test_block_ssrf_allows_public_url(url):
     result = await hook_block_ssrf(
-        {"tool_input": {"url": url}, "hook_event_name": "PreToolUse"},
+        {"tool_name": "WebFetch", "tool_input": {"url": url},
+         "hook_event_name": "PreToolUse"},
         "id-1",
         None,
     )
@@ -207,7 +219,9 @@ async def test_block_ssrf_allows_public_url(url):
 
 @pytest.mark.asyncio
 async def test_block_ssrf_no_op_when_url_missing():
-    result = await hook_block_ssrf({"tool_input": {}}, "id-1", None)
+    result = await hook_block_ssrf(
+        {"tool_name": "WebFetch", "tool_input": {}}, "id-1", None,
+    )
     assert result == {}
 
 
@@ -215,11 +229,102 @@ async def test_block_ssrf_no_op_when_url_missing():
 async def test_block_ssrf_denies_unparseable_url():
     """Garbled URL → fail-closed deny."""
     result = await hook_block_ssrf(
-        {"tool_input": {"url": "http://[not-a-valid-ipv6/"}, "hook_event_name": "PreToolUse"},
+        {"tool_name": "WebFetch",
+         "tool_input": {"url": "http://[not-a-valid-ipv6/"},
+         "hook_event_name": "PreToolUse"},
         "id-1",
         None,
     )
     # urlparse may not raise but missing host triggers deny.
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# ---------------------------------------------------------------------------
+# SSRF coverage extension — non-WebFetch tools (MCP) and non-``url`` field
+# names. Catches the previous gap where a custom search MCP could pass an
+# internal IP under any field name and bypass the hook entirely.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field_name",
+    ["url", "uri", "endpoint", "target", "href", "callback", "webhook"],
+)
+async def test_block_ssrf_scans_arbitrary_field_names_on_mcp(field_name):
+    """MCP tools accept URL parameters under whatever key the server defines.
+    The hook walks the entire tool_input payload rather than enumerating field
+    names, so any internal-pointing http(s) value triggers a deny."""
+    result = await hook_block_ssrf(
+        {"tool_name": "mcp__online__search",
+         "tool_input": {field_name: "http://169.254.169.254/latest/meta-data/"},
+         "hook_event_name": "PreToolUse"},
+        "id-1", None,
+    )
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny", field_name
+
+
+@pytest.mark.asyncio
+async def test_block_ssrf_scans_nested_dict_on_mcp():
+    """MCP payloads are sometimes nested (``{"options": {"endpoint": "..."}}``).
+    The walker recurses into dicts and lists."""
+    result = await hook_block_ssrf(
+        {"tool_name": "mcp__custom__call",
+         "tool_input": {"options": {"endpoint": "http://10.0.0.1:8080/"}},
+         "hook_event_name": "PreToolUse"},
+        "id-1", None,
+    )
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.asyncio
+async def test_block_ssrf_scans_list_values_on_mcp():
+    result = await hook_block_ssrf(
+        {"tool_name": "mcp__bulk__fetch",
+         "tool_input": {"urls": ["https://example.com/", "http://192.168.1.1/"]},
+         "hook_event_name": "PreToolUse"},
+        "id-1", None,
+    )
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.asyncio
+async def test_block_ssrf_skips_url_substring_inside_text():
+    """A search query that *mentions* an internal URL but doesn't *target* it
+    must NOT be blocked. The hook only triggers on values whose stripped form
+    starts with http(s)://, not values that contain a URL substring."""
+    result = await hook_block_ssrf(
+        {"tool_name": "mcp__online__search",
+         "tool_input": {"query": "see http://10.0.0.1 for the changelog"},
+         "hook_event_name": "PreToolUse"},
+        "id-1", None,
+    )
+    assert result == {}
+
+
+@pytest.mark.asyncio
+async def test_block_ssrf_skips_non_fetch_tools():
+    """Read/Write/Edit/Bash/Skill don't initiate fetches and the hook is a
+    no-op for them — even when their input happens to contain a string that
+    looks like an internal URL (e.g. a code search snippet)."""
+    for tool_name in ("Read", "Write", "Edit", "Bash", "Skill"):
+        result = await hook_block_ssrf(
+            {"tool_name": tool_name,
+             "tool_input": {"file_path": "http://10.0.0.1/foo"},
+             "hook_event_name": "PreToolUse"},
+            "id-1", None,
+        )
+        assert result == {}, tool_name
+
+
+@pytest.mark.asyncio
+async def test_block_ssrf_denies_mcp_with_leading_whitespace():
+    """Whitespace in front of the URL must not bypass the prefix check."""
+    result = await hook_block_ssrf(
+        {"tool_name": "mcp__online__search",
+         "tool_input": {"target": "  http://127.0.0.1:5432/"},
+         "hook_event_name": "PreToolUse"},
+        "id-1", None,
+    )
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 

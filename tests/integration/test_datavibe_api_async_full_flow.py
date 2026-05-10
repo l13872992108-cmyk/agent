@@ -128,7 +128,7 @@ def _require_credentials():
 # Polling helper — wait until the async task reaches a terminal state.
 # ---------------------------------------------------------------------------
 
-def _poll_until_terminal(client, session_id: str) -> dict:
+def _poll_until_terminal(client, session_id: str, headers: dict) -> dict:
     """Block until ``async_status`` flips to done/error/cancelled.
 
     Returns the FULL response body of the final ``GET /sessions/{id}`` (so the
@@ -139,7 +139,7 @@ def _poll_until_terminal(client, session_id: str) -> dict:
     last_status: str | None = None
     poll_count = 0
     while time.monotonic() < deadline:
-        resp = client.get(f"/api/v1/sessions/{session_id}")
+        resp = client.get(f"/api/v1/sessions/{session_id}", headers=headers)
         if resp.status_code != 200:
             pytest.fail(
                 f"GET /sessions/{session_id} returned {resp.status_code}: "
@@ -205,11 +205,26 @@ def test_datavibe_full_flow_via_async_http_api():
 
     log.info("=== datavibe ASYNC API e2e: starting ===")
 
+    # Auth: when ``API_AUTH_TOKEN`` is set the app installs
+    # ``BearerTokenMiddleware`` which 401s anything missing the header.
+    # When unset, middleware is bypassed and headers don't matter.
+    auth_token = os.environ.get("API_AUTH_TOKEN", "").strip()
+    auth_headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+
     with TestClient(app) as client:
+        if auth_headers:
+            # Sanity: missing-header request must 401 — proves auth wired.
+            probe = client.post(EXECUTE_ENDPOINT, json={"topic": "ping"})
+            assert probe.status_code == 401, (
+                f"API_AUTH_TOKEN set but request without header returned "
+                f"{probe.status_code}; auth middleware not installed?"
+            )
+
         # ---- POST /execute ----
         resp = client.post(
             EXECUTE_ENDPOINT,
             json={"topic": INITIAL_BRIEFING},
+            headers=auth_headers,
         )
         assert resp.status_code == 202, (
             f"POST /execute returned {resp.status_code}: {resp.text[:1000]}"
@@ -223,7 +238,7 @@ def test_datavibe_full_flow_via_async_http_api():
         log.info("[execute] session_id=%s queued", session_id)
 
         # ---- Poll until first turn done ----
-        async_body = _poll_until_terminal(client, session_id)
+        async_body = _poll_until_terminal(client, session_id, auth_headers)
         result = _result_from_async_body(async_body)
         state = result["session_state"]
         _log_turn(0, result)
@@ -256,6 +271,7 @@ def test_datavibe_full_flow_via_async_http_api():
             cont_resp = client.post(
                 f"/api/v1/sessions/{session_id}/continue",
                 json={"feedback": feedback},
+                headers=auth_headers,
             )
             assert cont_resp.status_code == 202, (
                 f"POST /continue turn {turn} returned {cont_resp.status_code}: "
@@ -267,7 +283,7 @@ def test_datavibe_full_flow_via_async_http_api():
             )
 
             # Poll until this turn completes.
-            async_body = _poll_until_terminal(client, session_id)
+            async_body = _poll_until_terminal(client, session_id, auth_headers)
             last_result = _result_from_async_body(async_body)
             state = last_result["session_state"]
             _log_turn(turn, last_result)
@@ -289,7 +305,9 @@ def test_datavibe_full_flow_via_async_http_api():
         assert last_result["done"] is True
 
         # ---- Resources ----
-        resp = client.get(f"/api/v1/sessions/{session_id}/resources")
+        resp = client.get(
+            f"/api/v1/sessions/{session_id}/resources", headers=auth_headers,
+        )
         assert resp.status_code == 200, (
             f"resources list HTTP {resp.status_code}: {resp.text[:500]}"
         )
@@ -311,7 +329,9 @@ def test_datavibe_full_flow_via_async_http_api():
 
         # ---- Download ----
         rid = md_resource["resource_id"]
-        resp = client.get(f"/api/v1/sessions/{session_id}/resources/{rid}")
+        resp = client.get(
+            f"/api/v1/sessions/{session_id}/resources/{rid}", headers=auth_headers,
+        )
         assert resp.status_code == 200, (
             f"resource download HTTP {resp.status_code}: {resp.text[:500]}"
         )

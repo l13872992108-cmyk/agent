@@ -18,8 +18,8 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - `permission_mode=dontAsk` + `allowed_tools` — 白名单外工具静默拒绝
 - `make_hook_bash_policy(workspace)` — `bashlex` 解析每条 Bash，argv[0] 走 `BASH_EXECUTABLE_ALLOWLIST`/`DENYLIST`；写入目标 + argv 路径参数必须在 session workspace 内；命令长度上限
 - `make_hook_protect_writes(workspace)` — Write/Edit 的 `file_path` realpath 后必须在 workspace 内（防 `..` 穿越 + symlink 逃逸）
-- `hook_protect_sensitive_files` — 阻止 Read 访问 `.env`、`~/.ssh/`、`/etc/` 等
-- `hook_block_ssrf` — `urlparse` + `ipaddress` 6 属性判定（loopback/link_local/private/multicast/unspecified/reserved），覆盖 IPv4 RFC 1918 + IPv6 内网；scheme 必须 ∈ {http, https}；非 IP 主机名走 `BLOCKED_HOSTNAMES`（localhost / GCP IMDS / Docker / k8s service DNS）；DNS rebinding 由 L3 出口防火墙兜底
+- `make_hook_protect_sensitive_files(workspace)` — 阻止 Read/Write/Edit 访问 `.env`、`SKILL.md`、`~/.ssh/`、`/etc/` 等；workspace 内路径绕过前缀黑名单（workspace 自身落在 `~/...` 下，否则会被 home 规则误杀）
+- `hook_block_ssrf` — **universal matcher**（不限 WebFetch），内部 self-filter 到 `WebFetch` + `mcp__*`；递归遍历 `tool_input` 任意嵌套字段，对 strip 后以 `http(s)://` 起头的字符串值做判定（`urlparse` + `ipaddress` 6 属性：loopback/link_local/private/multicast/unspecified/reserved），覆盖 IPv4 RFC 1918 + IPv6 内网；scheme 必须 ∈ {http, https}；非 IP 主机名走 `BLOCKED_HOSTNAMES`（localhost / GCP IMDS / Docker / k8s service DNS）；DNS rebinding 由 L3 出口防火墙兜底（**部署必须项**，见下方）
 - `max_turns=_MAX_TURNS`（默认 50，env `MAX_TURNS` 覆盖）— 防止无限循环；累计跨 `/chat` `/continue`，resume 不重置
 - HTTP `BodySizeLimitMiddleware` — 请求 body > `API_MAX_BODY_BYTES`（默认 1 MiB）→ 413
 - HTTP `GlobalConcurrencyMiddleware` — 进程内并发 ≥ `API_GLOBAL_CONCURRENCY`（默认 32）→ 429 + `Retry-After`；`/health` 绕过
@@ -34,6 +34,12 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - 全部工具调用写入 `logs/agent_audit.log`；Stop hook 会话结束记录。**所有注入相关 audit 行只记 pattern 名 + 长度，不记原文**——防 audit log 自身变成注入语料库（`INJECTION_REJECTED` / `INJECTION_ATTEMPT` / `INDIRECT_INJECTION` / `OUTPUT_PATTERN_HIT`）
 
 > Bash policy / Write 保护是 per-session factory（绑定 `cwd_override` = `results/<session_id>/workspace`）。模块级 hook 拿不到 workspace 路径，无法做包含校验。
+
+### 部署硬要求（不满足 = A 类防御出现缺口）
+
+- **L3 出口防火墙必须存在**。`hook_block_ssrf` 只挡两类目标：(a) URL 字段直接写字面 IP（v4/v6 + RFC 1918 / loopback / link-local / multicast / unspecified / reserved），(b) URL 字段直接写已知内部 hostname（`BLOCKED_HOSTNAMES`：`localhost` / GCP IMDS / Docker / k8s）。**任何解析后才落到内网的公网 hostname**（DNS rebinding、攻击者控制的域名 A 记录指向 `10.x.x.x`）都不被拦截——必须靠出口防火墙拒绝到 RFC 1918 / loopback / link-local 的连接。开发机 / CI 跑生产路径前**先确认出口规则已就位**。
+- **代码层不做公网正向白名单**——hook 是黑名单制，公网域名一律放行。要按域名白名单限制（反 exfil），必须在部署层做（egress proxy / NetworkPolicy / iptables）。
+- 完整部署指引（squid 配置、k8s NetworkPolicy、iptables 模板、最小白名单清单、验证步骤）见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。新增 skill 带 HTTP 调用时，必须同步更新该文档 §1.2 + 部署侧 ACL。
 
 ## Agent skills
 

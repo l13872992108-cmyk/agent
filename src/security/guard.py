@@ -1,8 +1,9 @@
 """Blocking hooks + prompt injection guard.
 
 Module-level hooks (stateless, registered globally):
-- ``hook_protect_sensitive_files`` — denies Read of sensitive paths.
-- ``hook_block_ssrf`` — denies WebFetch URLs targeting internal ranges.
+- ``hook_block_ssrf`` — denies WebFetch / mcp__* URLs targeting internal ranges.
+  Self-filters by tool name; walks the entire ``tool_input`` payload for
+  http(s)-shaped string values to catch arbitrary URL field names.
 - ``hook_detect_injection`` — logs low-confidence injection keywords (UserPromptSubmit).
 - ``hook_scan_tool_response`` — PostToolUse scan of WebFetch/WebSearch/MCP
   results for indirect-injection keywords; injects a warning context to the LLM
@@ -12,6 +13,9 @@ Per-session factories (closure over the session's workspace path):
 - ``make_hook_bash_policy(workspace)`` — parses Bash commands and applies the
   executable allowlist + write-target containment.
 - ``make_hook_protect_writes(workspace)`` — confines Write/Edit to workspace.
+- ``make_hook_protect_sensitive_files(workspace)`` — denies Read/Write/Edit on
+  sensitive paths; workspace-internal paths bypass the prefix blocklist (since
+  workspaces live under ``~/...`` which would otherwise match the home rule).
 
 All blocking hooks are wrapped with ``_safe_blocking`` (fail-closed: any
 exception → deny), and observation hooks with ``_safe_observation``
@@ -26,6 +30,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 from functools import wraps
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
@@ -167,23 +172,6 @@ def _deny_filename(file_path: str, tool_name: str) -> dict:
     }
 
 
-@_safe_blocking("hook_protect_sensitive_files")
-async def hook_protect_sensitive_files(input_data, tool_use_id, context):
-    """Module-level Read sensitive-path hook (no workspace context).
-
-    Use ``make_hook_protect_sensitive_files(workspace)`` instead when you have
-    a per-session workspace; the factory variant exempts workspace-internal
-    paths from the prefix blocklist so the workspace's own location under
-    ``~/...`` doesn't trigger the home-directory rule.
-    """
-    tool_input = input_data.get("tool_input", {})
-    file_path = tool_input.get("file_path", "") or tool_input.get("path", "")
-    if not file_path:
-        return {}
-    deny = _check_sensitive_path(file_path, input_data.get("tool_name", ""), workspace=None)
-    return deny if deny is not None else {}
-
-
 def _classify_ssrf_target(url: str) -> Optional[str]:
     """Decide whether ``url`` resolves to an internal target. Fail-closed.
 
@@ -237,20 +225,76 @@ def _classify_ssrf_target(url: str) -> Optional[str]:
     return None
 
 
+# Tool-name predicates for SSRF input scanning. WebFetch is the obvious
+# target. MCP tools (``mcp__*``) reach out-of-process servers we don't
+# control — any of them may accept a URL parameter under arbitrary field
+# names (``url`` / ``endpoint`` / ``target`` / ``href`` / ...). Rather than
+# enumerate field names per server, walk all string values under
+# ``tool_input`` and check the ones that *are* a URL (strip + startswith
+# ``http://`` / ``https://``). Read/Write/Edit/Bash/Skill don't initiate
+# network fetches and are skipped to keep this hook cheap.
+def _tool_can_initiate_fetch(tool_name: str) -> bool:
+    if tool_name == "WebFetch":
+        return True
+    return tool_name.startswith("mcp__")
+
+
+# Any URI scheme — ``scheme://...``. We accept any scheme here (not just
+# http/https) so non-http SSRF escape hatches (``file://``, ``gopher://``,
+# ``dict://``, ``ftp://``) still flow into ``_classify_ssrf_target`` which
+# enforces the scheme allowlist. The walker only exists to skip
+# natural-language fields that *mention* a URL substring without targeting
+# one — fields whose stripped value *is* a URI qualify.
+_URI_SHAPE = re.compile(r"^[a-z][a-z0-9+.\-]*://", re.IGNORECASE)
+
+
+def _iter_url_values(node: Any):
+    """Yield every value in ``node`` that looks like a URI (``scheme://...``).
+
+    A value qualifies only when its stripped form starts with a URI scheme —
+    this catches the SSRF-target shape (``{"url": "http://10.0.0.1"}``,
+    ``{"path": "file:///etc/passwd"}``) without false-positive on
+    natural-language fields that *contain* a URL substring
+    (``{"query": "summarise http://x"}``).
+    """
+    if isinstance(node, str):
+        s = node.strip()
+        if _URI_SHAPE.match(s):
+            yield s
+        return
+    if isinstance(node, dict):
+        for v in node.values():
+            yield from _iter_url_values(v)
+        return
+    if isinstance(node, (list, tuple)):
+        for v in node:
+            yield from _iter_url_values(v)
+
+
 @_safe_blocking("hook_block_ssrf")
 async def hook_block_ssrf(input_data, tool_use_id, context):
-    """Deny WebFetch URLs that target loopback / link-local / private ranges."""
-    url = input_data.get("tool_input", {}).get("url", "")
-    if not url:
+    """Deny tool input URLs that target loopback / link-local / private ranges.
+
+    Runs on every PreToolUse event but short-circuits unless the tool can
+    initiate a fetch (``WebFetch`` or ``mcp__*``). For matching tools, walks
+    the entire ``tool_input`` payload and rejects on the first URL that
+    classifies as internal — this handles MCP servers that take URL
+    arguments under arbitrary field names.
+    """
+    tool_name = input_data.get("tool_name", "")
+    if not _tool_can_initiate_fetch(tool_name):
         return {}
-    reason = _classify_ssrf_target(url)
-    if reason is None:
-        return {}
-    _audit.warning(
-        "SSRF_BLOCKED tool=%s url=%s reason=%s",
-        input_data.get("tool_name"), url, reason,
-    )
-    return _deny(input_data, None, f"拒绝访问内网/非公网地址 ({reason})")
+    tool_input = input_data.get("tool_input", {}) or {}
+    for url in _iter_url_values(tool_input):
+        reason = _classify_ssrf_target(url)
+        if reason is None:
+            continue
+        _audit.warning(
+            "SSRF_BLOCKED tool=%s url=%s reason=%s",
+            tool_name, url, reason,
+        )
+        return _deny(input_data, None, f"拒绝访问内网/非公网地址 ({reason})")
+    return {}
 
 
 @_safe_observation("hook_detect_injection")
