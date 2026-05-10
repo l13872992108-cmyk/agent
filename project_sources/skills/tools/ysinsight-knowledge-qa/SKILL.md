@@ -59,7 +59,7 @@ python3 .claude/skills/ysinsight-knowledge-qa/scripts/knowledge_qa.py --list-dat
 
 `--database` is **required** — without it the script exits with code 1 and prints "无法判断应查询哪个知识库". Use `--list-databases` if unsure which database to pass.
 
-Tunables: `--poll-interval` (default 20s), `--max-poll-time` (default 0 = unlimited).
+Options: `--poll-interval` (default 20s), `--max-poll-time` (default 0 = unlimited), `--show-usage` (print token usage after result).
 
 ## How It Works
 

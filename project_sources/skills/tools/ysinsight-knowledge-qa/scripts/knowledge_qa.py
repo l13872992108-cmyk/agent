@@ -18,7 +18,7 @@ import sys
 import urllib.parse
 
 
-def _do_poll(conn: http.client.HTTPConnection, path: str, token: str | None, job_id: str, poll_interval: int, max_total: int | None) -> str:
+def _do_poll(conn: http.client.HTTPConnection, path: str, token: str | None, job_id: str, poll_interval: int, max_total: int | None, show_usage: bool) -> str:
     """Poll job status until completed or failed. Reuses keep-alive connection; reconnects on drop."""
     import time
     headers = {"Accept": "application/json"}
@@ -48,6 +48,12 @@ def _do_poll(conn: http.client.HTTPConnection, path: str, token: str | None, job
         if status == "completed":
             result = data.get("result", "")
             print(result, end="")
+            if show_usage:
+                usage = data.get("usage")
+                if usage:
+                    print(f"\n[usage] total_tokens={usage.get('total_tokens', '?')} tool_uses={usage.get('tool_uses', '?')} duration_ms={usage.get('duration_ms', '?')}", file=sys.stderr)
+                else:
+                    print(f"\n[usage] not available", file=sys.stderr)
             return result
         elif status == "failed":
             error = data.get("error", "unknown error")
@@ -70,6 +76,7 @@ def main() -> None:
     parser.add_argument("--list-databases", action="store_true", help="List available knowledge bases and exit")
     parser.add_argument("--poll-interval", type=int, default=20, help="Poll interval in seconds (default 20)")
     parser.add_argument("--max-poll-time", type=int, default=0, help="Max total polling time in seconds (0=unlimited, default 0)")
+    parser.add_argument("--show-usage", action="store_true", help="Show token usage after result")
     args = parser.parse_args()
 
     try:
@@ -126,7 +133,7 @@ def main() -> None:
             print("Error: no job_id returned", file=sys.stderr)
             sys.exit(1)
 
-        _do_poll(conn, path, token, job_id, args.poll_interval, args.max_poll_time or None)
+        _do_poll(conn, path, token, job_id, args.poll_interval, args.max_poll_time or None, args.show_usage)
 
     except TimeoutError as exc:
         print(f"TimeoutError: {exc}", file=sys.stderr)

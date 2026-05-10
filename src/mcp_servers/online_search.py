@@ -16,7 +16,7 @@ import os
 import re
 import time
 from html import unescape
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote
 from xml.etree import ElementTree
 
@@ -38,16 +38,6 @@ _TOOL_DESCRIPTION = (
     "Search the web for current information. "
     "Best for Chinese internet content, recent news, and technical docs."
 )
-_TOOL_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "query": {
-            "type": "string",
-            "description": "Search query in natural language. Be specific.",
-        },
-    },
-    "required": ["query"],
-}
 
 
 def _extract_search_result(data: dict[str, Any]) -> str:
@@ -289,7 +279,16 @@ async def _call_online_search(query: str) -> str:
     return _extract_search_result(data)
 
 
-@tool(_TOOL_NAME, _TOOL_DESCRIPTION, _TOOL_SCHEMA)
+@tool(
+    _TOOL_NAME,
+    _TOOL_DESCRIPTION,
+    # Per-parameter ``Annotated[type, "description"]`` is the
+    # claude-agent-sdk 0.1.52+ replacement for the hand-written JSON Schema
+    # dict. The decorator builds the same schema at registration time but
+    # keeps the description next to the type so they can't drift apart
+    # across edits.
+    {"query": Annotated[str, "Search query in natural language. Be specific."]},
+)
 async def search(args: dict[str, Any]) -> dict[str, Any]:
     """Execute a web search; returns plain text answer + sources."""
     query = args.get("query", "")

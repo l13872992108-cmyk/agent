@@ -29,6 +29,64 @@ _DATAVIBE_REQUEST_TIMEOUT_SECONDS = int(
 # docs/03.skill-execution-protocol.md §7 for the full resource-cap matrix.
 _MAX_TURNS = int(os.getenv("MAX_TURNS", "50"))
 
+# USD hard cap per session — claude-agent-sdk 0.1.x ``max_budget_usd``. Hits
+# return ``ResultMessage(subtype="error_max_budget_usd", is_error=True)``. Step
+# cap and dollar cap are independent: a single turn can spend $10 in one
+# extended-thinking burst even at low turn counts; without a USD cap, an
+# indirect-injection loop can chew through budget before ``_MAX_TURNS`` trips.
+# Empty / 0 / negative disables the cap (matches SDK semantics for ``None``).
+def _parse_max_budget_usd(raw: str) -> Optional[float]:
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        v = float(raw)
+    except ValueError:
+        return None
+    return v if v > 0 else None
+_MAX_BUDGET_USD = _parse_max_budget_usd(os.getenv("MAX_BUDGET_USD", ""))
+
+# Fallback model for primary-model failures (rate limit / unavailable). When
+# the primary returns 429/5xx, the SDK retries against this model. The repo
+# default is unset so production opts in deliberately — silently downgrading
+# from Opus to Haiku without ops awareness can mask quality regressions.
+_FALLBACK_MODEL = os.getenv("FALLBACK_MODEL", "").strip() or None
+
+# API-side task budget in tokens (claude-agent-sdk 0.1.x ``task_budget``).
+# When set, the SDK forwards a ``task-budgets-2026-03-13`` beta header so the
+# model is told its remaining budget and can pace tool use accordingly. This
+# is a soft pacing signal — the model can still overshoot — distinct from
+# ``max_budget_usd`` which is a hard SDK-side stop. Off by default because
+# the beta header requires support on the upstream API; third-party
+# proxies pointed at by ``ANTHROPIC_BASE_URL`` may not pass it through.
+_TASK_BUDGET_TOKENS = int(os.getenv("TASK_BUDGET_TOKENS", "0") or "0")
+
+# File checkpointing (claude-agent-sdk 0.1.x ``enable_file_checkpointing``).
+# When enabled the SDK snapshots files before each modification so that
+# ``ClaudeSDKClient.rewind_files(user_message_id)`` can restore the state at
+# any prior user message. Default OFF — disk impact is bounded by the per-
+# session workspace under ``RESULTS_DIR/<sid>/workspace/`` but unbounded in
+# the number of files modified across the session, and there is no API
+# surface yet that exposes ``rewind_files`` to clients. Operators opt in
+# when they want the safety net (and have evaluated disk headroom).
+_ENABLE_FILE_CHECKPOINTING = os.getenv(
+    "ENABLE_FILE_CHECKPOINTING", ""
+).strip().lower() in ("1", "true", "yes", "on")
+
+# Partial-message streaming (claude-agent-sdk 0.1.x ``include_partial_messages``).
+# When enabled, ``client.receive_response()`` yields ``StreamEvent`` objects
+# carrying token-level deltas in addition to the existing ``AssistantMessage``
+# block-level events. Default OFF — the streaming UX path in
+# ``api.chat.stream_events`` aggregates on the block boundary today; consuming
+# token deltas requires reworking the sliding-window text sanitiser to handle
+# partial UTF-8 sequences and re-test the cross-block path-leak protection.
+# The flag is plumbed end-to-end so the SDK doesn't surprise the consumer with
+# new event types when someone flips it on, but the consume loops just log-
+# and-drop ``StreamEvent`` until the UX work lands.
+_INCLUDE_PARTIAL_MESSAGES = os.getenv(
+    "STREAM_PARTIAL_MESSAGES", ""
+).strip().lower() in ("1", "true", "yes", "on")
+
 # Extended thinking — when enabled, the model emits ``ThinkingBlock``s before
 # user-visible prose, exposing its reasoning. Default ``adaptive`` lets the
 # model choose how much to reason; ``enabled`` forces ``ENABLE_THINKING_BUDGET``
@@ -57,8 +115,10 @@ from paths import REPO_ROOT as _REPO_ROOT
 
 _ONLINE_SEARCH_TOOL_NAME = os.environ.get("ONLINE_SEARCH_TOOL_NAME", "mcp__online__search")
 
-# Cached at module level — invalidated by calling refresh_metadata_cache()
-_metadata_cache: dict[str, Optional[str]] = {}
+# Cached at module level — invalidated by calling refresh_metadata_cache().
+# Holds the raw [project.<name>] table so per-field readers (model, fallback,
+# etc.) can extract their slice without re-parsing the TOML on every call.
+_metadata_cache: dict[str, dict[str, Any]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -101,11 +161,32 @@ _UNTRUSTED_DATA_ANCHOR = """\
 
 
 def _build_system_prompt() -> SystemPromptPreset:
-    """Default ``claude_code`` preset with the untrusted-data anchor appended."""
+    """Default ``claude_code`` preset with the untrusted-data anchor appended.
+
+    ``exclude_dynamic_sections=True`` strips per-call mutables (cwd, git
+    status, auto-memory) from the system prompt so the prefix is byte-stable
+    across turns and across sessions. With a stable prefix, Anthropic's
+    prompt cache hits on every continuation turn (5 min default TTL) and
+    on a fresh session within the same TTL window — the bundled CLI emits
+    the ``cache_control`` markers itself once it knows the preset is
+    cacheable. The stripped sections are re-injected into the first user
+    message so the model still has access to them when it actually needs
+    cwd-aware behavior.
+
+    Effect: short, LLM-bound turns (Stage 1-3 confirms, ~15-55s) stand
+    to lose the 5-10K-token system-prompt re-process cost on cache hits;
+    heavy tool-bound turns (KB queries, ~minutes) are dominated by
+    external wait, so the savings there are noise. Net win, no behavioral
+    regression — our skills don't depend on cwd appearing in system vs
+    user message.
+
+    Bundled CLI 2.1.97 supports the flag; older CLIs silently ignore it.
+    """
     return SystemPromptPreset(
         type="preset",
         preset="claude_code",
         append=_UNTRUSTED_DATA_ANCHOR,
+        exclude_dynamic_sections=True,
     )
 
 
@@ -142,21 +223,33 @@ def refresh_metadata_cache() -> None:
     try:
         metadata = tomllib.loads(metadata_file.read_text(encoding="utf-8"))
         _metadata_cache = {
-            key.removeprefix("project."): data.get("model")
+            key.removeprefix("project."): data
             for key, data in metadata.items()
-            if key.startswith("project.")
+            if key.startswith("project.") and isinstance(data, dict)
         }
     except Exception:
         _metadata_cache = {}
 
 
-def _read_project_model(project_name: Optional[str] = None) -> Optional[str]:
-    """Read model from metadata.toml for the given project (cached)."""
+def _read_project_field(project_name: Optional[str], field: str) -> Optional[str]:
+    """Read a string field from metadata.toml for the given project (cached)."""
     if not project_name:
         return None
     if not _metadata_cache:
         refresh_metadata_cache()
-    return _metadata_cache.get(project_name)
+    entry = _metadata_cache.get(project_name) or {}
+    value = entry.get(field)
+    return value if isinstance(value, str) and value else None
+
+
+def _read_project_model(project_name: Optional[str] = None) -> Optional[str]:
+    """Read ``model`` from metadata.toml for the given project (cached)."""
+    return _read_project_field(project_name, "model")
+
+
+def _read_project_fallback_model(project_name: Optional[str] = None) -> Optional[str]:
+    """Read ``fallback`` from metadata.toml for the given project (cached)."""
+    return _read_project_field(project_name, "fallback")
 
 
 def resolve_project_cwd(project_name: Optional[str] = None) -> Path:
@@ -188,6 +281,12 @@ def build_agent_options(
     2. Project's ``model`` field in metadata.toml
     3. None (SDK default)
 
+    Fallback model resolution (used by SDK when primary fails or is rate-
+    limited):
+    1. Project's ``fallback`` field in metadata.toml
+    2. ``FALLBACK_MODEL`` environment variable
+    3. None (no fallback — primary failures propagate as errors)
+
     `extra_mcp_servers` and `extra_allowed_tools` let callers register additional
     in-process MCP servers when a deployment needs custom tools beyond the
     built-in set.
@@ -202,6 +301,7 @@ def build_agent_options(
     """
     runner_cwd = cwd_override if cwd_override else str(resolve_project_cwd(project_name))
     resolved_model = model or _read_project_model(project_name)
+    resolved_fallback = _read_project_fallback_model(project_name) or _FALLBACK_MODEL
 
     online_server = build_online_search_server()
     online_enabled = online_server is not None
@@ -210,7 +310,12 @@ def build_agent_options(
     # ``make_hook_protect_writes`` below. Bash is allowed but parsed and
     # filtered against an executable allowlist by ``make_hook_bash_policy``.
     # See docs/03.skill-execution-protocol.md §7.1 for the full policy.
-    allowed_tools = ["Skill", "Read", "Bash", "Write", "Edit"]
+    #
+    # Skill discovery moved off ``allowed_tools`` to the dedicated
+    # ``skills="all"`` option below — the ``"Skill"`` entry was deprecated
+    # in claude-agent-sdk 0.1.77 (#924) and the ``skills`` option offers
+    # finer-grained control (per-skill allowlist + ``[]`` to disable).
+    allowed_tools = ["Read", "Bash", "Write", "Edit"]
     disallowed_tools: list[str] = []
 
     if online_enabled:
@@ -251,10 +356,39 @@ def build_agent_options(
         setting_sources=["project"],
         system_prompt=_build_system_prompt(),
         allowed_tools=allowed_tools,
+        skills="all",
         permission_mode="dontAsk",
         disallowed_tools=disallowed_tools,
         max_turns=_MAX_TURNS,
+        # Hard USD cap as a complement to ``max_turns`` — see _MAX_BUDGET_USD
+        # comment for the threat model. ``None`` disables the cap (SDK default).
+        max_budget_usd=_MAX_BUDGET_USD,
+        # Resilience knob: SDK retries on this model when the primary fails.
+        # Resolved as project metadata.toml ``fallback`` first, then env, then
+        # ``None``. ``None`` is intentional default — silently downgrading
+        # without ops awareness can mask quality regressions.
+        fallback_model=resolved_fallback,
+        # File-level snapshots so ``client.rewind_files(message_id)`` can
+        # roll back. See ``_ENABLE_FILE_CHECKPOINTING`` for the deployment
+        # tradeoff; off by default.
+        enable_file_checkpointing=_ENABLE_FILE_CHECKPOINTING,
+        # Soft pacing signal: tells the model how many tokens it has left so
+        # it can wrap up before hitting hard caps. ``None`` = unset (no beta
+        # header sent). See ``_TASK_BUDGET_TOKENS``.
+        task_budget=({"total": _TASK_BUDGET_TOKENS} if _TASK_BUDGET_TOKENS > 0 else None),
+        # Token-level streaming. The downstream consumers (turn/_consume_stream
+        # and stream_events.stream_turn) drop StreamEvent until the UX rework
+        # lands; flipping this on without that work yields no benefit but
+        # won't crash the pipeline.
+        include_partial_messages=_INCLUDE_PARTIAL_MESSAGES,
         mcp_servers=mcp_servers,
+        # Only mount in-process ``mcp_servers`` passed above — ignore any
+        # project/user/global ``.mcp.json`` the bundled CLI might pick up.
+        # Aligns with CLAUDE.md "deterministic MCP set" requirement and
+        # closes a soft surface where a stray ``.mcp.json`` in a project
+        # directory could shadow the platform's allowlist. Available since
+        # claude-agent-sdk 0.1.74 (#915).
+        strict_mcp_config=True,
         thinking=thinking_cfg,
         hooks={
             "PreToolUse": [

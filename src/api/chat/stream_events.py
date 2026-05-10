@@ -32,7 +32,11 @@ from typing import AsyncIterator
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeSDKClient,
+    RateLimitEvent,
     ResultMessage,
+    ServerToolResultBlock,
+    ServerToolUseBlock,
+    StreamEvent,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
@@ -45,6 +49,7 @@ from _logging import get_logger
 
 from ..csip import StageCatalog
 from .marker import default_state, parse_state, strip_markers
+from .tool_progress import summarize_tool
 
 logger = get_logger(__name__)
 
@@ -106,6 +111,7 @@ async def stream_turn(
     cost_usd: float | None = None
     sdk_session_id: str | None = None
     skill_loaded = False
+    api_error_status: int | None = None
     last_phase: str | None = None
     text_flush = int(os.environ.get("STREAM_TEXT_BLOCK_FLUSH_CHARS", "512"))
     thinking_flush = int(os.environ.get("STREAM_THINKING_BLOCK_FLUSH_CHARS", "512"))
@@ -169,25 +175,118 @@ async def stream_turn(
                     if pe:
                         yield pe
                 elif isinstance(block, ToolUseBlock):
-                    # Tool invocations are intentionally hidden from the
-                    # wire — operators inspect them via the audit log.
-                    # We still consume the block so ``skill_loaded``
-                    # tracking and the ``tool_use`` phase transition
-                    # continue to work; we just don't emit a tool_use
-                    # event to subscribers.
+                    # Raw tool invocations stay hidden from the wire —
+                    # operators inspect them via the audit log, and the
+                    # raw input may contain paths / tokens we don't want
+                    # leaving the platform.
+                    #
+                    # We do, however, surface a *whitelisted, sanitized*
+                    # progress event for known long-running tools (KB
+                    # queries, web fetches) so the user sees something
+                    # specific instead of the generic "调用工具" rotator
+                    # for the 1-5 minutes the tool is blocking. See
+                    # ``tool_progress.summarize_tool``.
                     if block.name == "Skill":
                         skill_loaded = True
                     pe = _phase_evt("tool_use")
                     if pe:
                         yield pe
+                    summary = summarize_tool(block.name, block.input)
+                    if summary is not None:
+                        yield _MAIN, {
+                            "event": "tool_progress",
+                            "data": {**summary, "tool_use_id": block.id},
+                        }
                 elif isinstance(block, ToolResultBlock):
-                    # Tool results are likewise hidden from the wire;
-                    # consumed here only to satisfy the isinstance chain.
-                    pass
+                    # Tool results carry the same leakage risk as inputs,
+                    # but the wire benefits from a "this tool finished"
+                    # signal so the frontend timer can stop. Emit just
+                    # the id + an ok flag — never the result body.
+                    yield _MAIN, {
+                        "event": "tool_progress_done",
+                        "data": {
+                            "tool_use_id": block.tool_use_id,
+                            "ok": not bool(block.is_error),
+                        },
+                    }
+                elif isinstance(block, ServerToolUseBlock):
+                    # Server-executed tool calls (advisor / web_search /
+                    # code_execution etc.) — claude-agent-sdk 0.1.65 stopped
+                    # silently dropping these. Mirror the wire behaviour of
+                    # local tool calls: emit a generic ``tool_progress``
+                    # event so the frontend can render a spinner; the raw
+                    # input never goes to the wire.
+                    pe = _phase_evt("tool_use")
+                    if pe:
+                        yield pe
+                    yield _MAIN, {
+                        "event": "tool_progress",
+                        "data": {
+                            "tool": f"server:{block.name}",
+                            "tool_use_id": block.id,
+                        },
+                    }
+                elif isinstance(block, ServerToolResultBlock):
+                    yield _MAIN, {
+                        "event": "tool_progress_done",
+                        "data": {
+                            "tool_use_id": block.tool_use_id,
+                            # Server tool results don't carry an explicit
+                            # is_error flag in the SDK shape; assume ok and
+                            # let the model's subsequent text reflect any
+                            # failure.
+                            "ok": True,
+                        },
+                    }
+        elif isinstance(msg, RateLimitEvent):
+            # See chat/turn.py::_consume_stream for rationale. We do NOT
+            # emit a wire event here — the model's prose already reflects
+            # the slowdown and we don't want to leak provider quota state
+            # to clients. Audit-only.
+            info = msg.rate_limit_info
+            logger.warning(
+                "[stream-rate-limit] status=%s type=%s utilization=%s resets_at=%s",
+                info.status, info.rate_limit_type,
+                info.utilization, info.resets_at,
+            )
+        elif isinstance(msg, StreamEvent):
+            # Token-level partials. The streaming UX path here aggregates on
+            # the AssistantMessage block boundary and runs a sliding-window
+            # path-leak sanitiser between blocks; consuming partial deltas
+            # safely requires reworking that pipeline (UTF-8 boundary
+            # handling, sanitiser window sizing). Until that lands we drop
+            # the partials so flipping ``include_partial_messages=True``
+            # doesn't break the wire format.
+            pass
         elif isinstance(msg, ResultMessage):
             duration_ms = msg.duration_ms
             cost_usd = msg.total_cost_usd
             sdk_session_id = msg.session_id
+            # Surface token usage incl. cache_*_input_tokens so audits can
+            # actually verify ``exclude_dynamic_sections=True`` is hitting
+            # the upstream prompt cache (the only way to confirm without
+            # tcpdump is the per-turn ``cache_read_input_tokens`` field).
+            # ``msg.usage`` is upstream-shape JSON; pull only the fields we
+            # care about + ignore unknowns so a future API additions don't
+            # break the format.
+            if isinstance(msg.usage, dict):
+                u = msg.usage
+                logger.info(
+                    "[turn-usage] input=%s output=%s cache_read=%s cache_create=%s",
+                    u.get("input_tokens"),
+                    u.get("output_tokens"),
+                    u.get("cache_read_input_tokens"),
+                    u.get("cache_creation_input_tokens"),
+                )
+            if msg.is_error:
+                # Mirrors the warning in chat/turn.py::_consume_stream so the
+                # streaming path also classifies upstream HTTP failures
+                # (claude-agent-sdk 0.1.76 ResultMessage.api_error_status).
+                logger.warning(
+                    "[stream-result-error] subtype=%s api_status=%s stop_reason=%s",
+                    msg.subtype, msg.api_error_status, msg.stop_reason,
+                )
+                api_error_status = msg.api_error_status
             if msg.result and pending_text is None:
                 pending_text = msg.result
 
@@ -248,5 +347,6 @@ async def stream_turn(
             "cost_usd": cost_usd,
             "sdk_session_id": sdk_session_id,
             "skill_loaded": skill_loaded,
+            "api_error_status": api_error_status,
         },
     }

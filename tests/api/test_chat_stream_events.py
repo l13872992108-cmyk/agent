@@ -42,11 +42,28 @@ class _FakeAssistantMessage:
 
 
 class _FakeResultMessage:
-    def __init__(self, *, session_id="sdk-x", duration_ms=10, cost_usd=0.001, result=""):
+    def __init__(
+        self,
+        *,
+        session_id="sdk-x",
+        duration_ms=10,
+        cost_usd=0.001,
+        result="",
+        is_error=False,
+        api_error_status=None,
+        subtype="success",
+        stop_reason=None,
+        usage=None,
+    ):
         self.session_id = session_id
         self.duration_ms = duration_ms
         self.total_cost_usd = cost_usd
         self.result = result
+        self.is_error = is_error
+        self.api_error_status = api_error_status
+        self.subtype = subtype
+        self.stop_reason = stop_reason
+        self.usage = usage
 
 
 class _FakeStream:
@@ -400,3 +417,70 @@ async def test_timeout_raises_when_stream_hangs():
     with pytest.raises(asyncio.TimeoutError):
         async for _ in se.stream_turn(_HangingClient(), StageCatalog(), timeout=1):
             pass
+
+
+# ---------------------------------------------------------------------------
+# Token usage logging — pinned 2026-05-10 after multi-agent audit flagged
+# that ``exclude_dynamic_sections=True`` (prompt cache opt-in) had no
+# observability hook to confirm cache hits in production.
+# ---------------------------------------------------------------------------
+
+async def test_turn_usage_log_emits_cache_fields(caplog):
+    """ResultMessage.usage carries Anthropic cache stats; surface them at
+    INFO so audits can verify the prompt cache is hitting. Without this
+    log, "warmed up" is faith, not data."""
+    import logging
+
+    text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
+    client = _FakeClient([[
+        _FakeAssistantMessage([_FakeTextBlock(text)]),
+        _FakeResultMessage(usage={
+            "input_tokens": 12,
+            "output_tokens": 34,
+            "cache_read_input_tokens": 5678,
+            "cache_creation_input_tokens": 0,
+        }),
+    ]])
+
+    app_logger = logging.getLogger("api.chat.stream_events")
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.INFO)
+    try:
+        await _drain(client)()
+    finally:
+        app_logger.removeHandler(caplog.handler)
+
+    log_text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "[turn-usage]" in log_text
+    assert "input=12" in log_text
+    assert "output=34" in log_text
+    assert "cache_read=5678" in log_text
+    assert "cache_create=0" in log_text
+
+
+async def test_turn_usage_log_omitted_when_usage_missing():
+    """No ``usage`` dict on ResultMessage → no [turn-usage] line. Defends
+    against an upstream API change that drops the field."""
+    import logging
+
+    text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
+    client = _FakeClient([[
+        _FakeAssistantMessage([_FakeTextBlock(text)]),
+        _FakeResultMessage(usage=None),
+    ]])
+
+    log = logging.getLogger("api.chat.stream_events")
+    records: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    handler = _Capture()
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    try:
+        await _drain(client)()
+    finally:
+        log.removeHandler(handler)
+    assert not any("[turn-usage]" in r.getMessage() for r in records)

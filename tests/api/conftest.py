@@ -13,6 +13,17 @@ os.environ.setdefault("ANTHROPIC_API_KEY", "test-key")
 os.environ.setdefault("CORS_ALLOWED_ORIGINS", "http://localhost:3000")
 os.environ.setdefault("SUMMARY_ENABLED", "false")  # avoid LLM calls in tests
 
+# ``api.app`` calls ``load_dotenv(.env)`` at module-load with the library
+# default ``override=False`` — so values *already* in os.environ are kept.
+# By forcing ``API_AUTH_TOKEN`` to the empty string here (before any test
+# imports ``api.main``), we shadow the developer's local ``.env`` and the
+# auth middleware skip path runs. Empty string disables
+# ``BearerTokenMiddleware`` (see ``api.app.create_app``), so every test in
+# this directory talks to the app on the unauthenticated path. Auth itself
+# is covered separately by ``test_auth_middleware.py`` which constructs the
+# middleware with an explicit token.
+os.environ["API_AUTH_TOKEN"] = ""
+
 # ---------------------------------------------------------------------------
 # Fake project directories — required by config.resolve_project_cwd()
 # ---------------------------------------------------------------------------

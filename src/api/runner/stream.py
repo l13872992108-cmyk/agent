@@ -254,6 +254,16 @@ async def _drive_stream_turn(
     Returns: ``(done_flag, accumulated_text, session_state, duration_ms,
     cost_usd, sdk_session_id)``. ``session_state`` is only populated when
     a ``state`` event flows through (i.e. the marker parsed successfully).
+
+    Logs (parity with the batch ``@timed("turn")`` path so a single grep
+    of agent.log answers "how long did each stream-mode turn take?" and
+    "did each turn emit a clean CSIP marker?"):
+
+    - ``[turn] start`` / ``[turn] end duration_ms=NNN`` around the drain
+    - ``[CSIP structured] status=... stage_id=... gate_id=...`` once a
+      ``state`` event arrives, OR ``[CSIP unstructured]`` if the turn
+      finishes without one. Both lines are greppable across stream and
+      batch paths uniformly.
     """
     from ..chat import stream_events
 
@@ -263,29 +273,49 @@ async def _drive_stream_turn(
     duration_ms: Optional[int] = None
     cost_usd: Optional[float] = None
     sdk_returned: Optional[str] = None
+    csip_logged = False
 
-    async for ch, evt in stream_events.stream_turn(
-        client, catalog, timeout=timeout, lang=lang,
-        raw_text_sink=raw_text_sink,
-    ):
-        if ch == "main":
-            await main_channel.publish(evt)
-            phase_state["last_event_at"] = time.monotonic()
-            event = evt["event"]
-            data = evt["data"]
-            if event == "phase":
-                phase_state["current"] = data.get("phase") or phase_state["current"]
-            elif event == "text_chunk":
-                accumulated_text.append(data.get("text", ""))
-            elif event == "state":
-                session_state = dict(data)
-            elif event == "turn_end":
-                done_flag = bool(data.get("done"))
-                duration_ms = data.get("duration_ms")
-                cost_usd = data.get("cost_usd")
-                sdk_returned = data.get("sdk_session_id")
-        else:  # thinking
-            await thinking_channel.publish(evt)
+    turn_started_at = time.monotonic()
+    logger.info("[turn] start")
+    try:
+        async for ch, evt in stream_events.stream_turn(
+            client, catalog, timeout=timeout, lang=lang,
+            raw_text_sink=raw_text_sink,
+        ):
+            if ch == "main":
+                await main_channel.publish(evt)
+                phase_state["last_event_at"] = time.monotonic()
+                event = evt["event"]
+                data = evt["data"]
+                if event == "phase":
+                    phase_state["current"] = data.get("phase") or phase_state["current"]
+                elif event == "text_chunk":
+                    accumulated_text.append(data.get("text", ""))
+                elif event == "state":
+                    session_state = dict(data)
+                    # Mirror api.chat.turn._build_turn_dict so log queries
+                    # joining stream + batch sessions don't need two greps.
+                    logger.info(
+                        "[CSIP structured] status=%s stage_id=%s gate_id=%s",
+                        data.get("status"), data.get("stage_id"), data.get("gate_id"),
+                    )
+                    csip_logged = True
+                elif event == "turn_end":
+                    done_flag = bool(data.get("done"))
+                    duration_ms = data.get("duration_ms")
+                    cost_usd = data.get("cost_usd")
+                    sdk_returned = data.get("sdk_session_id")
+            else:  # thinking
+                await thinking_channel.publish(evt)
+    finally:
+        # Emit even on cancellation / exception so partial-turn audits
+        # still see *something*. The duration is wall-clock for the
+        # drive call; the SDK's own ``duration_ms`` (if any) lands in
+        # ``turn_end`` and is captured separately above.
+        if not csip_logged:
+            logger.info("[CSIP unstructured] turn produced no parseable marker")
+        elapsed_ms = (time.monotonic() - turn_started_at) * 1000
+        logger.info("[turn] end duration_ms=%.0f", elapsed_ms)
 
     return done_flag, accumulated_text, session_state, duration_ms, cost_usd, sdk_returned
 

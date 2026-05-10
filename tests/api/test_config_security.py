@@ -55,7 +55,7 @@ def force_online(monkeypatch):
 def test_allowed_tools_offline_snapshot(force_offline):
     opts = build_agent_options()
     assert opts.allowed_tools == [
-        "Skill", "Read", "Bash", "Write", "Edit", "WebSearch", "WebFetch",
+        "Read", "Bash", "Write", "Edit", "WebSearch", "WebFetch",
     ], (
         "allowed_tools drifted — every change to this list is a security "
         "decision; update the snapshot intentionally and audit the new tool's "
@@ -70,13 +70,43 @@ def test_allowed_tools_online_snapshot(force_online):
     one search facility (no native WebSearch/WebFetch + the MCP tool)."""
     opts = build_agent_options()
     assert opts.allowed_tools == [
-        "Skill", "Read", "Bash", "Write", "Edit",
+        "Read", "Bash", "Write", "Edit",
         config._ONLINE_SEARCH_TOOL_NAME,
     ]
     # Native web tools must be on the deny list so they don't leak through if
     # the SDK ever defaults them back on.
     assert "WebSearch" in opts.disallowed_tools
     assert "WebFetch" in opts.disallowed_tools
+
+
+def test_skills_option_enabled_for_all(force_offline):
+    """``skills="all"`` is the canonical replacement for ``"Skill"`` in
+    ``allowed_tools`` (deprecated in claude-agent-sdk 0.1.77, #924). It enables
+    every discovered skill on the session via the SDK's first-class
+    skills facility instead of the bare-tool allowlist."""
+    opts = build_agent_options()
+    assert opts.skills == "all", (
+        "skills option must be \"all\" — without it the SDK won't load any "
+        "skill in the project's .claude/skills/ tree, breaking the platform's "
+        "core skill-loading flow."
+    )
+    # Defence-in-depth: guarantee the deprecated form was actually removed.
+    assert "Skill" not in (opts.allowed_tools or []), (
+        "\"Skill\" reappeared in allowed_tools — it was migrated to the "
+        "skills option in the 0.1.80 upgrade; remove it again."
+    )
+
+
+def test_strict_mcp_config_enabled(force_offline):
+    """Pin ``strict_mcp_config=True`` so a stray ``.mcp.json`` in a project
+    directory cannot mount an MCP server outside the platform's allowlist.
+    Available since claude-agent-sdk 0.1.74 (#915)."""
+    opts = build_agent_options()
+    assert opts.strict_mcp_config is True, (
+        "strict_mcp_config must be True — only the in-process mcp_servers "
+        "passed via build_agent_options() should be available; project / user "
+        "/ global MCP configs must be ignored for deterministic tool sets."
+    )
 
 
 @pytest.mark.parametrize("tool", sorted(_FORBIDDEN_TOOLS))
@@ -97,6 +127,180 @@ def test_permission_mode_is_dont_ask(force_offline):
     ``bypassPermissions``, the allowlist becomes advisory."""
     opts = build_agent_options()
     assert opts.permission_mode == "dontAsk"
+
+
+# ---------------------------------------------------------------------------
+# Resource caps & resilience knobs
+# ---------------------------------------------------------------------------
+
+def test_max_budget_usd_default_is_none(force_offline, monkeypatch):
+    """Empty MAX_BUDGET_USD (the repo default) → no SDK budget cap. Production
+    deployments opt in by setting the env var; tests must not require a
+    specific dollar value."""
+    monkeypatch.setattr(config, "_MAX_BUDGET_USD", None)
+    opts = build_agent_options()
+    assert opts.max_budget_usd is None
+
+
+def test_max_budget_usd_when_set(force_offline, monkeypatch):
+    """When MAX_BUDGET_USD is configured, the value flows through to
+    ClaudeAgentOptions so the SDK can enforce the cap. Pin the wiring so a
+    refactor that drops the kwarg silently disabling the cap is caught."""
+    monkeypatch.setattr(config, "_MAX_BUDGET_USD", 5.0)
+    opts = build_agent_options()
+    assert opts.max_budget_usd == 5.0
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("", None),
+    ("   ", None),
+    ("0", None),
+    ("-1", None),
+    ("not-a-number", None),
+    ("3.5", 3.5),
+    ("10", 10.0),
+])
+def test_parse_max_budget_usd(raw, expected):
+    """Defensive parsing — invalid / zero / negative values disable the cap
+    instead of surfacing as a config error at startup. Operators set this
+    in env files; a typo shouldn't crash the runtime."""
+    assert config._parse_max_budget_usd(raw) == expected
+
+
+def test_fallback_model_default_unset(force_offline, monkeypatch):
+    """Default config has no fallback. Production opts in deliberately —
+    silently downgrading from Opus to Haiku on rate-limit can mask quality
+    regressions, so the default must be ``None``."""
+    monkeypatch.setattr(config, "_FALLBACK_MODEL", None)
+    monkeypatch.setattr(config, "_metadata_cache", {})
+    opts = build_agent_options()
+    assert opts.fallback_model is None
+
+
+def test_fallback_model_env_default(force_offline, monkeypatch, tmp_path):
+    """FALLBACK_MODEL env value is the global default, applied to projects
+    without their own ``fallback`` field. ``cwd_override`` is used so the
+    test doesn't depend on a real project directory existing under
+    ``projects/``."""
+    monkeypatch.setattr(config, "_FALLBACK_MODEL", "claude-haiku-4-5-20251001")
+    monkeypatch.setattr(config, "_metadata_cache", {"some_proj": {"model": "claude-opus-4-7"}})
+    opts = build_agent_options(project_name="some_proj", cwd_override=str(tmp_path))
+    assert opts.model == "claude-opus-4-7"
+    assert opts.fallback_model == "claude-haiku-4-5-20251001"
+
+
+def test_fallback_model_metadata_overrides_env(force_offline, monkeypatch, tmp_path):
+    """Per-project ``fallback`` in metadata.toml takes precedence over the
+    env default — projects with critical quality requirements (Opus → Sonnet
+    rather than Opus → Haiku) can keep a stricter fallback."""
+    monkeypatch.setattr(config, "_FALLBACK_MODEL", "claude-haiku-4-5-20251001")
+    monkeypatch.setattr(config, "_metadata_cache", {
+        "critical": {"model": "claude-opus-4-7", "fallback": "claude-sonnet-4-6"},
+    })
+    opts = build_agent_options(project_name="critical", cwd_override=str(tmp_path))
+    assert opts.fallback_model == "claude-sonnet-4-6"
+
+
+def test_fallback_model_resolution_for_unknown_project(force_offline, monkeypatch):
+    """Unknown project name falls back to the env default — important
+    because dev / CLI runs with explicit --model often pass project_name=None."""
+    monkeypatch.setattr(config, "_FALLBACK_MODEL", "claude-haiku-4-5-20251001")
+    monkeypatch.setattr(config, "_metadata_cache", {})
+    opts = build_agent_options(project_name=None, model="claude-opus-4-7")
+    assert opts.model == "claude-opus-4-7"
+    assert opts.fallback_model == "claude-haiku-4-5-20251001"
+
+
+def test_fallback_model_with_primary_unset(force_offline, monkeypatch):
+    """``model=None`` + ``fallback_model="x"`` is a valid combination — the
+    SDK uses fallback only when the primary fails; with no primary the
+    fallback is effectively the only model. Not a recommended config but
+    also not an error; pin the wiring so a refactor that drops fallback
+    when model is None doesn't slip in silently."""
+    monkeypatch.setattr(config, "_FALLBACK_MODEL", "claude-sonnet-4-6")
+    monkeypatch.setattr(config, "_metadata_cache", {})
+    opts = build_agent_options(project_name=None, model=None)
+    assert opts.model is None
+    assert opts.fallback_model == "claude-sonnet-4-6"
+
+
+def test_fallback_model_metadata_empty_string_treated_as_unset(
+    force_offline, monkeypatch, tmp_path,
+):
+    """metadata.toml with ``fallback = ""`` (or whitespace) must not
+    propagate the empty string — it would make the SDK request "" as a
+    valid model name and 4xx the call. ``_read_project_field`` strips and
+    treats empty as unset; this test pins that defense."""
+    monkeypatch.setattr(config, "_FALLBACK_MODEL", "claude-sonnet-4-6")
+    monkeypatch.setattr(config, "_metadata_cache", {
+        "proj": {"model": "claude-opus-4-7", "fallback": ""},
+    })
+    opts = build_agent_options(project_name="proj", cwd_override=str(tmp_path))
+    # empty metadata fallback → falls through to the env default
+    assert opts.fallback_model == "claude-sonnet-4-6"
+
+
+def test_fallback_model_metadata_non_string_ignored(
+    force_offline, monkeypatch, tmp_path,
+):
+    """Defensive: metadata.toml is user-edited; if ``fallback`` accidentally
+    becomes a list or int, ``_read_project_field`` returns None instead of
+    coercing — better than handing the SDK a non-string and crashing
+    deeper in the stack."""
+    monkeypatch.setattr(config, "_FALLBACK_MODEL", None)
+    monkeypatch.setattr(config, "_metadata_cache", {
+        "proj": {"model": "claude-opus-4-7", "fallback": ["claude-sonnet-4-6"]},
+    })
+    opts = build_agent_options(project_name="proj", cwd_override=str(tmp_path))
+    assert opts.fallback_model is None
+
+
+def test_file_checkpointing_off_by_default(force_offline, monkeypatch):
+    """Default OFF — disk impact is unbounded (per-file snapshots scale
+    with the number of files modified across the session) and there is
+    no client surface yet for ``rewind_files``. Operators opt in only
+    after evaluating disk headroom for their RESULTS_DIR."""
+    monkeypatch.setattr(config, "_ENABLE_FILE_CHECKPOINTING", False)
+    opts = build_agent_options()
+    assert opts.enable_file_checkpointing is False
+
+
+def test_file_checkpointing_on_when_enabled(force_offline, monkeypatch):
+    monkeypatch.setattr(config, "_ENABLE_FILE_CHECKPOINTING", True)
+    opts = build_agent_options()
+    assert opts.enable_file_checkpointing is True
+
+
+def test_task_budget_disabled_by_default(force_offline, monkeypatch):
+    """``task_budget=None`` keeps the beta header off the wire — important
+    because not every upstream behind ANTHROPIC_BASE_URL proxies the
+    ``task-budgets-2026-03-13`` beta. Production opts in deliberately."""
+    monkeypatch.setattr(config, "_TASK_BUDGET_TOKENS", 0)
+    opts = build_agent_options()
+    assert opts.task_budget is None
+
+
+def test_task_budget_passed_when_configured(force_offline, monkeypatch):
+    """When TASK_BUDGET_TOKENS > 0, the value flows through as a TaskBudget
+    TypedDict. SDK shape is ``{"total": int}``."""
+    monkeypatch.setattr(config, "_TASK_BUDGET_TOKENS", 50_000)
+    opts = build_agent_options()
+    assert opts.task_budget == {"total": 50_000}
+
+
+def test_partial_messages_off_by_default(force_offline, monkeypatch):
+    """Default OFF — the streaming pipeline aggregates on block boundaries
+    and the path-leak sanitiser hasn't been reworked for partial UTF-8
+    fragments. Operators can flip the env when the UX work lands."""
+    monkeypatch.setattr(config, "_INCLUDE_PARTIAL_MESSAGES", False)
+    opts = build_agent_options()
+    assert opts.include_partial_messages is False
+
+
+def test_partial_messages_when_enabled(force_offline, monkeypatch):
+    monkeypatch.setattr(config, "_INCLUDE_PARTIAL_MESSAGES", True)
+    opts = build_agent_options()
+    assert opts.include_partial_messages is True
 
 
 def test_max_turns_set(force_offline):
@@ -189,6 +393,29 @@ def test_system_prompt_appends_untrusted_data_anchor(force_offline):
     assert "boundary" in appended
 
 
+def test_system_prompt_excludes_dynamic_sections_for_caching(force_offline):
+    """Pin: prompt-caching optimisation.
+
+    Dropping ``exclude_dynamic_sections=True`` would silently regress to
+    the un-cached prefix and re-process 5-10K system-prompt tokens on
+    every turn (~5-10s extra latency on short LLM-bound turns). The
+    SDK strips cwd / git status / auto-memory from the preset and
+    re-injects them into the first user message; Anthropic's cache then
+    hits on continuation turns within the 5-min TTL window.
+
+    See docstring on ``_build_system_prompt`` for why this is safe for
+    the datavibe workflow specifically.
+    """
+    opts = build_agent_options()
+    sp = opts.system_prompt
+    assert isinstance(sp, dict)
+    assert sp.get("exclude_dynamic_sections") is True, (
+        "system prompt must opt into exclude_dynamic_sections so the "
+        "prefix is cacheable across turns; without this flag, every "
+        "turn re-processes the full claude_code preset"
+    )
+
+
 # ---------------------------------------------------------------------------
 # extra_allowed_tools merge behavior — callers (deployment-specific MCP
 # tools) can extend but must not override security baselines.
@@ -196,9 +423,13 @@ def test_system_prompt_appends_untrusted_data_anchor(force_offline):
 
 def test_extra_allowed_tools_extends_not_replaces(force_offline):
     opts = build_agent_options(extra_allowed_tools=["mcp__custom__tool"])
-    assert "Skill" in opts.allowed_tools  # baseline preserved
+    # Skill is now governed by ``skills="all"`` rather than the allowlist;
+    # the baseline tools that *do* live on ``allowed_tools`` must still
+    # be preserved when the caller appends extras.
     assert "Read" in opts.allowed_tools
+    assert "Bash" in opts.allowed_tools
     assert "mcp__custom__tool" in opts.allowed_tools
+    assert opts.skills == "all"
 
 
 def test_cwd_override_respected(force_offline, tmp_path: Path):

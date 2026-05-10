@@ -13,13 +13,18 @@ marker we send one nudge and retry once before falling back to
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass
 from typing import Optional
 
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeSDKClient,
+    RateLimitEvent,
     ResultMessage,
+    ServerToolResultBlock,
+    ServerToolUseBlock,
+    StreamEvent,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
@@ -35,13 +40,71 @@ from .marker import default_state, parse_state, strip_markers
 logger = get_logger(__name__)
 
 
+# Retry nudge — sent after a turn finishes without a parseable
+# ``[STATE: ...]`` marker. Strong stop-and-emit-marker framing because the
+# previous, weaker version ("respond with only the marker line") was
+# routinely overridden by skill-level workflow priors: the model treated
+# the nudge as a continuation signal and started the next stage instead
+# of just appending the marker. Specific guards added based on observed
+# failure modes:
+#
+# - ``STOP`` + ``Do not continue the workflow`` — explicit halt
+# - ``Do not advance to the next stage`` — directly contradicts the most
+#   common failure mode (datavibe Stage 3.5 → 4 transition)
+# - ``Do not call any tool`` — observed turns where the model launched
+#   fresh KB queries during retry instead of emitting the marker
+# - ``for the turn you just finished`` — clarifies that the marker
+#   describes the prior turn's state, not the next one's planned state
+# - ``ONLY that single marker line — nothing before it, nothing after it``
+#   — caps the response shape so retries are fast and cheap
 _RETRY_NUDGE = (
-    "Your previous turn did not include the required [STATE: ...] marker. "
-    "Append it now as the LAST line of your reply, in the format described in the "
-    "skill manifest. Do not repeat earlier prose; respond with only the marker line."
+    "Your previous turn did not include the required [STATE: ...] marker.\n\n"
+    "STOP. Do not continue the workflow. Do not advance to the next stage. "
+    "Do not call any tool. Do not write any new prose or reasoning. Your "
+    "only task right now is to append the marker line for the turn you "
+    "just finished — not for the stage you would do next.\n\n"
+    "Output it in the format described in the skill manifest. Respond "
+    "with ONLY that single marker line — nothing before it, nothing after it."
 )
 
-_RETRY_TIMEOUT_CAP = 60
+# CSIP retry timeout — see ``_compute_retry_timeout``. The constant is a
+# *floor*, not a ceiling: heavy projects (datavibe) need retry budgets much
+# larger than 60s because the model in practice keeps writing stage outputs
+# during the retry pass instead of just emitting the missing marker, and a
+# tight cap turns a slow but successful turn into a ``TimeoutError("")`` →
+# ``async_status=error`` with an empty error string.
+_RETRY_TIMEOUT_FLOOR_SECONDS = 60
+
+
+def _compute_retry_timeout(main_timeout: int) -> int:
+    """Retry budget for the CSIP-marker re-emission turn.
+
+    Scales with the project's main turn timeout so per-project overrides
+    (``DATAVIBE_REQUEST_TIMEOUT_SECONDS``) propagate to retries automatically.
+    Heavy turns can spend significant time in retry when the model continues
+    writing stage outputs instead of just appending the marker; a fixed 60 s
+    cap was empirically too tight for datavibe-class workloads.
+
+    - ``main_timeout=300`` (default)  → ``max(60, 75)`` = 75 s
+    - ``main_timeout=1800`` (datavibe) → ``max(60, 450)`` = 450 s
+    """
+    return max(_RETRY_TIMEOUT_FLOOR_SECONDS, main_timeout // 4)
+
+# Best-effort context-usage probe at end of every turn. The SDK exposes
+# ``client.get_context_usage()`` (claude-agent-sdk 0.1.52+) returning a
+# breakdown matching the CLI ``/context`` command — total / max tokens,
+# percentage, auto-compact threshold. Logging it on every turn lets ops
+# spot context saturation before the model starts compacting (which
+# changes its behavior — earlier turns become summaries). Set
+# ``CONTEXT_USAGE_PROBE=0`` to disable if the probe ever causes latency
+# regression. Hard-bounded by ``_CONTEXT_USAGE_PROBE_TIMEOUT`` so a stuck
+# CLI can't extend the turn beyond the configured timeout.
+_CONTEXT_USAGE_PROBE_ENABLED = os.environ.get(
+    "CONTEXT_USAGE_PROBE", "1"
+).strip().lower() not in ("0", "false", "no", "")
+_CONTEXT_USAGE_PROBE_TIMEOUT = float(
+    os.environ.get("CONTEXT_USAGE_PROBE_TIMEOUT_SECONDS", "1.5")
+)
 
 
 @dataclass
@@ -131,11 +194,63 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                         getattr(block, "is_error", False),
                         len(text), snippet,
                     )
+                elif isinstance(block, ServerToolUseBlock):
+                    # Server-executed tool calls (advisor / web_search /
+                    # code_execution etc.) — claude-agent-sdk 0.1.65 stopped
+                    # silently dropping these. We don't auto-allow any of
+                    # them in the platform's allowlist today, but if a
+                    # provider config exposes them they'll flow through;
+                    # logging keeps them auditable instead of invisible.
+                    raw_input = getattr(block, "input", None)
+                    input_preview = repr(raw_input)[:240] if raw_input is not None else ""
+                    logger.info(
+                        "[turn-server-tool-use] name=%s id=%s input=%s",
+                        block.name, getattr(block, "id", "?"), input_preview,
+                    )
+                elif isinstance(block, ServerToolResultBlock):
+                    content = getattr(block, "content", None)
+                    text = str(content or "")
+                    snippet = sanitize_text(text).strip().replace("\n", " ")[:200]
+                    logger.info(
+                        "[turn-server-tool-result] tool_use_id=%s len=%d %s",
+                        getattr(block, "tool_use_id", "?"), len(text), snippet,
+                    )
         elif isinstance(msg, ResultMessage):
             _append_chunk(chunks, msg.result or "")
             sdk_session_id = msg.session_id
             duration_ms = msg.duration_ms
             cost_usd = msg.total_cost_usd
+            # claude-agent-sdk 0.1.76 exposes the upstream HTTP status on
+            # error results (e.g. 429 / 500 / 529). Surface it on errored
+            # turns so operators can classify failures from one log line
+            # instead of fishing in the audit trail. Safe to log — it's a
+            # status code, no secrets or model output.
+            if msg.is_error:
+                logger.warning(
+                    "[turn-result-error] subtype=%s api_status=%s stop_reason=%s",
+                    msg.subtype, msg.api_error_status, msg.stop_reason,
+                )
+        elif isinstance(msg, RateLimitEvent):
+            # SDK rate-limit notifications interleaved with the response
+            # stream — surfacing them turns "the turn just felt slow" into
+            # an explicit signal. Non-blocking: we still consume the rest
+            # of the response. ``rate_limit_info.raw`` may carry vendor
+            # extras but ``status`` / ``utilization`` / ``resets_at`` are
+            # the cross-vendor common fields.
+            info = msg.rate_limit_info
+            logger.warning(
+                "[turn-rate-limit] status=%s type=%s utilization=%s resets_at=%s",
+                info.status, info.rate_limit_type,
+                info.utilization, info.resets_at,
+            )
+        elif isinstance(msg, StreamEvent):
+            # Token-level partial-message events — only emitted when
+            # ``include_partial_messages=True`` in ClaudeAgentOptions. The
+            # batch consumer aggregates on block boundaries via the
+            # AssistantMessage path, so partials are not needed here. We
+            # drop them defensively so the pipeline doesn't break if the
+            # env knob is flipped before the streaming UX rework lands.
+            pass
 
     sanitized = sanitize_text("\n".join(chunks).strip())
     # Exit-side scan: patterns that suggest the LLM is leaking system state,
@@ -178,6 +293,43 @@ def _sum(a, b):
     return (a or 0) + (b or 0)
 
 
+async def _log_context_usage(client: ClaudeSDKClient) -> None:
+    """Best-effort probe of ``client.get_context_usage()``; never raises.
+
+    Three failure modes the wrapper has to absorb:
+    - ``AttributeError`` if the SDK or pooled client doesn't expose the method
+      (e.g. tests pass a duck-typed fake).
+    - Timeout — the probe goes over the CLI control channel and could
+      coincide with backpressure; bounded by ``_CONTEXT_USAGE_PROBE_TIMEOUT``.
+    - Generic exception — the SDK may surface CLI-side errors here; we
+      degrade to a single warning rather than failing the whole turn.
+    """
+    if not _CONTEXT_USAGE_PROBE_ENABLED:
+        return
+    try:
+        usage = await asyncio.wait_for(
+            client.get_context_usage(),
+            timeout=_CONTEXT_USAGE_PROBE_TIMEOUT,
+        )
+    except (AttributeError, asyncio.TimeoutError, asyncio.CancelledError):
+        return
+    except Exception as exc:
+        logger.debug("[context-usage] probe failed: %r", exc)
+        return
+
+    pct = usage.get("percentage")
+    total = usage.get("totalTokens")
+    max_tokens = usage.get("maxTokens")
+    auto_compact = usage.get("isAutoCompactEnabled")
+    model = usage.get("model")
+    logger.info(
+        "[context-usage] model=%s total=%s/%s pct=%.2f%% auto_compact=%s",
+        model, total, max_tokens,
+        (pct * 100.0) if isinstance(pct, float) and pct <= 1.0 else (pct or 0.0),
+        auto_compact,
+    )
+
+
 @timed("collect_turn")
 async def collect_turn(
     client: ClaudeSDKClient,
@@ -194,15 +346,24 @@ async def collect_turn(
     first = await asyncio.wait_for(_consume_stream(client), timeout=timeout)
     state = parse_state(first.text, catalog)
 
+    retry_triggered = False
+    retry_duration_ms: Optional[int] = None
+    retry_outcome: Optional[str] = None  # "success" | "fallback_unstructured"
+
     if state is None and allow_retry:
+        retry_triggered = True
         logger.info("[CSIP retry] no valid marker — nudging LLM (TD-006)")
         await client.query(_RETRY_NUDGE)
-        retry_timeout = min(timeout, _RETRY_TIMEOUT_CAP)
+        retry_timeout = min(timeout, _compute_retry_timeout(timeout))
         retry = await asyncio.wait_for(_consume_stream(client), timeout=retry_timeout)
+        retry_duration_ms = retry.duration_ms
         retry_state = parse_state(retry.text, catalog)
         if retry_state is not None:
             state = retry_state
             first = _merge_retry_frame(first, retry)
+            retry_outcome = "success"
+        else:
+            retry_outcome = "fallback_unstructured"
 
     if state is None:
         state = default_state()
@@ -212,6 +373,24 @@ async def collect_turn(
             "[CSIP structured] status=%s stage_id=%s gate_id=%s",
             state["status"], state["stage_id"], state["gate_id"],
         )
+
+    if retry_triggered:
+        # Structured audit row for retry-frequency analysis. Greppable by
+        # ``[CSIP retry-result]`` in logs/agent.log; correlated to a session
+        # via the ``[sid=...]`` prefix that ``_logging`` adds. Lets ops
+        # answer "how often does retry fire?", "which stages forget the
+        # marker most?", and "is retry actually rescuing the turn or just
+        # delaying the unstructured fallback?" without manually pairing
+        # log lines.
+        logger.info(
+            "[CSIP retry-result] outcome=%s stage_after=%s gate_after=%s "
+            "status_after=%s retry_duration_ms=%s",
+            retry_outcome,
+            state.get("stage_id"), state.get("gate_id"), state.get("status"),
+            retry_duration_ms,
+        )
+
+    await _log_context_usage(client)
 
     return {
         "message": strip_markers(first.text),
