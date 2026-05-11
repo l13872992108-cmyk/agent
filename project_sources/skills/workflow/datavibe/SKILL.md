@@ -187,13 +187,13 @@ csip:
 
 ## Stage 3.5：YS 知识库查询（gate_knowledge_fallback）
 
-**目标：** 把已确认的网络假设翻译成自然语言问题，调用 `ysinsight-knowledge-qa` 查询 YS 内部社媒知识库，拿回原始内容后交给 Stage 4 分析。
+**目标：** 把已确认的网络假设翻译成自然语言问题，调用 `mcp__knowledge_qa__ask` 查询 YS 内部社媒知识库，拿回原始内容后交给 Stage 4 分析。
 
-**调用方式：** `ysinsight-knowledge-qa` 通过 Bash 调用其打包脚本。完整规范见 **当前 workspace 内的** `./.claude/skills/ysinsight-knowledge-qa/SKILL.md`（**不是** `~/.claude/skills/`，那是用户自己电脑上的 Claude Code 配置，平台 sandbox 内被屏蔽，访问会被拒）。要点：
+**调用方式：** 平台内置 MCP 工具 `mcp__knowledge_qa__ask(question, database)`。通用调用规则（完整句子、merge-over-split、`database` 必传、`list_databases` 发现）已写在工具自身的 description 里，本处只声明 datavibe 特有的业务约束：
 
 - 走语义匹配，不是关键词检索；问题质量决定召回质量
 - **Merge over split**：一个假设方向用一句合并问题（覆盖场景/情绪/决策），不要拆成 3 句单独发
-- 多假设方向之间相互独立时，可并行调用，**最多 3 路并行**
+- 多假设方向相互独立时可同消息并发起多次 `mcp__knowledge_qa__ask`，**上限 3 路**
 - 元数据过滤（平台 / 时间 / 互动量）在结果整理层处理，不在查询层
 
 ---
@@ -225,17 +225,15 @@ csip:
 
 ---
 
-### Step B：调用 ysinsight-knowledge-qa 执行查询
+### Step B：调用 mcp__knowledge_qa__ask 执行查询
 
-**调用规范的权威源是 workspace 内的 `./.claude/skills/ysinsight-knowledge-qa/SKILL.md`**——首次调用前用 `Read` 工具读它（路径必须以 `./` 或 `.claude/...` 开头，cwd 已经是 workspace；**不要写 `~/.claude/skills/...`**，那个路径指向用户主机，sandbox 拒绝访问）。里面有 literal 命令、参数、Exit Code、并发上限、NEVER 列表。**不要凭印象写命令**（之前踩过：LLM 写 wrapper、用 `python3 -c`、漏 `--database` 参数都是因为没读 KB SKILL.md）。
-
-datavibe 这边只声明 KB 调用的业务参数：
+工具签名 `mcp__knowledge_qa__ask(question: str, database: str)`。通用规则在 tool description 里（不要 fan-out、用完整句子、`database` 必传），本节只声明 datavibe 业务取值：
 
 | 参数 | 业务取值 |
 |---|---|
-| `--database` | 默认 `通用社媒库`；如 Stage 1 用户声明了特定品类（如"北京房地产"），优先选对应专项库（`北京房地产社媒库` 等）。可先用 KB 脚本的 `--list-databases` 确认 |
-| `--question` | 每假设方向 1 句合并问题（覆盖场景/情绪/决策），口语化，第一人称叙述句而非命题/学术语 |
-| 调用次数 | 每方向 1 次；多方向相互独立时同一条 assistant 消息里并行发起，最多 3 路并行（KB skill 自己的并发上限） |
+| `database` | 默认 `通用社媒库`；Stage 1 用户声明特定品类（如"北京房地产"）时优先选对应专项库（`北京房地产社媒库` 等）。不确定时同消息先调一次 `mcp__knowledge_qa__list_databases` 拿确切名字 |
+| `question` | 每假设方向 1 句合并问题（覆盖场景/情绪/决策），口语化，第一人称叙述句而非命题/学术语 |
+| 调用次数 | 每方向 1 次；多方向相互独立时同一条 assistant 消息里并行发起多次 `mcp__knowledge_qa__ask`，最多 3 路并行 |
 
 **查询结果状态判断：**
 
@@ -325,7 +323,7 @@ datavibe 这边只声明 KB 调用的业务参数：
   跨方向重复出现的内容（如有）：[描述] ← 可能是跨假设的共性主题
 ```
 
-> Step C 完成后无需用户确认，直接进入 Stage 4。把整理结果作为 Stage 4 的数据入口，在 Stage 4 顶部标注「数据来源：ysinsight-knowledge-qa 查询结果，[执行日期]」。
+> Step C 完成后无需用户确认，直接进入 Stage 4。把整理结果作为 Stage 4 的数据入口，在 Stage 4 顶部标注「数据来源：YS 知识库查询结果（mcp__knowledge_qa__ask），[执行日期]」。
 
 ---
 

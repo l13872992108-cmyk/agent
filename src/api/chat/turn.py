@@ -34,7 +34,9 @@ from claude_agent_sdk import (
 from security import sanitize_text, scan_output_patterns
 
 from _logging import get_logger, timed
+from _request_usage import record_llm_turn
 from ..csip import StageCatalog
+from ._usage import log_turn_usage
 from .marker import default_state, parse_state, strip_markers
 
 logger = get_logger(__name__)
@@ -105,7 +107,6 @@ _CONTEXT_USAGE_PROBE_ENABLED = os.environ.get(
 _CONTEXT_USAGE_PROBE_TIMEOUT = float(
     os.environ.get("CONTEXT_USAGE_PROBE_TIMEOUT_SECONDS", "1.5")
 )
-
 
 @dataclass
 class _TurnFrame:
@@ -220,6 +221,15 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
             sdk_session_id = msg.session_id
             duration_ms = msg.duration_ms
             cost_usd = msg.total_cost_usd
+            # Per-turn token usage. Third-party gateways may diverge from
+            # the Anthropic field names, so we log the well-known counts
+            # explicitly *and* dump the raw dict for any custom estimator
+            # downstream. ``total_cost_usd`` is logged for comparison but
+            # treated as advisory only when the backend is a proxy.
+            if msg.usage:
+                record_llm_turn(
+                    log_turn_usage(logger, msg.usage, cost_usd, msg.model_usage)
+                )
             # claude-agent-sdk 0.1.76 exposes the upstream HTTP status on
             # error results (e.g. 429 / 500 / 529). Surface it on errored
             # turns so operators can classify failures from one log line

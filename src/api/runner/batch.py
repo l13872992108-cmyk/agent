@@ -35,6 +35,11 @@ from .. import storage
 from . import pool as pool
 from . import workspace as ws
 from _logging import get_logger, set_session, timed
+from _request_usage import (
+    accumulate_to_session,
+    finalize_session_usage,
+    request_usage_scope,
+)
 from ..chat import collect_turn, generate_clean_summary
 
 logger = get_logger("api.runner")
@@ -86,6 +91,36 @@ def _build_outputs_retry_prompt(issues: list[tuple[str, str]]) -> str:
         + "\n\n请修正后回应一句简短确认（不需要重写 [STATE: ...] marker，"
         "也不需要解释原因，专注修正即可）。"
     )
+
+
+def _attach_request_usage(finalized: dict, request_usage, session_id: str) -> None:
+    """Inject ``total_tokens`` into the response dict and strip ``cost_usd``.
+
+    Called inside ``run_skill`` / ``chat`` (within the ``request_usage_scope``)
+    just before returning. The same dict is what async-mode persists into
+    ``async_result``, so both sync and async paths see the same shape.
+
+    ``cost_usd`` is removed at the boundary — the SDK's USD figure is computed
+    against its bundled-CLI pricing table and doesn't reflect third-party
+    gateway billing, so it's misleading to integrators. The internal
+    ``[turn-usage]`` log still records it for ops triage.
+
+    Session-level accumulation (and the ``[session-usage]`` emission on
+    ``done=true``) deliberately fires *outside* the ``request_usage_scope``
+    so the log order is request-usage → session-usage, matching the
+    causal flow "this request finished, now roll into the session total".
+    """
+    finalized["total_tokens"] = request_usage.to_dict()
+    finalized.pop("cost_usd", None)
+
+
+def _record_request_into_session(session_id: str, request_usage, done: bool) -> None:
+    """Roll the finished request into the session accumulator; on ``done``
+    emit ``[session-usage]`` and clear. Must be called *after* the
+    ``request_usage_scope`` exits so logs land in the natural order."""
+    accumulate_to_session(session_id, request_usage)
+    if done:
+        finalize_session_usage(session_id, logger)
 
 
 def _sum_opt(a, b):
@@ -338,52 +373,58 @@ async def run_skill(
     6. On done=true, finalize artifacts and replace message with clean summary.
     """
     set_session(session_id)
-    logger.info("skill=%s project=%s topic_len=%d", skill_name, project_name, len(topic))
-    check_prompt_injection(topic)
+    with request_usage_scope(logger) as request_usage:
+        logger.info("skill=%s project=%s topic_len=%d", skill_name, project_name, len(topic))
+        check_prompt_injection(topic)
 
-    workspace = ws.provision_workspace(session_id, project_name)
-    options = csip.build_options(project_name, cwd_override=str(workspace))
-    skill_prompt = csip.build_skill_prompt(skill_name, topic, str(workspace))
-    catalog = skill_prompt.catalog
-    register_skill_content(session_id, skill_prompt.raw_content)
+        workspace = ws.provision_workspace(session_id, project_name)
+        options = csip.build_options(project_name, cwd_override=str(workspace))
+        skill_prompt = csip.build_skill_prompt(skill_name, topic, str(workspace))
+        catalog = skill_prompt.catalog
+        register_skill_content(session_id, skill_prompt.raw_content)
 
-    turn = await _run_turn(
-        options=options,
-        prompt=skill_prompt.prompt,
-        catalog=catalog,
-        project_name=project_name,
-        session_id=session_id,
-    )
+        turn = await _run_turn(
+            options=options,
+            prompt=skill_prompt.prompt,
+            catalog=catalog,
+            project_name=project_name,
+            session_id=session_id,
+        )
 
-    sdk_session_id = turn.get("sdk_session_id")
-    if sdk_session_id:
-        await sessions.bind_sdk_session(session_id, sdk_session_id)
-    else:
-        logger.warning("no sdk_session_id returned — chat() will not be resumable")
+        sdk_session_id = turn.get("sdk_session_id")
+        if sdk_session_id:
+            await sessions.bind_sdk_session(session_id, sdk_session_id)
+        else:
+            logger.warning("no sdk_session_id returned — chat() will not be resumable")
 
-    now = datetime.now(timezone.utc)
-    await sessions.upsert(session_id, {
-        "skill_name": skill_name,
-        "project_name": project_name,
-        "model": getattr(options, "model", None),
-        "created_at": now,
-        "last_active_at": now,
-        "status": "completed" if turn.get("done") else "active",
-        "session_state": turn.get("session_state"),
-        "workspace_dir": str(workspace),
-    })
+        now = datetime.now(timezone.utc)
+        await sessions.upsert(session_id, {
+            "skill_name": skill_name,
+            "project_name": project_name,
+            "model": getattr(options, "model", None),
+            "created_at": now,
+            "last_active_at": now,
+            "status": "completed" if turn.get("done") else "active",
+            "session_state": turn.get("session_state"),
+            "workspace_dir": str(workspace),
+        })
 
-    finalized = await _finalize_done_turn(
-        session_id, str(workspace), turn,
-        model=getattr(options, "model", None),
-        outputs=catalog.outputs,
-    )
-    finalized["session_id"] = session_id
-    logger.info(
-        "done=%s status=%s",
-        finalized.get("done"),
-        finalized.get("session_state", {}).get("status"),
-    )
+        finalized = await _finalize_done_turn(
+            session_id, str(workspace), turn,
+            model=getattr(options, "model", None),
+            outputs=catalog.outputs,
+        )
+        finalized["session_id"] = session_id
+        _attach_request_usage(finalized, request_usage, session_id)
+        logger.info(
+            "done=%s status=%s",
+            finalized.get("done"),
+            finalized.get("session_state", {}).get("status"),
+        )
+    # ``request_usage_scope`` has now exited (``[request-usage]`` emitted);
+    # rolling into the session total + the ``[session-usage]`` line follows
+    # so the log order is request → session, matching causality.
+    _record_request_into_session(session_id, request_usage, bool(finalized.get("done")))
     return finalized
 
 
@@ -391,54 +432,58 @@ async def run_skill(
 async def chat(*, session_id: str, feedback: str) -> dict:
     """Continue an existing session. Raises ValueError if session unknown."""
     set_session(session_id)
-    logger.info("feedback_len=%d", len(feedback))
-    check_prompt_injection(feedback)
+    with request_usage_scope(logger) as request_usage:
+        logger.info("feedback_len=%d", len(feedback))
+        check_prompt_injection(feedback)
 
-    meta = sessions.get(session_id)
-    if meta is None:
-        raise ValueError(f"Session not found: {session_id}")
+        meta = sessions.get(session_id)
+        if meta is None:
+            raise ValueError(f"Session not found: {session_id}")
 
-    sdk_session_id = sessions.get_sdk_session(session_id)
-    if not sdk_session_id:
-        raise ValueError(f"Session has no SDK resume id (run never produced one): {session_id}")
+        sdk_session_id = sessions.get_sdk_session(session_id)
+        if not sdk_session_id:
+            raise ValueError(f"Session has no SDK resume id (run never produced one): {session_id}")
 
-    workspace = meta.get("workspace_dir") or str(ws.workspace_for(session_id))
-    project_name = meta.get("project_name")
-    options = csip.build_options(
-        project_name,
-        model=meta.get("model"),
-        resume=sdk_session_id,
-        cwd_override=workspace,
-    )
-    skill_name = meta.get("skill_name") or ""
-    catalog = csip.load_catalog(skill_name, workspace)
-    # Refresh fingerprints in case the platform restarted between turns
-    # (registry is in-memory). Idempotent for the warm path.
-    register_skill_content(session_id, csip.read_skill_raw(skill_name, workspace))
+        workspace = meta.get("workspace_dir") or str(ws.workspace_for(session_id))
+        project_name = meta.get("project_name")
+        options = csip.build_options(
+            project_name,
+            model=meta.get("model"),
+            resume=sdk_session_id,
+            cwd_override=workspace,
+        )
+        skill_name = meta.get("skill_name") or ""
+        catalog = csip.load_catalog(skill_name, workspace)
+        # Refresh fingerprints in case the platform restarted between turns
+        # (registry is in-memory). Idempotent for the warm path.
+        register_skill_content(session_id, csip.read_skill_raw(skill_name, workspace))
 
-    turn = await _run_turn(
-        options=options,
-        prompt=feedback,
-        catalog=catalog,
-        project_name=project_name,
-        session_id=session_id,
-    )
+        turn = await _run_turn(
+            options=options,
+            prompt=feedback,
+            catalog=catalog,
+            project_name=project_name,
+            session_id=session_id,
+        )
 
-    await sessions.update(session_id, {
-        "last_active_at": datetime.now(timezone.utc),
-        "session_state": turn.get("session_state"),
-        "status": "completed" if turn.get("done") else "active",
-    })
+        await sessions.update(session_id, {
+            "last_active_at": datetime.now(timezone.utc),
+            "session_state": turn.get("session_state"),
+            "status": "completed" if turn.get("done") else "active",
+        })
 
-    finalized = await _finalize_done_turn(
-        session_id, workspace, turn,
-        model=meta.get("model"),
-        outputs=catalog.outputs,
-    )
-    finalized["session_id"] = session_id
-    logger.info(
-        "done=%s status=%s",
-        finalized.get("done"),
-        finalized.get("session_state", {}).get("status"),
-    )
+        finalized = await _finalize_done_turn(
+            session_id, workspace, turn,
+            model=meta.get("model"),
+            outputs=catalog.outputs,
+        )
+        finalized["session_id"] = session_id
+        _attach_request_usage(finalized, request_usage, session_id)
+        logger.info(
+            "done=%s status=%s",
+            finalized.get("done"),
+            finalized.get("session_state", {}).get("status"),
+        )
+    # See ``run_skill`` — log order matches request → session causality.
+    _record_request_into_session(session_id, request_usage, bool(finalized.get("done")))
     return finalized

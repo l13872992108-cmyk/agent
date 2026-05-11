@@ -95,6 +95,7 @@ _INCLUDE_PARTIAL_MESSAGES = os.getenv(
 _THINKING_MODE = os.getenv("ENABLE_THINKING", "adaptive").lower().strip()
 _THINKING_BUDGET = int(os.getenv("ENABLE_THINKING_BUDGET", "10000"))
 
+from mcp_servers.knowledge_qa import build_knowledge_qa_server
 from mcp_servers.online_search import build_online_search_server
 from security import (
     hook_block_ssrf,
@@ -222,10 +223,17 @@ def refresh_metadata_cache() -> None:
         return
     try:
         metadata = tomllib.loads(metadata_file.read_text(encoding="utf-8"))
+        # tomllib parses dotted ``[project.foo]`` headers as nested tables:
+        # ``{"project": {"foo": {...}, "bar": {...}}}`` — NOT as a flat
+        # ``{"project.foo": {...}}``. Earlier versions of this function
+        # filtered on ``key.startswith("project.")`` which never matched,
+        # so the cache silently stayed empty and every per-project field
+        # (model, fallback, mcp_servers) resolved to None / empty set.
+        projects = metadata.get("project") or {}
         _metadata_cache = {
-            key.removeprefix("project."): data
-            for key, data in metadata.items()
-            if key.startswith("project.") and isinstance(data, dict)
+            name: data
+            for name, data in projects.items()
+            if isinstance(data, dict)
         }
     except Exception:
         _metadata_cache = {}
@@ -250,6 +258,28 @@ def _read_project_model(project_name: Optional[str] = None) -> Optional[str]:
 def _read_project_fallback_model(project_name: Optional[str] = None) -> Optional[str]:
     """Read ``fallback`` from metadata.toml for the given project (cached)."""
     return _read_project_field(project_name, "fallback")
+
+
+def _read_project_mcp_servers(project_name: Optional[str] = None) -> set[str]:
+    """Return the set of platform-provided MCP server names this project opts in to.
+
+    Schema in metadata.toml::
+
+        [project.<name>]
+        mcp_servers = ["online", "knowledge_qa"]
+
+    Missing field or non-list value → empty set (opt-in default). Per-server
+    availability still depends on the deployment-level env vars (e.g. an
+    ``"online"`` opt-in is silently ignored when ``DASHSCOPE_API_KEY`` is unset).
+    """
+    if not project_name:
+        return set()
+    if not _metadata_cache:
+        refresh_metadata_cache()
+    raw = (_metadata_cache.get(project_name) or {}).get("mcp_servers")
+    if not isinstance(raw, list):
+        return set()
+    return {str(s).strip() for s in raw if isinstance(s, str) and s.strip()}
 
 
 def resolve_project_cwd(project_name: Optional[str] = None) -> Path:
@@ -303,8 +333,17 @@ def build_agent_options(
     resolved_model = model or _read_project_model(project_name)
     resolved_fallback = _read_project_fallback_model(project_name) or _FALLBACK_MODEL
 
-    online_server = build_online_search_server()
+    # Per-project MCP opt-in (metadata.toml ``mcp_servers``) gates the
+    # platform-provided servers; deployment-level env vars still gate
+    # availability. A project may opt in to a server that isn't deployed
+    # (silently skipped) but cannot use a server it didn't opt in to.
+    enabled_mcps = _read_project_mcp_servers(project_name)
+    online_server = build_online_search_server() if "online" in enabled_mcps else None
     online_enabled = online_server is not None
+    knowledge_qa_server = (
+        build_knowledge_qa_server() if "knowledge_qa" in enabled_mcps else None
+    )
+    knowledge_qa_enabled = knowledge_qa_server is not None
 
     # Write/Edit are allowed but confined to the session's workspace by
     # ``make_hook_protect_writes`` below. Bash is allowed but parsed and
@@ -325,12 +364,18 @@ def build_agent_options(
         allowed_tools.append(_ONLINE_SEARCH_TOOL_NAME)
     else:
         allowed_tools.extend(["WebSearch", "WebFetch"])
+    if knowledge_qa_enabled:
+        allowed_tools.extend(
+            ["mcp__knowledge_qa__ask", "mcp__knowledge_qa__list_databases"]
+        )
     if extra_allowed_tools:
         allowed_tools.extend(extra_allowed_tools)
 
     mcp_servers: dict[str, Any] = {}
     if online_server:
         mcp_servers["online"] = online_server
+    if knowledge_qa_server:
+        mcp_servers["knowledge_qa"] = knowledge_qa_server
     if extra_mcp_servers:
         mcp_servers.update(extra_mcp_servers)
 

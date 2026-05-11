@@ -47,7 +47,10 @@ from security import StreamingSanitizer, sanitize_text, scan_output_patterns
 
 from _logging import get_logger
 
+from _request_usage import record_llm_turn
+
 from ..csip import StageCatalog
+from ._usage import log_turn_usage
 from .marker import default_state, parse_state, strip_markers
 from .tool_progress import summarize_tool
 
@@ -266,17 +269,13 @@ async def stream_turn(
             # actually verify ``exclude_dynamic_sections=True`` is hitting
             # the upstream prompt cache (the only way to confirm without
             # tcpdump is the per-turn ``cache_read_input_tokens`` field).
-            # ``msg.usage`` is upstream-shape JSON; pull only the fields we
-            # care about + ignore unknowns so a future API additions don't
-            # break the format.
+            # Format aligned with chat/turn.py so log consumers can parse
+            # both paths uniformly. ``msg.usage`` is upstream-shape JSON;
+            # we pull well-known fields explicitly *and* dump the raw dict
+            # so any future API additions still get captured.
             if isinstance(msg.usage, dict):
-                u = msg.usage
-                logger.info(
-                    "[turn-usage] input=%s output=%s cache_read=%s cache_create=%s",
-                    u.get("input_tokens"),
-                    u.get("output_tokens"),
-                    u.get("cache_read_input_tokens"),
-                    u.get("cache_creation_input_tokens"),
+                record_llm_turn(
+                    log_turn_usage(logger, msg.usage, cost_usd, msg.model_usage)
                 )
             if msg.is_error:
                 # Mirrors the warning in chat/turn.py::_consume_stream so the
@@ -344,7 +343,6 @@ async def stream_turn(
             "turn_id": turn_id,
             "done": state["status"] == "completed",
             "duration_ms": duration_ms,
-            "cost_usd": cost_usd,
             "sdk_session_id": sdk_session_id,
             "skill_loaded": skill_loaded,
             "api_error_status": api_error_status,

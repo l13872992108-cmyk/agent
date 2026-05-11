@@ -39,6 +39,12 @@ from .. import storage
 from . import pool as pool
 from . import workspace as ws
 from _logging import get_logger, set_session
+from _request_usage import (
+    accumulate_to_session,
+    finalize_request_usage,
+    finalize_session_usage,
+    start_request_usage,
+)
 
 logger = get_logger("api.runner")
 
@@ -347,6 +353,12 @@ async def _stream_producer(
     raw_text_sink: list[str] = []
     used_pool = False
     client: Optional[ClaudeSDKClient] = None
+    # Per-request token accumulator — manual start/finalize here (not the
+    # ``request_usage_scope`` contextmanager) because the existing
+    # try/except/finally tree is already deep; wrapping with another
+    # ``with`` would re-indent ~80 lines for no gain.
+    request_usage = start_request_usage()
+    done_flag = False  # captured in outer finally for session-level emit
     try:
         check_prompt_injection(feedback)
         meta = sessions.get(session_id)
@@ -407,6 +419,10 @@ async def _stream_producer(
                     model=meta.get("model"),
                 )
 
+            await main_channel.publish({
+                "event": "request_end",
+                "data": {"total_tokens": request_usage.to_dict()},
+            })
             await main_channel.publish({"event": "done", "data": {}})
 
             # Cache the client for the next turn (mirrors batch path
@@ -444,6 +460,12 @@ async def _stream_producer(
         await main_channel.close()
         await thinking_channel.close()
         await inflight.release_stream(session_id)
+        finalize_request_usage(logger)
+        # Roll into session totals after [request-usage] has emitted so
+        # log order is request → session.
+        accumulate_to_session(session_id, request_usage)
+        if done_flag:
+            finalize_session_usage(session_id, logger)
 
 
 async def _run_skill_stream_producer(
@@ -474,6 +496,10 @@ async def _run_skill_stream_producer(
     raw_text_sink: list[str] = []
     used_pool = False
     client: Optional[ClaudeSDKClient] = None
+    # See ``_stream_producer`` for why this uses manual start/finalize
+    # instead of the ``request_usage_scope`` contextmanager.
+    request_usage = start_request_usage()
+    done_flag = False
     try:
         check_prompt_injection(topic)
 
@@ -535,6 +561,10 @@ async def _run_skill_stream_producer(
                     model=getattr(options, "model", None),
                 )
 
+            await main_channel.publish({
+                "event": "request_end",
+                "data": {"total_tokens": request_usage.to_dict()},
+            })
             await main_channel.publish({"event": "done", "data": {}})
 
             if not used_pool:
@@ -567,3 +597,7 @@ async def _run_skill_stream_producer(
         await main_channel.close()
         await thinking_channel.close()
         await inflight.release_stream(session_id)
+        finalize_request_usage(logger)
+        accumulate_to_session(session_id, request_usage)
+        if done_flag:
+            finalize_session_usage(session_id, logger)

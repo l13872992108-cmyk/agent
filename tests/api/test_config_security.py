@@ -43,13 +43,18 @@ def force_offline(monkeypatch):
     """Force offline-mode (no DASHSCOPE_API_KEY) so the online search MCP
     server is not mounted. Two test paths exist (online/offline) — pin both."""
     monkeypatch.setattr(config, "build_online_search_server", lambda: None)
+    # Even if a stray project_name is passed, no MCP servers are opted in.
+    monkeypatch.setattr(config, "_read_project_mcp_servers", lambda *_: set())
 
 
 @pytest.fixture
 def force_online(monkeypatch):
-    """Force online-mode by stubbing the MCP server factory to a sentinel."""
+    """Force online-mode by stubbing the MCP server factory AND opting the
+    (anonymous) project in to the ``"online"`` server. Both gates required
+    after metadata.toml-scoped MCP opt-in landed."""
     sentinel = {"_test": "online"}
     monkeypatch.setattr(config, "build_online_search_server", lambda: sentinel)
+    monkeypatch.setattr(config, "_read_project_mcp_servers", lambda *_: {"online"})
 
 
 def test_allowed_tools_offline_snapshot(force_offline):

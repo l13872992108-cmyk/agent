@@ -147,7 +147,7 @@
   ```bash
   tail -F /Users/<u>/programming/miao2016/agent-skill-platform/logs/agent_audit.log | \
     grep -E --line-buffered \
-    "tool=mcp__csip|tool=Write.*final_report|tool=Write.*report\.html|ysinsight-knowledge-qa|MANIFEST_RETR
+    "tool=mcp__csip|tool=Write.*final_report|tool=Write.*report\.html|tool=mcp__knowledge_qa__ask|MANIFEST_RETR
   Y|MANIFEST_DEGRADED|INJECTION|OUTPUT_PATTERN_HIT|ERROR|Traceback"
   ```
 

@@ -76,6 +76,23 @@ class ArtifactInfo(BaseModel):
 # Response bodies
 # ---------------------------------------------------------------------------
 
+class RequestUsageInfo(BaseModel):
+    """Per-request token totals returned to integrators.
+
+    ``total`` is the grand sum across all LLM/tool sources; the breakdown
+    fields let callers attribute spend per source (LLM turns vs. online
+    search vs. knowledge_qa vs. summary). Mirrors ``_request_usage.RequestUsage``.
+    """
+    total: int = Field(..., description="所有来源 token 总和")
+    llm_tokens: int = 0
+    llm_turns: int = 0
+    online_search_tokens: int = 0
+    online_search_calls: int = 0
+    knowledge_qa_tokens: int = 0
+    knowledge_qa_calls: int = 0
+    summary_tokens: int = 0
+
+
 class SkillRunResponse(BaseModel):
     session_id: str = Field(..., description="平台 session_id；外部用此续话与下载资源")
     message: str = Field(default="", description="干净摘要，不含路径")
@@ -94,7 +111,7 @@ class SkillRunResponse(BaseModel):
         ),
     )
     duration_ms: Optional[int] = None
-    cost_usd: Optional[float] = None
+    total_tokens: Optional[RequestUsageInfo] = None
 
 
 class ChatResponse(BaseModel):
@@ -106,7 +123,7 @@ class ChatResponse(BaseModel):
     resources: list[ResourceInfo] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     duration_ms: Optional[int] = None
-    cost_usd: Optional[float] = None
+    total_tokens: Optional[RequestUsageInfo] = None
 
 
 class SessionInfo(BaseModel):

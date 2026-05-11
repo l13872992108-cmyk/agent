@@ -65,7 +65,7 @@
 ## 正文规则
 
 **禁止出现：**
-- 控制标记、`[SKILL_DONE]`、JSON 片段
+- 控制标记、JSON 片段
 - 文件路径、`resource://` 标识符
 - `session_id`、`result_id`
 - 仪式化收尾句（「好，就这样定了。」「以上就是全部内容」）
@@ -77,7 +77,7 @@
 
 ## 工具
 
-- **YS 基础知识库**：用户提到"知识库"时，直接调用 `ysinsight-knowledge-qa` skill 查询，不要问用户也不要去文件系统搜索。
+- **YS 基础知识库**：用户提到"知识库"时，直接调用 `mcp__knowledge_qa__ask(question, database)` 查询（需该项目在 metadata.toml 的 `mcp_servers` 里 opt-in 了 `knowledge_qa`）。不要问用户、不要去文件系统搜索。`database` 不确定就先调 `mcp__knowledge_qa__list_databases()` 拿名字。
 
 ## 路径规范（强制）
 
@@ -91,7 +91,7 @@
 读 skill 配置的正确写法：
 
 ```
-✅ Read .claude/skills/ysinsight-knowledge-qa/SKILL.md
-❌ Read ~/.claude/skills/ysinsight-knowledge-qa/SKILL.md
-❌ Bash: cat ~/.claude/skills/ysinsight-knowledge-qa/SKILL.md
+✅ Read .claude/skills/<skill-name>/SKILL.md
+❌ Read ~/.claude/skills/<skill-name>/SKILL.md
+❌ Bash: cat ~/.claude/skills/<skill-name>/SKILL.md
 ```

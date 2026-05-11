@@ -7,7 +7,9 @@ blocking the response.
 
 from __future__ import annotations
 
+import json
 import os
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -16,6 +18,9 @@ import httpx
 from security import sanitize_text, scan_output_patterns
 
 from _logging import get_logger, timed
+from _request_usage import record_summary
+
+from ._usage import estimate_cost_usd, total_tokens
 
 logger = get_logger(__name__)
 
@@ -97,6 +102,7 @@ async def generate_clean_summary(
     resolved_model = model or config.model or "claude-sonnet-4-6"
     prompt = _SUMMARY_PROMPT.format(raw_output=raw_output[:_RAW_OUTPUT_BUDGET_CHARS])
 
+    start = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=config.timeout) as http:
             resp = await http.post(
@@ -114,7 +120,31 @@ async def generate_clean_summary(
                 },
             )
             resp.raise_for_status()
-            for block in resp.json().get("content") or []:
+            payload = resp.json()
+            elapsed_ms = (time.monotonic() - start) * 1000
+            # Summary call bypasses the SDK so it never appears in ``[turn-usage]``;
+            # log it here so token accounting covers every billable round-trip
+            # against the LLM provider. The Anthropic v1/messages response carries
+            # the same ``usage`` shape used by ``[turn-usage]``; no upstream
+            # ``cost_usd`` field exists on this endpoint, so we emit only the
+            # locally-priced estimate.
+            usage = payload.get("usage") or {}
+            if usage:
+                total = total_tokens(usage)
+                logger.info(
+                    "[summary-usage] model=%s total=%d input=%s output=%s cache_create=%s cache_read=%s est_cost_usd=%.6f elapsed_ms=%.1f raw=%s",
+                    payload.get("model", resolved_model),
+                    total,
+                    usage.get("input_tokens"),
+                    usage.get("output_tokens"),
+                    usage.get("cache_creation_input_tokens"),
+                    usage.get("cache_read_input_tokens"),
+                    estimate_cost_usd(usage),
+                    elapsed_ms,
+                    json.dumps(usage, ensure_ascii=False, default=str),
+                )
+                record_summary(total)
+            for block in payload.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "text":
                     summary = (block.get("text") or "").strip()
                     if summary:

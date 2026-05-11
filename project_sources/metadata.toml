@@ -1,17 +1,20 @@
 [project.agent-skill-demo]
 name = "Agent Skill 演示项目"
-model = "claude-sonnet-4-6"
 claude = "claude/conversation.md"
 skills = [
     "skills/workflow/conversation-style",
-    "skills/tools/ysinsight-knowledge-qa",
 ]
+# Platform-provided MCP servers this project opts in to. Available names:
+#   - "online"        → mcp__online__search (DashScope qwen3.6-plus web search)
+#   - "knowledge_qa"  → mcp__knowledge_qa__ask + mcp__knowledge_qa__list_databases
+# Server availability still requires the deployment-level env vars (DASHSCOPE_API_KEY,
+# YSINSIGHT_KNOWLEDGE_QA_URL/TOKEN). An opt-in to an undeployed server is a no-op.
+mcp_servers = ["online"]
 
 [project.datavibe]
 name = "datavibe"
-model = "claude-sonnet-4-6"
 claude = "claude/conversation.md"
 skills = [
     "skills/workflow/datavibe",
-    "skills/tools/ysinsight-knowledge-qa",
 ]
+mcp_servers = ["online", "knowledge_qa"]

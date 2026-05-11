@@ -24,8 +24,6 @@ The corresponding ``tool_progress_done`` event carries just
 
 from __future__ import annotations
 
-import re
-import shlex
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -43,34 +41,6 @@ def _truncate(text: str, limit: int = _LABEL_MAX_CHARS) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 1] + "…"
-
-
-def _extract_kb_question(command: str) -> str | None:
-    """Pull ``--question "..."`` out of a knowledge_qa.py invocation.
-
-    The script accepts ``--question`` or ``-q``; LLMs use both forms and
-    sometimes wrap the value in heredocs. Use shlex to handle quotes
-    correctly. Returns ``None`` if no question can be parsed (in which
-    case the caller falls back to a generic label).
-    """
-    try:
-        tokens = shlex.split(command, posix=True)
-    except ValueError:
-        # Unclosed quotes etc. — degrade gracefully.
-        return None
-    for i, tok in enumerate(tokens):
-        if tok in ("--question", "-q") and i + 1 < len(tokens):
-            return tokens[i + 1]
-        if tok.startswith("--question="):
-            return tok[len("--question="):]
-    # Heredoc fallback: ``--question "$(cat <<'EOF' ... EOF)"`` ends up as
-    # one token after shell expansion in the model's invocation. The
-    # script also supports inline multi-line; capture between leading
-    # ``Regarding`` / ``有哪些`` patterns. If none match, give up.
-    match = re.search(r'--question\s+"([^"]+)"', command)
-    if match:
-        return match.group(1)
-    return None
 
 
 def _safe_url_summary(url: str) -> str:
@@ -97,18 +67,6 @@ def summarize_tool(name: str, tool_input: Any) -> dict[str, str] | None:
     if not isinstance(tool_input, dict):
         return None
 
-    # --- KB queries via knowledge_qa.py --------------------------------
-    if name == "Bash":
-        command = str(tool_input.get("command", ""))
-        if "knowledge_qa.py" in command:
-            question = _extract_kb_question(command)
-            if question:
-                label = _truncate(sanitize_text(question))
-                return {"kind": "kb_query", "label": f"知识库查询：{label}"}
-            # Unknown invocation but still a KB script — generic label.
-            return {"kind": "kb_query", "label": "知识库查询"}
-        return None
-
     # --- WebFetch on arbitrary URLs ------------------------------------
     if name == "WebFetch":
         url = str(tool_input.get("url", ""))
@@ -116,6 +74,31 @@ def summarize_tool(name: str, tool_input: Any) -> dict[str, str] | None:
             return None
         label = _truncate(sanitize_text(_safe_url_summary(url)))
         return {"kind": "web_fetch", "label": f"网页抓取：{label}"}
+
+    # --- Online search MCP (mcp_servers/online_search.py) --------------
+    # Long-running (typ. 5-30s; LLM-side summarisation by DashScope) so
+    # surfacing a progress label avoids the "did it freeze?" feeling.
+    if name == "mcp__online__search":
+        query = str(tool_input.get("query", "")).strip()
+        if not query:
+            return {"kind": "online_search", "label": "联网搜索"}
+        return {
+            "kind": "online_search",
+            "label": f"联网搜索：{_truncate(sanitize_text(query))}",
+        }
+
+    # --- Knowledge-base MCP (mcp_servers/knowledge_qa.py) --------------
+    # Same UX rationale as online_search — KB calls are 1-5 min, the
+    # client must see *something* happening. Reuses the legacy ``kb_query``
+    # kind so SSE consumers built for the old Bash path keep working.
+    if name == "mcp__knowledge_qa__ask":
+        question = str(tool_input.get("question", "")).strip()
+        if not question:
+            return {"kind": "kb_query", "label": "知识库查询"}
+        return {
+            "kind": "kb_query",
+            "label": f"知识库查询：{_truncate(sanitize_text(question))}",
+        }
 
     # --- Skill load (fast but useful to surface name) ------------------
     if name == "Skill":

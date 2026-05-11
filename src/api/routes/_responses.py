@@ -50,7 +50,7 @@ def to_skill_response(result: dict) -> SkillRunResponse:
         resources=build_resources(result.get("resources")),
         warnings=list(result.get("warnings") or []),
         duration_ms=result.get("duration_ms"),
-        cost_usd=result.get("cost_usd"),
+        total_tokens=result.get("total_tokens"),
     )
 
 
@@ -64,5 +64,5 @@ def to_chat_response(result: dict) -> ChatResponse:
         resources=build_resources(result.get("resources")),
         warnings=list(result.get("warnings") or []),
         duration_ms=result.get("duration_ms"),
-        cost_usd=result.get("cost_usd"),
+        total_tokens=result.get("total_tokens"),
     )

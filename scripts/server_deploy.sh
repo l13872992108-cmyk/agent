@@ -18,7 +18,7 @@
 set -euo pipefail
 
 VERSION="${VERSION:-latest}"
-GHCR_REPO="${GHCR_REPO:-ghcr.io/miao2048/agent-skill-platform}"   # adjust to your org/repo
+GHCR_REPO="${GHCR_REPO:-ghcr.io/ys-insight/agent-skill-platform}"   # adjust to your org/repo
 IMAGE="${IMAGE:-${GHCR_REPO}:${VERSION}}"
 CONTAINER_NAME="${CONTAINER_NAME:-agent-skill-platform}"
 REMOTE_DIR="${REMOTE_DIR:-/home/platform/svr/agent-skill-platform}"

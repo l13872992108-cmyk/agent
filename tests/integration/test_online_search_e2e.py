@@ -98,11 +98,18 @@ async def test_sdk_dispatches_online_search_tool_and_returns_topical_data(tmp_pa
     )
     from config import build_agent_options
 
-    options = build_agent_options(cwd_override=str(tmp_path))
+    # Pass a project that has ``mcp_servers = ["online"]`` opted in via
+    # metadata.toml — after the per-project MCP gating landed, env var
+    # alone no longer mounts the server. ``agent-skill-demo`` is the
+    # canonical project for this in repo metadata.
+    options = build_agent_options(
+        project_name="agent-skill-demo", cwd_override=str(tmp_path),
+    )
 
     # Sanity gate: tool actually mounted on the SDK options.
     assert "online" in options.mcp_servers, (
-        "online MCP server was not mounted — DASHSCOPE_API_KEY may be unset. "
+        "online MCP server was not mounted — either DASHSCOPE_API_KEY is unset, "
+        "or metadata.toml dropped 'online' from agent-skill-demo.mcp_servers. "
         "If env was loaded too late, mcp_servers.online_search captured an empty key "
         "at module import time. tests/integration/conftest.py must load .env at collection."
     )

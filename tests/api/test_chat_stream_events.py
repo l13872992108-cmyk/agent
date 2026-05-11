@@ -54,6 +54,7 @@ class _FakeResultMessage:
         subtype="success",
         stop_reason=None,
         usage=None,
+        model_usage=None,
     ):
         self.session_id = session_id
         self.duration_ms = duration_ms
@@ -64,6 +65,7 @@ class _FakeResultMessage:
         self.subtype = subtype
         self.stop_reason = stop_reason
         self.usage = usage
+        self.model_usage = model_usage
 
 
 class _FakeStream:
@@ -216,6 +218,10 @@ async def test_phase_event_changes_with_block_type():
 
 
 async def test_turn_end_includes_done_and_metadata():
+    """``cost_usd`` was intentionally removed from the SSE event payload
+    (integrator-facing) so a bundled-CLI-priced figure isn't leaked when the
+    actual upstream is a third-party gateway. It's still recorded in the
+    server-side ``[turn-usage]`` log for ops triage."""
     client = _FakeClient([[
         _FakeAssistantMessage([_FakeTextBlock(
             "ok\n[STATE: stage=s1 status=completed user_action=none]"
@@ -226,7 +232,9 @@ async def test_turn_end_includes_done_and_metadata():
     end = [e for ch, e in events if e["event"] == "turn_end"][0]
     assert end["data"]["done"] is True
     assert end["data"]["duration_ms"] == 42
-    assert end["data"]["cost_usd"] == 0.0123
+    assert "cost_usd" not in end["data"], (
+        "cost_usd must not appear in turn_end SSE data — see docstring"
+    )
     assert end["data"]["sdk_session_id"] == "sdk-7"
 
 

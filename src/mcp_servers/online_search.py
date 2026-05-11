@@ -25,6 +25,7 @@ import httpx
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from _logging import get_logger
+from _request_usage import record_online_search
 
 logger = get_logger(__name__)
 
@@ -122,6 +123,7 @@ async def _fallback_html_search(query: str) -> str:
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
         )
     }
+    start = time.monotonic()
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
         resp = await client.get(url, headers=headers)
         resp.raise_for_status()
@@ -135,6 +137,16 @@ async def _fallback_html_search(query: str) -> str:
         if not title or not result_url:
             continue
         results.append({"title": title, "url": result_url, "snippet": snippet})
+
+    # No-token search path. Log every fallback hit so operators can see
+    # exactly which traffic bypassed DashScope — both for traffic accounting
+    # ("how often does primary fail?") and for sanity-checking that any
+    # downstream quality drop correlates with this branch.
+    elapsed_ms = (time.monotonic() - start) * 1000
+    logger.info(
+        "[online-search-fallback] provider=bing results=%d elapsed_ms=%.1f query=%r",
+        len(results), elapsed_ms, query,
+    )
 
     if not results:
         return "Error: search fallback returned no parseable results."
@@ -218,6 +230,28 @@ async def _call_online_search(query: str) -> str:
         return f"Error: search provider failed ({type(exc).__name__}): {exc}"
 
     elapsed_ms = (time.monotonic() - start) * 1000
+
+    # Always-on per-call summary so operators can see online-search activity
+    # at default INFO level. Token fields mirror DashScope's ``usage`` shape
+    # (``input_tokens`` / ``output_tokens`` / ``total_tokens``);
+    # ``search_count`` comes from ``usage.x_tools.web_search.count`` and is
+    # the canonical signal for how many web round-trips a single tool call
+    # triggered. ``x_tools`` is dumped raw so any future Qwen tool fields
+    # (web_extractor, code_interpreter, …) get logged without code change.
+    usage = data.get("usage") or {}
+    x_tools = usage.get("x_tools") or {}
+    search_count = (x_tools.get("web_search") or {}).get("count", 0)
+    logger.info(
+        "[online-search-usage] model=%s input=%s output=%s total=%s search_count=%s elapsed_ms=%.1f x_tools=%s",
+        data.get("model", "?"),
+        usage.get("input_tokens"),
+        usage.get("output_tokens"),
+        usage.get("total_tokens"),
+        search_count,
+        elapsed_ms,
+        json.dumps(x_tools, ensure_ascii=False) if x_tools else "null",
+    )
+    record_online_search(usage.get("total_tokens") or 0)
 
     if _DEBUG:
         logger.debug(

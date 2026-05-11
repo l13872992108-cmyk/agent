@@ -32,7 +32,7 @@
 | `api.minimaxi.com` | 备用摘要模型（`SUMMARY_MODEL` 走 minimax 时） | `api/chat/summary.py` |
 | `dashscope.aliyuncs.com` | 阿里百炼联网搜索后端 | `mcp_servers/online_search.py` |
 | `www.bing.com` | 联网搜索 fallback（百炼解析失败时降级） | `mcp_servers/online_search.py` |
-| `${YSINSIGHT_KNOWLEDGE_QA_URL 域名}` | YS 知识库 skill（如果安装该 skill） | skill `scripts/knowledge_qa.py` |
+| `${YSINSIGHT_KNOWLEDGE_QA_URL 域名}` | YS 知识库（如果配置该 MCP） | `mcp_servers/knowledge_qa.py` |
 
 未来加新 skill 如果发起 HTTP 请求（比如 Python 子进程里 `import httpx`），**bash policy 拦不住、SSRF hook 看不见**——只能靠出口防火墙。新增 skill 时按需加进白名单。
 

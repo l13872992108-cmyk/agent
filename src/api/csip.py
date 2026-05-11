@@ -322,7 +322,7 @@ def parse_skill_outputs(frontmatter: dict) -> list[OutputSpec]:
     """Extract and validate csip.outputs[] from frontmatter.
 
     Returns an empty list when no outputs are declared (skills with no
-    deliverables — e.g. tool-only skills like ysinsight-knowledge-qa).
+    deliverables — e.g. pure tool-wrapper skills).
     Invalid entries (failing pydantic validation) are dropped with a
     warning so one bad output doesn't poison the rest of the manifest.
     """

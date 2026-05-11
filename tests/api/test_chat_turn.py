@@ -42,6 +42,8 @@ class _FakeResultMessage:
         api_error_status=None,
         subtype="success",
         stop_reason=None,
+        usage=None,
+        model_usage=None,
     ):
         self.session_id = session_id
         self.duration_ms = duration_ms
@@ -51,6 +53,11 @@ class _FakeResultMessage:
         self.api_error_status = api_error_status
         self.subtype = subtype
         self.stop_reason = stop_reason
+        # Mirror real ResultMessage shape (Anthropic SDK 0.1.x). Default to None
+        # so existing tests don't need to pass these; targeted tests can supply
+        # dicts to drive ``[turn-usage]`` / ``record_llm_turn`` paths.
+        self.usage = usage
+        self.model_usage = model_usage
 
 
 class _FakeStream:

@@ -13,57 +13,73 @@ from src.api.chat.tool_progress import summarize_tool
 
 
 # ---------------------------------------------------------------------------
-# Bash → knowledge_qa.py
+# mcp__knowledge_qa__ask  (replaces the legacy Bash → knowledge_qa.py path)
 # ---------------------------------------------------------------------------
 
-def test_summarize_bash_kb_query_extracts_question():
-    cmd = (
-        "python3 .claude/skills/ysinsight-knowledge-qa/scripts/knowledge_qa.py "
-        '--question "海淀学区房在价格下行时的真实购买决策" --database "北京房地产社媒库"'
-    )
-    out = summarize_tool("Bash", {"command": cmd})
+def test_summarize_kb_query_extracts_question():
+    out = summarize_tool("mcp__knowledge_qa__ask", {
+        "question": "海淀学区房在价格下行时的真实购买决策",
+        "database": "北京房地产社媒库",
+    })
     assert out is not None
     assert out["kind"] == "kb_query"
     assert "海淀学区房" in out["label"]
     assert out["label"].startswith("知识库查询：")
 
 
-def test_summarize_bash_kb_query_truncates_long_question():
+def test_summarize_kb_query_truncates_long_question():
     long_q = "想要分析的问题非常之长" * 30  # 270+ chars
-    cmd = (
-        "python3 .claude/skills/ysinsight-knowledge-qa/scripts/knowledge_qa.py "
-        f'--question "{long_q}" --database "通用社媒库"'
-    )
-    out = summarize_tool("Bash", {"command": cmd})
+    out = summarize_tool("mcp__knowledge_qa__ask", {
+        "question": long_q,
+        "database": "通用社媒库",
+    })
     assert out is not None
-    # 80-char cap on the *value* portion (label adds the prefix).
-    # Total label length is under ~90 chars.
     assert len(out["label"]) <= 90
     assert out["label"].endswith("…")
 
 
-def test_summarize_bash_kb_query_short_form():
-    """``-q`` is the shorthand for --question — script accepts both."""
-    cmd = "python3 .claude/skills/ysinsight-knowledge-qa/scripts/knowledge_qa.py -q '简短问题' -d '某库'"
-    out = summarize_tool("Bash", {"command": cmd})
-    assert out is not None
-    assert out["kind"] == "kb_query"
-    assert "简短问题" in out["label"]
-
-
-def test_summarize_bash_kb_query_no_question_falls_back_to_generic():
-    """``--list-databases`` invocation has no --question; still surface
-    *something* so the user knows the KB script ran."""
-    cmd = "python3 .claude/skills/ysinsight-knowledge-qa/scripts/knowledge_qa.py --list-databases"
-    out = summarize_tool("Bash", {"command": cmd})
+def test_summarize_kb_query_empty_question_falls_back_to_generic():
+    """Missing/empty ``question`` arg — surface a generic label so the user
+    knows the KB tool ran (e.g. when LLM only passed ``database``)."""
+    out = summarize_tool("mcp__knowledge_qa__ask", {"database": "X"})
     assert out is not None
     assert out["kind"] == "kb_query"
     assert out["label"] == "知识库查询"
 
 
-def test_summarize_bash_non_kb_command_returns_none():
-    """``ls``, ``find``, etc. aren't long-running. Stay hidden."""
+def test_summarize_kb_list_databases_returns_none():
+    """``list_databases`` is fast (one HTTP GET); no progress label needed."""
+    assert summarize_tool("mcp__knowledge_qa__list_databases", {}) is None
+
+
+# ---------------------------------------------------------------------------
+# mcp__online__search
+# ---------------------------------------------------------------------------
+
+def test_summarize_online_search_extracts_query():
+    out = summarize_tool("mcp__online__search", {
+        "query": "北京二手房 海淀 2025 价格走势",
+    })
+    assert out is not None
+    assert out["kind"] == "online_search"
+    assert "北京二手房" in out["label"]
+    assert out["label"].startswith("联网搜索：")
+
+
+def test_summarize_online_search_empty_query_falls_back_to_generic():
+    out = summarize_tool("mcp__online__search", {})
+    assert out is not None
+    assert out["kind"] == "online_search"
+    assert out["label"] == "联网搜索"
+
+
+def test_summarize_bash_returns_none():
+    """Bash no longer has a kb_query special case — every Bash call is hidden
+    from progress (terminal noise → tool_progress is for long-running tools
+    with clear semantics, which Bash isn't anymore)."""
     out = summarize_tool("Bash", {"command": "ls -la /tmp"})
+    assert out is None
+    out = summarize_tool("Bash", {"command": "python3 foo.py --question 'hello'"})
     assert out is None
 
 
@@ -142,10 +158,3 @@ def test_summarize_non_dict_input_returns_none():
     assert summarize_tool("Bash", None) is None  # type: ignore[arg-type]
 
 
-def test_summarize_unclosed_quote_in_command_returns_generic_kb_label():
-    """``shlex.split`` raises on unclosed quotes — must degrade gracefully."""
-    cmd = 'python3 ...knowledge_qa.py --question "unclosed quote'
-    out = summarize_tool("Bash", {"command": cmd})
-    assert out is not None
-    assert out["kind"] == "kb_query"
-    assert out["label"] == "知识库查询"  # generic fallback
