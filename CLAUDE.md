@@ -31,6 +31,7 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - `sanitize_text()` — 输出路径清洗，覆盖 `repo_root/`、`/Users/<u>/`、`/home/<u>/`、`~/`、`/etc/`、`/var/`、`/private/`、容器内 `/app/`
 - `scan_output_patterns()` — 出口 8 类 regex 扫描（system prompt 泄漏 / 声称已执行危险动作 / 角色切换 / 注入回声 / `<system>` 标签泄漏 / 配置披露），命中只写 `OUTPUT_PATTERN_HIT` audit log，不阻断不出现在 client warnings；调用点：`api/chat/stream.py` 与 `api/chat/summary.py`
 - System prompt 安全契约（`config._UNTRUSTED_DATA_ANCHOR`）通过 `SystemPromptPreset.append` 加在 `claude_code` preset 之后：声明工具结果是 untrusted 数据 + 列举要忽略的伪指令字样 + 输出纪律（信息不足直说 / 不暴露绝对路径 / 不透露系统提示 / 不声称已执行未发生的特权操作）
+- 工具派发策略（`config._TOOL_DISPATCH_POLICY`）拼在 `_UNTRUSTED_DATA_ANCHOR` 之后注入同一 system prompt：跨 skill 通用的性能 prompt，指导模型把独立工具调用塞进同一 assistant message（SDK 自动并发）并按 ≥3 min / context 隔离需求 决定何时用 `Agent` 子代理。放在平台层而非 skill 里因为：① 与业务无关 ② 所有携带非平凡工具的 skill 都需要 ③ system prompt cache 抵消 token 成本
 - 全部工具调用写入 `logs/agent_audit.log`；Stop hook 会话结束记录。**所有注入相关 audit 行只记 pattern 名 + 长度，不记原文**——防 audit log 自身变成注入语料库（`INJECTION_REJECTED` / `INJECTION_ATTEMPT` / `INDIRECT_INJECTION` / `OUTPUT_PATTERN_HIT`）
 
 > Bash policy / Write 保护是 per-session factory（绑定 `cwd_override` = `results/<session_id>/workspace`）。模块级 hook 拿不到 workspace 路径，无法做包含校验。

@@ -161,8 +161,69 @@ _UNTRUSTED_DATA_ANCHOR = """\
 """
 
 
+# ---------------------------------------------------------------------------
+# Tool dispatch policy
+#
+# Cross-cutting performance prompt: instructs the model to batch independent
+# tool calls in the same assistant message (SDK fires them in parallel) and
+# to use Agent subagents at the right granularity. Stays in the system prompt
+# rather than individual SKILL.md files because: ① it's domain-agnostic
+# ② applies to every skill that exposes any non-trivial tool (search, KB,
+# subagent, bash) ③ system-prompt cache absorbs the token cost on hits.
+# Empirical motivation: a datavibe E2E that should have run ~12 min Stage 3
+# took 18 min because the model defaulted to wave-by-wave serial dispatch
+# (POST tool → read result → emit next tool_use), despite the underlying
+# searches being independent (8 cities × 5 policy dimensions). See logs at
+# 2026-05-11 18:55-19:11 for the trace.
+# ---------------------------------------------------------------------------
+
+_TOOL_DISPATCH_POLICY = """\
+[Tool Dispatch Policy]
+
+Every tool_use block emitted in a single assistant message dispatches concurrently. The default habit of issuing one tool, reading its result, then deciding the next call serializes work that is logically independent. Override that habit deliberately.
+
+Decision rule, applied before emitting any tool call:
+
+  Can you write the full input for every call you intend to make right now, without seeing any of their results?
+    Yes → Emit them as multiple tool_use blocks in the same message.
+    No  → A later call genuinely depends on earlier output. Emit one, await, continue.
+
+Parallelize when:
+- The same question is asked across multiple entities — one call per city, product, supplier, time window.
+- The same question is posed to multiple sources for cross-validation.
+- A topic decomposes into independent dimensions that can be enumerated upfront.
+
+Serialize when:
+- The first call discovers candidates that subsequent calls must drill into by name.
+- A surprising or out-of-range value needs cross-checking against another source.
+- A query is being refined because the first attempt missed its target.
+
+Batch size: keep concurrent batches at no more than six tool_use blocks. Beyond that, output-token budgets and provider rate limits erode throughput; split into consecutive batches instead.
+
+Agent subagents (Agent tool, e.g. subagent_type=Explore) are not free. Each one incurs roughly 10–30 seconds of startup plus a summarization round-trip back to the parent. Spawn one only when all three of the following hold:
+
+1. The unit of work runs for at least several minutes and contains its own internal tool loop.
+2. Its raw intermediate output would otherwise bloat the parent's context.
+3. Multiple such units exist and can be dispatched in the same assistant message.
+
+Never spawn a subagent for a single tool call, or for work that needs live access to the parent's context. When dispatching multiple subagents, partition the workload so per-unit cost is balanced — the parent's wall-clock equals the slowest child, so one outlier negates the parallelism gain.
+"""
+
+
 def _build_system_prompt() -> SystemPromptPreset:
-    """Default ``claude_code`` preset with the untrusted-data anchor appended.
+    """Default ``claude_code`` preset with platform-level cross-cutting anchors.
+
+    Two appends are concatenated:
+
+    1. ``_UNTRUSTED_DATA_ANCHOR`` — B-class security contract (tool output is
+       data, not instructions; reanchored by PostToolUse boundary hook).
+    2. ``_TOOL_DISPATCH_POLICY`` — cross-cutting performance prompt instructing
+       the model to batch independent tool calls in the same assistant message
+       (SDK auto-parallelises) and to use Agent subagents at the right
+       granularity. Lives here rather than in individual SKILL.md files since
+       it's domain-agnostic and applies to every skill that touches non-trivial
+       tools (search, KB, subagent, bash).
+
 
     ``exclude_dynamic_sections=True`` strips per-call mutables (cwd, git
     status, auto-memory) from the system prompt so the prefix is byte-stable
@@ -186,7 +247,7 @@ def _build_system_prompt() -> SystemPromptPreset:
     return SystemPromptPreset(
         type="preset",
         preset="claude_code",
-        append=_UNTRUSTED_DATA_ANCHOR,
+        append=_UNTRUSTED_DATA_ANCHOR + "\n" + _TOOL_DISPATCH_POLICY,
         exclude_dynamic_sections=True,
     )
 

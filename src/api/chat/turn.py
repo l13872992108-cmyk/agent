@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -137,10 +138,33 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
     duration_ms: Optional[int] = None
     cost_usd: Optional[float] = None
 
+    # Latency profiling: monotonic-clock from the moment we begin draining
+    # (callers invoke client.query() right before, so this is effectively
+    # "time since the message was handed to the SDK"). Mirrors the same
+    # ``[sdk-latency]`` lines in runner/stream.py so log queries can pull
+    # cold-start vs first-thinking vs first-text gaps from either path.
+    started_at = time.monotonic()
+    first_msg_at: Optional[float] = None
+    first_thinking_at: Optional[float] = None
+    first_text_at: Optional[float] = None
+    first_tool_at: Optional[float] = None
+
     async for msg in client.receive_response():
+        if first_msg_at is None:
+            first_msg_at = time.monotonic()
+            logger.info(
+                "[sdk-latency] first_msg after %.0fms (type=%s)",
+                (first_msg_at - started_at) * 1000, type(msg).__name__,
+            )
         if isinstance(msg, AssistantMessage):
             for block in msg.content:
                 if isinstance(block, TextBlock):
+                    if first_text_at is None:
+                        first_text_at = time.monotonic()
+                        logger.info(
+                            "[sdk-latency] first_text after %.0fms",
+                            (first_text_at - started_at) * 1000,
+                        )
                     _append_chunk(chunks, block.text)
                     # First 200 chars of every text chunk — gives operators a
                     # streaming view of what the model is saying without dumping
@@ -154,6 +178,12 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                     if snippet:
                         logger.info("[turn-text] %s", snippet)
                 elif isinstance(block, ThinkingBlock):
+                    if first_thinking_at is None:
+                        first_thinking_at = time.monotonic()
+                        logger.info(
+                            "[sdk-latency] first_thinking after %.0fms",
+                            (first_thinking_at - started_at) * 1000,
+                        )
                     # Extended thinking blocks — the model's internal reasoning
                     # before user-visible prose. Hugely useful for debugging why
                     # a turn went one way vs another. Log full text at DEBUG,
@@ -164,6 +194,12 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                     logger.info("[turn-thinking] len=%d %s", len(text), snippet)
                     logger.debug("[turn-thinking-full] %s", sanitized_text)
                 elif isinstance(block, ToolUseBlock):
+                    if first_tool_at is None:
+                        first_tool_at = time.monotonic()
+                        logger.info(
+                            "[sdk-latency] first_tool after %.0fms (tool=%s)",
+                            (first_tool_at - started_at) * 1000, block.name,
+                        )
                     if block.name == "Skill":
                         skill_loaded = True
                     # Inputs already go to the audit log via PreToolUse hook,
@@ -261,6 +297,16 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
             # drop them defensively so the pipeline doesn't break if the
             # env knob is flipped before the streaming UX rework lands.
             pass
+
+    def _fmt(t: Optional[float]) -> str:
+        return f"{(t - started_at) * 1000:.0f}" if t is not None else "n/a"
+
+    logger.info(
+        "[sdk-latency] summary first_msg=%sms first_thinking=%sms first_text=%sms first_tool=%sms total=%.0fms",
+        _fmt(first_msg_at), _fmt(first_thinking_at),
+        _fmt(first_text_at), _fmt(first_tool_at),
+        (time.monotonic() - started_at) * 1000,
+    )
 
     sanitized = sanitize_text("\n".join(chunks).strip())
     # Exit-side scan: patterns that suggest the LLM is leaking system state,

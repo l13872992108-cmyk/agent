@@ -283,6 +283,10 @@ async def _drive_stream_turn(
 
     turn_started_at = time.monotonic()
     logger.info("[turn] start")
+    first_msg_at: Optional[float] = None
+    first_thinking_at: Optional[float] = None
+    first_text_at: Optional[float] = None
+    first_tool_at: Optional[float] = None
     try:
         async for ch, evt in stream_events.stream_turn(
             client, catalog, timeout=timeout, lang=lang,
@@ -293,10 +297,33 @@ async def _drive_stream_turn(
                 phase_state["last_event_at"] = time.monotonic()
                 event = evt["event"]
                 data = evt["data"]
+                # Latency profiling: `turn_start` is synthesised by
+                # stream_events before the SDK drain begins, so anything
+                # else on the main channel is the first SDK-sourced event.
+                if event != "turn_start" and first_msg_at is None:
+                    first_msg_at = time.monotonic()
+                    logger.info(
+                        "[sdk-latency] first_msg after %.0fms (event=%s)",
+                        (first_msg_at - turn_started_at) * 1000, event,
+                    )
                 if event == "phase":
                     phase_state["current"] = data.get("phase") or phase_state["current"]
                 elif event == "text_chunk":
+                    if first_text_at is None:
+                        first_text_at = time.monotonic()
+                        logger.info(
+                            "[sdk-latency] first_text after %.0fms",
+                            (first_text_at - turn_started_at) * 1000,
+                        )
                     accumulated_text.append(data.get("text", ""))
+                elif event in ("tool_progress", "tool_progress_done"):
+                    if first_tool_at is None and event == "tool_progress":
+                        first_tool_at = time.monotonic()
+                        logger.info(
+                            "[sdk-latency] first_tool after %.0fms (tool=%s)",
+                            (first_tool_at - turn_started_at) * 1000,
+                            data.get("name") or data.get("tool") or "?",
+                        )
                 elif event == "state":
                     session_state = dict(data)
                     # Mirror api.chat.turn._build_turn_dict so log queries
@@ -312,6 +339,18 @@ async def _drive_stream_turn(
                     cost_usd = data.get("cost_usd")
                     sdk_returned = data.get("sdk_session_id")
             else:  # thinking
+                if first_thinking_at is None and evt.get("event") == "thinking_chunk":
+                    first_thinking_at = time.monotonic()
+                    logger.info(
+                        "[sdk-latency] first_thinking after %.0fms",
+                        (first_thinking_at - turn_started_at) * 1000,
+                    )
+                    if first_msg_at is None:
+                        first_msg_at = first_thinking_at
+                        logger.info(
+                            "[sdk-latency] first_msg after %.0fms (event=thinking_chunk)",
+                            (first_msg_at - turn_started_at) * 1000,
+                        )
                 await thinking_channel.publish(evt)
     finally:
         # Emit even on cancellation / exception so partial-turn audits
@@ -321,6 +360,15 @@ async def _drive_stream_turn(
         if not csip_logged:
             logger.info("[CSIP unstructured] turn produced no parseable marker")
         elapsed_ms = (time.monotonic() - turn_started_at) * 1000
+
+        def _fmt(t: Optional[float]) -> str:
+            return f"{(t - turn_started_at) * 1000:.0f}" if t is not None else "n/a"
+
+        logger.info(
+            "[sdk-latency] summary first_msg=%sms first_thinking=%sms first_text=%sms first_tool=%sms total=%.0fms",
+            _fmt(first_msg_at), _fmt(first_thinking_at),
+            _fmt(first_text_at), _fmt(first_tool_at), elapsed_ms,
+        )
         logger.info("[turn] end duration_ms=%.0f", elapsed_ms)
 
     return done_flag, accumulated_text, session_state, duration_ms, cost_usd, sdk_returned
