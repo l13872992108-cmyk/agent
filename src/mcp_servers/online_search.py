@@ -36,8 +36,25 @@ _DEBUG = os.environ.get("ONLINE_SEARCH_DEBUG", "").lower() in ("1", "true", "yes
 _SERVER_NAME = "online"
 _TOOL_NAME = "search"
 _TOOL_DESCRIPTION = (
-    "Search the web for current information. "
-    "Best for Chinese internet content, recent news, and technical docs."
+    "Search the web and receive an LLM-synthesized answer with source URLs. "
+    "Best for current Chinese-internet content, recent news, regulatory text, "
+    "and technical references.\n"
+    "\n"
+    "RULES (violating these wastes a minute per call):\n"
+    "1. Pose ONE focused query per call. The upstream model internally runs "
+    "1–4 web searches to answer it, so a broad question bloats both latency "
+    "and tokens. Bad: 'tell me everything about Beijing real estate'. "
+    "Good: 'what was the residential inventory cycle in Beijing in 2025 Q1'.\n"
+    "2. Each call takes 40–90 seconds. Batch independent queries by emitting "
+    "multiple tool_use blocks in the SAME assistant message for parallel "
+    "dispatch — wave-by-wave issuance multiplies wall-clock.\n"
+    "3. Split topics only when they are genuinely independent. Same-entity "
+    "drill-down ('tell me about X' → 'and feature Y of X') wastes a call; "
+    "merge into one query.\n"
+    "4. For multi-step research that needs 5+ queries with shared context, "
+    "spawn an Agent subagent (subagent_type=Explore) instead — it consolidates "
+    "the queries internally and returns a single summary, freeing this "
+    "conversation's context."
 )
 
 

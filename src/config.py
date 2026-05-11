@@ -189,8 +189,7 @@ Decision rule, applied before emitting any tool call:
     No  → A later call genuinely depends on earlier output. Emit one, await, continue.
 
 Parallelize when:
-- The same question is asked across multiple entities — one call per city, product, supplier, time window.
-- The same question is posed to multiple sources for cross-validation.
+- The same question is asked across multiple entities or sources (per-city, per-source, per-time-window cross-validation).
 - A topic decomposes into independent dimensions that can be enumerated upfront.
 
 Serialize when:
@@ -200,13 +199,13 @@ Serialize when:
 
 Batch size: keep concurrent batches at no more than six tool_use blocks. Beyond that, output-token budgets and provider rate limits erode throughput; split into consecutive batches instead.
 
-Agent subagents (Agent tool, e.g. subagent_type=Explore) are not free. Each one incurs roughly 10–30 seconds of startup plus a summarization round-trip back to the parent. Spawn one only when all three of the following hold:
+Agent subagents (Agent tool, e.g. subagent_type=Explore) are not free — each one incurs roughly 10–30 seconds of startup plus a summarization round-trip. Spawn one only when all three hold:
 
 1. The unit of work runs for at least several minutes and contains its own internal tool loop.
 2. Its raw intermediate output would otherwise bloat the parent's context.
 3. Multiple such units exist and can be dispatched in the same assistant message.
 
-Never spawn a subagent for a single tool call, or for work that needs live access to the parent's context. When dispatching multiple subagents, partition the workload so per-unit cost is balanced — the parent's wall-clock equals the slowest child, so one outlier negates the parallelism gain.
+Never spawn a subagent for a single tool call or for work that needs live access to the parent's context. When dispatching multiple subagents, balance per-unit cost — the parent's wall-clock equals the slowest child, so one outlier negates the parallelism gain.
 """
 
 

@@ -42,6 +42,40 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - **代码层不做公网正向白名单**——hook 是黑名单制，公网域名一律放行。要按域名白名单限制（反 exfil），必须在部署层做（egress proxy / NetworkPolicy / iptables）。
 - 完整部署指引（squid 配置、k8s NetworkPolicy、iptables 模板、最小白名单清单、验证步骤）见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。新增 skill 带 HTTP 调用时，必须同步更新该文档 §1.2 + 部署侧 ACL。
 
+## Prompt 清单
+
+平台内所有模型可见的提示词面，按注入层归集。新增 / 修改 prompt 时同步更新这张表，避免提示词散落各文件后无法集中审计。所有 prompt 默认 declarative imperative 语气，禁止 persona 前缀（"你是 X"）和礼貌祈使（"请..."），礼仪型口吻会让模型输出风格漂移。
+
+| 层 | 路径 | 用途 | 语言 | 备注 |
+|---|---|---|---|---|
+| 系统 prompt（cached） | `src/config.py:_UNTRUSTED_DATA_ANCHOR` | 安全契约（工具输出=untrusted 数据） | 中文 | 通过 `SystemPromptPreset.append` 拼在 `claude_code` preset 之后；由 PostToolUse `hook_scan_tool_response` 周期性 reanchor |
+| 系统 prompt（cached） | `src/config.py:_TOOL_DISPATCH_POLICY` | 性能契约（独立工具调用同 message 并发） | 英文 | 紧跟 `_UNTRUSTED_DATA_ANCHOR`；指导 batch vs serial vs Agent 子代理粒度 |
+| Skill manifest（拼装） | `src/api/csip.py:_STAGE_MANIFEST_TEMPLATE` | skill 入口骨架 | 英文 | 模板，由 `build_manifest()` 组合下列 reference header |
+| Skill manifest（拼装） | `src/api/csip.py:_MARKER_REFERENCE_HEADER` | CSIP `[STATE:]` marker 语法 + 状态表 | 英文 | 每个 skill manifest 必带 |
+| Skill manifest（拼装） | `src/api/csip.py:_GATE_REFERENCE_HEADER` | 当前 skill 声明的 gate 清单 | 英文 | 有 gate 才注入 |
+| Skill manifest（拼装） | `src/api/csip.py:_COMPLETION_REFERENCE` | workflow 终止规则（最后 gate 后才 emit `completed`） | 英文 | 有 gate 才注入 |
+| Skill manifest（拼装） | `src/api/csip.py:_NO_GATES_NOTE` | 无 gate skill 的退化说明 | 英文 | 与 `_COMPLETION_REFERENCE` 互斥 |
+| Skill manifest（拼装） | `src/api/csip.py:_OUTPUTS_BLOCK_HEADER` | Write 路径强约束（`output/<name>`，禁绝对路径） | 英文 | 声明 outputs 的 skill 才注入 |
+| 控制 prompt（per-turn） | `src/api/chat/turn.py:_RETRY_NUDGE` | CSIP marker 缺失时催补的强阻断指令 | 英文 | 每行措辞配有上方代码注释解释来由，改动需保留这种"逐行注释"习惯 |
+| 后处理 prompt | `src/api/chat/summary.py:_SUMMARY_PROMPT` | 终端清单结论文本生成 | 中文 | declarative，禁止退回 persona 前缀（"你是 X"）/ 礼貌祈使（"请..."） |
+| 工具描述（MCP） | `src/mcp_servers/online_search.py:_TOOL_DESCRIPTION` | search 工具说明 | 英文 | 含 RULES 段：query 风格、40-90s 成本锚、同 message batch、5+ 查询改用 Agent；测试 `test_online_search_schema.py` pin 这三项 |
+| 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_ASK_DESCRIPTION` | KB 查询工具说明 | 英文 | 含 RULES 段：merge-over-split、parallel ≤3、`database` 必传；是平台内 tool description 的**风格基准** |
+| 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_LIST_DESCRIPTION` | KB 数据库列举工具说明 | 英文 | 简洁说明用途即可 |
+
+**新增 prompt 的归属决策树：**
+
+1. 跨 skill、与业务无关、改了影响所有人 → 系统 prompt 层（`config.py`），与现有两个 anchor 并列
+2. 与 CSIP 协议（stage / gate / state marker / outputs）绑定 → CSIP 拼装层（`csip.py`）
+3. 单工具的调用契约 → 工具描述层（对应的 `mcp_servers/<name>.py`）
+4. 单 skill 的业务流程 → `project_sources/skills/<name>/SKILL.md`，**不要塞 `config.py` 或 `csip.py`**
+
+**风格规范（违反时审 PR 直接打回）：**
+
+- 命令式 declarative，不写 "你是 X"、"请..."、"麻烦..."
+- 强约束用一致措辞——"不出现"或"NEVER"，不要混用"绝对禁止"+"不用"
+- 列表用 `-` 或编号 `1.`，不混用
+- RULES 类段落必带反例（"Bad: ... Good: ..."）才有效
+
 ## Agent skills
 
 ### Issue tracker

@@ -52,13 +52,21 @@ def test_search_tool_registers_with_expected_name_and_description(online_search_
     """Pin the tool name and description — these are what Claude reads when
     deciding *whether* to call the tool. A regression here can silently
     redirect web-search traffic to native WebSearch (lower-quality for
-    Chinese content per the description's promise)."""
+    Chinese content per the description's promise) or strip the dispatch
+    rules that keep multi-query workloads from running wave-by-wave."""
     tools = asyncio.run(_list_tools(online_search_module.build_online_search_server()["instance"]))
     assert len(tools) == 1
     t = tools[0]
     assert t["name"] == "search"
-    assert "current information" in t["description"]
-    assert "Chinese internet" in t["description"]
+    desc = t["description"]
+    # Positioning claims — guard against future "one-liner" gutting.
+    assert "Chinese-internet" in desc
+    # Cost anchor — without this the model can't reason about wall-clock cost
+    # of issuing N searches and won't bother batching.
+    assert "40–90 seconds" in desc
+    # Batch rule — the key behavioural directive at this tool's callsite,
+    # complementing the system-prompt-level _TOOL_DISPATCH_POLICY.
+    assert "same assistant message" in desc.lower() or "SAME assistant message" in desc
 
 
 def test_search_tool_input_schema_matches_contract(online_search_module):

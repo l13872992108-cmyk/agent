@@ -28,20 +28,19 @@ logger = get_logger(__name__)
 _ANTHROPIC_DEFAULT_BASE = "https://api.anthropic.com"
 _MINIMAX_DEFAULT_BASE = "https://api.minimaxi.com/anthropic/"
 
-_SUMMARY_PROMPT = """你是一个专业的研究报告编辑。请将以下原始输出精炼为一段面向终端用户的结论文本。
+_SUMMARY_PROMPT = """将以下研究输出压缩为一段面向终端用户的结论文本。
 
 要求：
-1. 提取并总结 3-5 个核心研究发现
-2. 每条发现一句话，不超过 30 字
-3. 保留原始输出中的置信度说明或风险提示
-4. 绝对禁止出现文件路径、URL、resource:// 等运行时标识符
-5. 绝对禁止提及 session_id、result_id、resource_id
-6. 用自然中文段落呈现，不用要点列表
+- 提取 3–5 个核心发现，每条一句话，单句不超过 30 字
+- 完整保留原文的置信度标记和风险提示
+- 不出现文件路径、URL、resource:// 等运行时标识符
+- 不出现 session_id、result_id、resource_id
+- 输出为自然中文段落，不使用要点列表、标题或前后缀
 
-原始输出：
+研究输出：
 {raw_output}
 
-请直接输出结论文本，不要解释，不要前缀，直接开始：
+直接输出结论文本：
 """
 
 _RAW_OUTPUT_BUDGET_CHARS = 8000
