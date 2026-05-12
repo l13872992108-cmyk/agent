@@ -1,6 +1,9 @@
 # 部署操作手册
 
-单机 rootless podman 部署的操作指南。**为什么是这套设计 / 数据流 / 已知缺口** 见 [`DEPLOY-topology.md`](DEPLOY-topology.md)。
+日常 deploy / 重启 / 改白名单都在这。
+
+- **新机器 / 迁机器 / 升级 podman / 配镜像源** → 见 [`DEPLOY-env.md`](DEPLOY-env.md)（一次性设置，平时不会再翻）
+- **为什么是这套设计 / 数据流 / 已知缺口** → 见 [`DEPLOY-topology.md`](DEPLOY-topology.md)
 
 部署链路：
 
@@ -13,76 +16,7 @@
 
 `squid` 是 egress proxy，强制所有出网走白名单——所以**新增 skill 带 HTTP 调用时，必须先更新白名单，否则部署后该调用会被静默拒绝（squid 返回 403）**。
 
----
-
-## 服务器前置（首次部署）
-
-第一次给一台 **Ubuntu 22.04 + rootless podman** 的服务器部署，先确认两件事，否则首跑 `server_load_and_run.sh` 会在拉 squid 镜像或起容器时卡住。
-
-### docker.io 可达（拉 squid 镜像）
-
-`server_load_and_run.sh` 会 `podman pull docker.io/ubuntu/squid@sha256:...`。如果服务器到 `docker.io` 不通（典型症状：`dial tcp ...:443: i/o timeout`），配一个镜像源——镜像源会回源 docker.io 抓同一份内容，digest pin **不破**（digest 是内容哈希，镜像源服务的内容一致，digest 就一致）：
-
-```bash
-mkdir -p ~/.config/containers
-cat > ~/.config/containers/registries.conf <<'EOF'
-unqualified-search-registries = ["docker.io"]
-
-[[registry]]
-prefix = "docker.io"
-location = "docker.io"
-
-[[registry.mirror]]
-location = "docker.m.daocloud.io"
-EOF
-```
-
-可换的镜像源（任选其一，写在 `[[registry.mirror]].location` 里）：
-
-| 镜像源 | URL |
-|---|---|
-| DaoCloud | `docker.m.daocloud.io` |
-| dockerproxy.cn | `dockerproxy.cn` |
-| docker.1ms.run | `docker.1ms.run` |
-| 中科院软件所 | `mirror.iscas.ac.cn` |
-
-如果你不信任公共镜像源（怕中间人、怕镜像源跑路），改走"本机 skopeo 拉成 OCI 归档 → scp → server skopeo 灌入存储"——OCI 归档保留 manifest digest，digest pin 仍然成立；`docker save | docker load` 不保留 digest，不能走那条路。
-
-### podman 版本要求：≥ 4.0（必须）
-
-**Ubuntu 22.04 默认的 podman 3.4.4 跑不起来**。这个组合上累计有 5 处不兼容（`podman rm -t` 不识别、`--tmpfs uid=` 拒绝、CNI conflist 版本错位、`--internal` 网络拒绝 dnsname plugin、`podman run` 多 `--network` 只认最后一个），更致命的是 rootless 多容器自建 CNI 网络依赖一个叫 `rootless-cni-infra` 的辅助容器，**它的镜像（`quay.io/libpod/rootless-cni-infra:3`）已经从 quay.io 退役**——导致 podman 静默退化到每容器独立 slirp4netns，inter-container 流量根本不通。这条没法 workaround，必须升级。
-
-#### 升级到 podman 4.x（Kubic libcontainers unstable repo）
-
-OBS unstable repo 维护 Ubuntu 22.04 的 podman 4.x + netavark + aardvark-dns。"unstable" 是 OBS 命名习惯（= latest），不是字面意义的不稳定：
-
-```bash
-# 1. 加 repo
-sudo mkdir -p /etc/apt/keyrings
-curl -fsSL https://download.opensuse.org/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_22.04/Release.key \
-  | sudo gpg --dearmor -o /etc/apt/keyrings/devel_kubic_libcontainers_unstable.gpg
-echo "deb [signed-by=/etc/apt/keyrings/devel_kubic_libcontainers_unstable.gpg] https://download.opensuse.org/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_22.04/ /" \
-  | sudo tee /etc/apt/sources.list.d/devel-kubic-libcontainers-unstable.list
-
-# 2. apt update + 升级 podman / 装 netavark / aardvark-dns
-sudo apt update
-sudo apt install -y podman netavark aardvark-dns
-
-# 3. 切 network backend 到 netavark（runtime 用户的 containers.conf；这里假设是 ``platform``）
-sudo -iu platform bash -c '
-  mkdir -p ~/.config/containers
-  printf "\n[network]\nnetwork_backend = \"netavark\"\n" >> ~/.config/containers/containers.conf
-'
-
-# 4. 清掉 CNI 时代的容器 / 网络 / 镜像残留（reset 会清掉所有 image / container / volume，所以要重新 podman load）
-sudo -iu platform bash -c 'yes | podman system reset'
-
-# 5. 重新走部署链路：local_build_upload.sh + server_load_and_run.sh
-```
-
-升级后会拿到 podman 4.6.2 + netavark 1.3.0 + aardvark-dns 1.6.0（截至 2026-05），容器名 DNS、`--internal` 网络多容器互通、`--cap-drop=ALL` + `--user proxy` 严格 hardening 全部原生工作。
-
-> **Ubuntu 24.04 默认就带 podman 4.9.x**——新部署的服务器优先选 24.04，省掉这一步。
+> 前置：podman ≥ 4.0、`platform` 用户的 `~/.config/containers/containers.conf` 已 pin `network_backend = "netavark"`、`.env` 已经在 `/home/platform/svr/agent-skill-platform/` 上。新机器先走 `DEPLOY-env.md`。
 
 ---
 
@@ -148,10 +82,12 @@ bash ./server_load_and_run.sh
 成功标志（末尾输出）：
 
 ```
-whitelist (https://api.anthropic.com): HTTP 401   (expect non-000)
+whitelist (https://api.anthropic.com): HTTP 403   (expect non-000)
 blocked   (http://example.com):        HTTP 403   (expect 403)
 Egress proxy:        PASS
 ```
+
+> whitelist 那行的具体状态码取决于 anthropic 对未鉴权探针的反应（实测 2026-05 是 403，过去见过 401、404）。任何非 000 都算 PASS——能拿到 HTTP 层响应就说明 CONNECT tunneling 整链路通了。
 
 ---
 
@@ -159,10 +95,10 @@ Egress proxy:        PASS
 
 | 自检失败现象 | 可能原因 | 排查命令 |
 |---|---|---|
-| `whitelist HTTP 000` | squid 没起来 / 网络没拉通 | `podman ps --filter name=skill-squid` `podman logs skill-squid` |
-| `whitelist HTTP 403` | 域名拼写错了 / squid.conf 没更新 | `podman exec skill-squid grep dstdomain /etc/squid/squid.conf` |
-| `blocked HTTP 000` | app 没走 proxy（HTTPS_PROXY 没生效） | `podman exec agent-skill-platform env \| grep -i proxy` |
-| `blocked HTTP 200` | squid ACL 顺序错了 / 没 `deny all` | `podman exec skill-squid cat /etc/squid/squid.conf` |
+| `whitelist HTTP 000` | squid 没起来 / app→squid TCP 不通 / TLS 握手超时（极少；调大 `--max-time`/`timeout` 重试） | `podman ps --filter name=skill-squid` + `podman logs skill-squid` + `podman exec agent-skill-platform getent hosts skill-squid` |
+| `blocked HTTP 000` | app 没走 proxy（HTTPS_PROXY 没生效，比如某个 HTTP client 不读 env） | `podman exec agent-skill-platform env \| grep -i proxy`，再看 app 用的 HTTP client 是否尊重 env |
+| `blocked HTTP 200` | squid ACL 顺序错了 / 没 `deny all` 兜底 | `podman exec skill-squid cat /etc/squid/squid.conf` |
+| 白名单域名应通但拿到 `HTTP 4xx`（且非 401/403） | 域名拼写错了 / squid.conf 没更新 / 上游真的返回 4xx | `podman exec skill-squid grep dstdomain /etc/squid/squid.conf` + `podman logs --tail 5 skill-squid`（看 TCP_DENIED 还是 TCP_TUNNEL）|
 | Health check FAIL | app 启动失败 | `podman logs --tail 80 agent-skill-platform` |
 
 ---
@@ -220,7 +156,7 @@ SQUID_IMAGE='docker.io/ubuntu/squid@sha256:HOTFIX_DIGEST' \
 
 ## 6. 手动验证（不依赖 server_load_and_run.sh 的自检）
 
-需要 debug 时直接在服务器跑：
+需要 debug 时直接在服务器跑（全部以 `platform` 用户执行，rootless podman）。app 镜像是 `python:3.12-slim`，**不带 curl/nc/ping**，所有容器内探测都用 `python3` + stdlib：
 
 ```bash
 # 1. squid 在不在跑
@@ -229,29 +165,52 @@ podman ps --filter name=skill-squid
 # 2. app 容器的网络挂载（最硬的"是否走代理路径"判据——比 env 强，因为
 #    env 是可设但可被代码忽略，network 是 podman 视角的事实）
 podman inspect agent-skill-platform --format '{{.NetworkSettings.Networks}}'
-# 新路径期望: map[skill-app-net:{...}]                    ← 只挂 internal 网络
-# 老路径期望: map[podman:{...}]                           ← SKIP_EGRESS_PROXY=1 时
+# 默认模式期望: map[skill-app-net:0x...]                       ← 只挂 internal 网络
+# SKIP_EGRESS_PROXY=1 时期望: map[podman:0x...]                ← 退化到默认 podman 桥接
 
 # 3. app 容器环境变量是否注入
-podman exec agent-skill-platform env | grep -i proxy
+podman exec agent-skill-platform env | grep -iE 'proxy'
 # 期望 HTTP_PROXY / HTTPS_PROXY = http://skill-squid:3128
 
-# 4. 白名单 / 非白名单 / 内网兜底
-podman exec agent-skill-platform curl -sS -o /dev/null -w 'HTTP %{http_code}\n' \
-  https://api.anthropic.com/v1/        # 期望 非 000
-podman exec agent-skill-platform curl -sS -o /dev/null -w 'HTTP %{http_code}\n' \
-  http://example.com/                  # 期望 HTTP 403
-podman exec agent-skill-platform curl --max-time 3 -sS -o /dev/null -w 'HTTP %{http_code}\n' \
-  http://169.254.169.254/              # 期望 HTTP 000（DNS+路由双重失败）
+# 4. 白名单 / 非白名单 / 内网兜底（探针用 python urllib，自动读 HTTP_PROXY env）。
+#    timeout=8 跟 server_load_and_run.sh 自检对齐——TLS 握手经 squid 偶尔需要
+#    5s 以上，timeout=5 会偶发 URLError。
+PROBE='import urllib.request, urllib.error, sys
+try:
+    r = urllib.request.urlopen(sys.argv[1], timeout=8)
+    print("HTTP", r.status)
+except urllib.error.HTTPError as e:
+    print("HTTP", e.code)              # squid 拒绝 HTTP / 上游返回非 2xx 都走这条
+except Exception as e:
+    print("000", type(e).__name__)     # TCP / CONNECT / TLS / DNS 失败统一映射 000
+'
+podman exec agent-skill-platform python3 -c "$PROBE" "https://api.anthropic.com/v1/"
+# 期望: 非 000（拿到任何 HTTP 状态码都说明 CONNECT tunneling 通了；anthropic 没鉴权
+# 时返回 401/403 都正常）
+
+podman exec agent-skill-platform python3 -c "$PROBE" "http://example.com/"
+# 期望: HTTP 403（squid in-band 拒绝非白名单 GET）
+
+podman exec agent-skill-platform python3 -c "$PROBE" "http://169.254.169.254/"
+# 期望: HTTP 403（云元数据 endpoint。app 走 HTTP_PROXY → squid 收到 GET，
+# 不在 public_whitelist → http_access deny all → in-band 403。即便有 SSRF 也
+# 出不了 squid 这道关）
 
 # 5. squid log
 podman logs --tail 20 skill-squid
-# TCP_TUNNEL/200 = 白名单 CONNECT 通；TCP_DENIED/403 = 非白名单被拒
+# TCP_TUNNEL/200 = 白名单 CONNECT 通；TCP_DENIED/403 = 非白名单被拒；其他 ERR_* = 上游异常
 
 # 6. 内核视角的路由表（终极事实）
-podman exec agent-skill-platform ip route
-# 新路径期望: 只有 "10.89.0.0/16 dev eth0 ..." 一行，没有 default
-# 老路径期望: 第一行是 "default via 10.88.0.1 dev eth0"
+podman exec agent-skill-platform python3 -c 'print(open("/proc/net/route").read())'
+# 等价于 ip route。十六进制小端 + bitmask 字段——0000590A=10.89.0.0,
+# 00FFFFFF=255.255.255.0, Flags 0001=U（本地直连，没 gateway）。netavark 的
+# --internal 网络只写一行本地路由，没 default —— 跟 CNI 3.4.4 时代的行为不同。
+# 默认模式期望: 只有 10.89.0.0/24 一行
+# SKIP_EGRESS_PROXY=1 时: 多一行 default via 10.88.0.1（普通 podman 桥接出外网）
+
+# 7. 容器名解析（netavark + aardvark-dns 提供）
+podman exec agent-skill-platform getent hosts skill-squid
+# 期望: 10.89.0.x  skill-squid.dns.podman   ← FQDN 是 aardvark 的命名习惯
 ```
 
 ---

@@ -30,8 +30,8 @@
 
 | Network | 网段 | 作用 |
 |---|---|---|
-| `skill-app-net` (`--internal`) | podman 自动分配（如 `10.89.0.0/16`） | **入口腿**——app 唯一的 NIC；外面进不来、里面出不去 |
-| `podman`（默认 bridge）| `10.88.0.0/16` | **出口腿**——squid 第二条 NIC，能到公网 + 能到宿主机（10.88.0.1）|
+| `skill-app-net` (`--internal`) | podman 自动分配 `10.89.0.0/24`（netavark 自建网默认 /24） | **入口腿**——app 唯一的 NIC；外面进不来、里面出不去 |
+| `podman`（默认 bridge）| `10.88.0.0/16`（netavark 默认 `podman` 网） | **出口腿**——squid 第二条 NIC，能到公网（NAT/MASQUERADE 出去）+ 能到宿主机 PID namespace 服务（**通过 podman 4.x 自动注入的 `host.containers.internal` 真实 host IP**，不是 bridge gateway 10.88.0.1——rootless 模式下那是 rootless netns 内部的 IP，host 进程看不到）|
 
 只挂一边的后果：
 
@@ -50,11 +50,12 @@ agent-skill-platform 容器  (一条腿)
 skill-squid 容器  (两条腿)
   NIC eth0  → skill-app-net,  IP 10.89.0.2
   NIC eth1  → podman,         IP 10.88.0.7
-  默认路由  → 10.88.0.1 (podman 网关 = 宿主机)
+  默认路由  → 10.88.0.1 (podman 网关，NAT 出口；不等同于宿主机 PID namespace)
 
 宿主机
-  podman 网桥 cni-podman0,    IP 10.88.0.1 (网关 + 宿主机本身)
-  YS KB 监听 0.0.0.0:9000
+  podman 网桥 podman0,    IP 10.88.0.1 (rootless netns 内 bridge IP / 容器视角的网关)
+  实际宿主机 NIC          IP 172.25.x.x（云 VPC 内网）
+  YS KB 监听 0.0.0.0:9000 → 在宿主机 PID namespace；容器要找它得用真实 host IP，不是 10.88.0.1
 ```
 
 容器内 `ip route` 输出对比：
@@ -62,16 +63,18 @@ skill-squid 容器  (两条腿)
 ```text
 # app 容器内
 $ ip route
-10.89.0.0/16 dev eth0 proto kernel scope link src 10.89.0.5
-# 没有 default 这一行 → 任何 dst 不在 10.89.0.0/16 内的 packet 都被内核回 ENETUNREACH
+10.89.0.0/24 dev eth0 proto kernel scope link src 10.89.0.5
+# 没有 default 这一行 → 任何 dst 不在 10.89.0.0/24 内的 packet 都被内核回 ENETUNREACH
 
 # squid 容器内
 $ ip route
 default via 10.88.0.1 dev eth1
-10.89.0.0/16 dev eth0 proto kernel scope link src 10.89.0.2
+10.89.0.0/24 dev eth0 proto kernel scope link src 10.89.0.2
 10.88.0.0/16 dev eth1 proto kernel scope link src 10.88.0.7
 # 有 default 才能往公网发包；也能直接到 10.88.0.1（宿主机）
 ```
+
+> netavark / aardvark-dns 时代：podman 默认 `podman` 网络是 `/16`，自建 `skill-app-net` 因为没显式指定 subnet 默认 `/24`（IPAM `host-local`）。CNI 3.4.4 时代 default route 即使 `--internal` 也会被 IPAM 写进容器（指向不实际转发的 bridge gateway），netavark 修了这个语义——`--internal` 网络真的没有 default。
 
 ---
 
@@ -85,13 +88,13 @@ default via 10.88.0.1 dev eth1
   httpx 读 HTTPS_PROXY=http://skill-squid:3128
   ↓
   ① DNS: skill-squid → ?
-     app 的 resolver 是 podman 内置 aardvark-dns（127.0.0.11）
+     app 的 resolver 是 netavark + aardvark-dns（/etc/resolv.conf 指向 bridge gateway 10.89.0.1）
      aardvark 只解析同 network 的容器名
      → 解析到 10.89.0.2（squid 在 skill-app-net 上的 IP）
   ↓
   ② TCP connect 10.89.0.2:3128
      packet: src=10.89.0.5 → dst=10.89.0.2
-     app 路由表: 10.89.0.0/16 directly connected eth0 ✓
+     app 路由表: 10.89.0.0/24 directly connected eth0 ✓
   ↓ 经 skill-app-net 网桥
 [squid 容器 eth0]
   收到 SYN，建立 TCP
@@ -107,8 +110,8 @@ default via 10.88.0.1 dev eth1
      packet: src=10.88.0.7 → dst=160.79.104.10
      squid 路由表: 默认路由 → 10.88.0.1
   ↓ 经 squid eth1 + podman 网桥
-[宿主机 cni-podman0 = 10.88.0.1]
-  iptables MASQUERADE: src 10.88.0.7 → 改写成宿主机公网 IP
+[podman0 bridge (10.88.0.1) — rootless netns 内]
+  netavark / rootlessport MASQUERADE: src 10.88.0.7 → 改写成宿主机出口 IP
   ↓ 经宿主机物理网卡出公网
 [公网 → api.anthropic.com]
   ← 返回数据原路回流
@@ -134,7 +137,7 @@ default via 10.88.0.1 dev eth1
 
 TCP 流量永远没出去过 squid 的 eth1——被拦在应用层。
 
-> Note: 若 app 用 HTTPS 而非 HTTP 探测，curl 的 `%{http_code}` 会报 000（CONNECT 失败时 curl 不归类到 HTTP）。这就是为什么 `server_load_and_run.sh` 自检用 `http://example.com` 而不是 `https://example.com`——能拿到稳定的 403 readout。
+> Note: 若 app 用 HTTPS 而非 HTTP 探测，无论 curl 还是 python urllib 都会把 CONNECT 失败映射成 status=000（拒绝发生在 CONNECT 阶段，没有上层 HTTP 响应）。这就是为什么 `server_load_and_run.sh` 自检用 `http://example.com` 而不是 `https://example.com`——能拿到稳定的 403 readout。（探针本身是 python urllib，因为 app 镜像 `python:3.12-slim` 没 curl。）
 
 ### 4.3 宿主机服务 `http://host.containers.internal:9000`（YS KB）
 
@@ -151,28 +154,26 @@ TCP 流量永远没出去过 squid 的 eth1——被拦在应用层。
   ① ACL 检查:
      host_internal (dstdomain host.containers.internal) ✓
      host_port_9000 (port 9000)                          ✓
-     → allow
+     → allow （allow 在 internal_ip deny 之前，规则顺序敏感）
   ↓
   ② squid DNS: host.containers.internal → ?
-     /etc/hosts 里有 --add-host 写进去的:
-     "10.88.0.1 host.containers.internal"
-     → 解析到 10.88.0.1
+     /etc/hosts 里有 podman 4.x netavark 自动注入的条目:
+     "<宿主机真实 IP> host.containers.internal"
+     （在阿里云 VPC 上是 172.25.x；这条不再是 --add-host 手工写死的
+     10.88.0.1——那个 CNI 3.4.4 时代的硬编码在 rootless 4.x 下指向
+     rootless netns 里的 bridge IP，宿主机进程根本看不到）
   ↓
-  ③ DNS rebinding 防御 ACL: 10.88.0.1 命中 internal_ip (10.0.0.0/8)
-     但同时命中 podman_gateway exception
-     deny internal_ip !podman_gateway → 不命中 → 不阻止
-  ↓
-  ④ TCP connect 10.88.0.1:9000
-     squid 路由表: 10.88.0.0/16 directly connected eth1 ✓
-     packet: src=10.88.0.7 → dst=10.88.0.1
-  ↓ 经 eth1
-[宿主机 cni-podman0 (10.88.0.1)]
-  packet 落到宿主机 lo / 应用层
+  ③ TCP connect <宿主机真实 IP>:9000
+     squid 路由表: default via 10.88.0.1 dev eth1
+     packet: src=10.88.0.x → dst=172.25.x
+  ↓ 经 eth1 → 宿主机 podman0 → 宿主机 lo
+[宿主机 lo / podman0 反射]
   YS KB 进程监听 0.0.0.0:9000 → 收到 HTTP 请求
   ← 响应原路回流
 ```
 
-**关键**：到宿主机走的还是 **eth1（podman 这条腿）**，因为 10.88.0.1 只有 podman 网络里的容器能直达。
+**关键**：到宿主机走 **eth1（podman 这条腿）**——`--internal` 的 skill-app-net 没默认路由出不去，所以 squid 必须双网络挂载，第二条腿才有路由到宿主机 IP。
+**注意 ACL 顺序**：squid.conf 里 `allow host_internal host_port_9000` 必须排在 `deny internal_ip` 之前，因为宿主机真实 IP 在云上经常落在 RFC 1918（172.16-31.x），会被通用 internal_ip 规则误杀——所以白名单优先于通用防御。
 
 ---
 

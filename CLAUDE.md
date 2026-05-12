@@ -44,7 +44,7 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 
 - **L3 出口防火墙必须存在**。`hook_block_ssrf` 只挡两类目标：(a) URL 字段直接写字面 IP（v4/v6 + RFC 1918 / loopback / link-local / multicast / unspecified / reserved），(b) URL 字段直接写已知内部 hostname（`BLOCKED_HOSTNAMES`：`localhost` / GCP IMDS / Docker / k8s）。**任何解析后才落到内网的公网 hostname**（DNS rebinding、攻击者控制的域名 A 记录指向 `10.x.x.x`）都不被拦截——必须靠出口防火墙拒绝到 RFC 1918 / loopback / link-local 的连接。开发机 / CI 跑生产路径前**先确认出口规则已就位**。
 - **代码层不做公网正向白名单**——hook 是黑名单制，公网域名一律放行。要按域名白名单限制（反 exfil），必须在部署层做（egress proxy / NetworkPolicy / iptables）。
-- 部署操作（白名单维护、部署流程、自检失败排查、回滚）见 [`docs/DEPLOY.md`](docs/DEPLOY.md)；架构原理 / 数据流 / 已知缺口见 [`docs/DEPLOY-topology.md`](docs/DEPLOY-topology.md)。新增 skill 带 HTTP 调用时，必须同步更新 `docs/DEPLOY.md` §1.1 表格 + `deploy/squid.conf`。
+- 部署操作（白名单维护、部署流程、自检失败排查、回滚）见 [`docs/DEPLOY.md`](docs/DEPLOY.md)；新机 / 迁机器 / podman 升级等一次性设置见 [`docs/DEPLOY-env.md`](docs/DEPLOY-env.md)；架构原理 / 数据流 / 已知缺口见 [`docs/DEPLOY-topology.md`](docs/DEPLOY-topology.md)。新增 skill 带 HTTP 调用时，必须同步更新 `docs/DEPLOY.md` §1.1 表格 + `deploy/squid.conf`。
 
 ## 日志规范
 

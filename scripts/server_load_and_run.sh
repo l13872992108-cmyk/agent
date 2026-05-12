@@ -73,10 +73,11 @@ if [ "$SKIP_EGRESS_PROXY" != '1' ]; then
     podman rm -f -t 0 "$SQUID_NAME" 2>/dev/null || true
     # Squid is dual-homed:
     #   - $EGRESS_NETWORK : where the app reaches it (port 3128)
-    #   - ``podman``      : default bridge, gives squid 10.88.0.1 (host)
-    #                       and a default route to the internet
-    # --add-host preserves the legacy host.containers.internal hostname so
-    # squid resolves it identically to the pre-squid app container.
+    #   - ``podman``      : default bridge, gives squid a default route to
+    #                       the internet AND auto-injects
+    #                       ``host.containers.internal`` pointing at the
+    #                       real host IP so squid can forward app's
+    #                       :9000 requests there.
     # Hardening flags — squid is the single trust boundary for outbound
     # traffic, so a CVE in it would pivot directly to host:9000 + the
     # public whitelist. Mitigations:
@@ -95,21 +96,34 @@ if [ "$SKIP_EGRESS_PROXY" != '1' ]; then
     #   --security-opt no-new-privileges
     #                              hard cap against setuid binaries
     #                              regaining privs
-    # Plain ``--tmpfs`` mounts use default mode 1777 (drwxrwxrwt) — proxy
-    # user can write without owning the dir. Don't add ``:uid=13,gid=13``:
-    # that option was added to podman's --tmpfs parser only in 4.7+, and
-    # we target 4.6.2 from the Kubic unstable repo (Ubuntu 22.04). On a
-    # podman 4.9+ host you can tighten to ``:uid=13,gid=13,mode=0700``.
-    SQUID_TMPFS_DIRS=(/var/run /var/spool/squid /var/log/squid /tmp)
+    # ``--tmpfs <path>`` in rootless podman 4.x defaults to mode=755 owned
+    # by the rootless user (the platform user's uid mapped to container 0).
+    # squid runs as uid 13 (proxy) and can't write — pin mode=1777 (sticky
+    # + world-writable) so any in-container user can drop files there.
+    # ``:uid=13,gid=13`` would be tighter but was only added to podman's
+    # --tmpfs parser in 4.7+; we target 4.6.2. On 4.7+ swap to
+    # ``mode=0700,uid=13,gid=13`` once available.
+    # /run is squid 6.x's default pid_filename location in ubuntu/squid
+    # (not /var/run — they're separate dirs in this image, not symlinked).
+    SQUID_TMPFS_DIRS=(/run /var/run /var/spool/squid /var/log/squid /tmp)
     SQUID_TMPFS_ARGS=()
     for d in "${SQUID_TMPFS_DIRS[@]}"; do
-      SQUID_TMPFS_ARGS+=(--tmpfs "$d")
+      SQUID_TMPFS_ARGS+=(--tmpfs "${d}:mode=1777")
     done
 
+    # No ``--add-host`` for ``host.containers.internal``: podman 4.x netavark
+    # auto-injects it pointing at the real host IP (which falls inside RFC
+    # 1918 on cloud VPCs, e.g. 172.25.x). The legacy override
+    # ``host.containers.internal:10.88.0.1`` was a CNI 3.4.4-era hardcode
+    # that pointed at the rootful bridge gateway — under rootless 4.x the
+    # bridge lives in a rootless netns and connecting to 10.88.0.1 from the
+    # container does NOT reach the host's PID-namespace processes (it
+    # would refuse the TCP). squid.conf's host_internal ACL matches by
+    # hostname (the auto-injected /etc/hosts entry) precisely so we don't
+    # have to predict the host IP at deploy time.
     podman run -d --name "$SQUID_NAME" \
       --network "$EGRESS_NETWORK" \
       --network podman \
-      --add-host host.containers.internal:10.88.0.1 \
       --user proxy \
       --read-only \
       "${SQUID_TMPFS_ARGS[@]}" \
@@ -166,12 +180,14 @@ mkdir -p "$REMOTE_DIR/results" "$REMOTE_DIR/logs"
 #     forced through squid via HTTP_PROXY/HTTPS_PROXY. NO_PROXY only covers
 #     loopback + the squid hostname itself; host.containers.internal is NOT
 #     in NO_PROXY because we want host:9000 traffic to also pass squid.
-#   - escape hatch (SKIP_EGRESS_PROXY=1) : pre-squid topology with the legacy
-#     --add-host pointing at the default bridge gateway. Kept so a misbehaving
-#     squid path doesn't trap operators with no rollback.
+#   - escape hatch (SKIP_EGRESS_PROXY=1) : pre-squid topology, app on the
+#     default ``podman`` network. podman 4.x netavark auto-injects
+#     ``host.containers.internal`` pointing at the real host IP — no
+#     ``--add-host`` override needed (the CNI 3.4.4-era ``10.88.0.1``
+#     pin was wrong under rootless 4.x anyway, see squid run block above).
 APP_NET_ARGS=()
 if [ "$SKIP_EGRESS_PROXY" = '1' ]; then
-  APP_NET_ARGS+=(--add-host "host.containers.internal:10.88.0.1")
+  : # no extra args; podman default network + auto host.containers.internal
 else
   APP_NET_ARGS+=(--network "$EGRESS_NETWORK")
   APP_NET_ARGS+=(-e "HTTP_PROXY=http://${SQUID_NAME}:3128")
