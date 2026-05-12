@@ -433,18 +433,22 @@ Stages (in order):
 # templates so the LLM has a complete map without inline duplication
 # in every gate prose.
 _MARKER_REFERENCE_HEADER = """
-IMPORTANT: After every assistant turn, append a state marker as the LAST line of your output:
-[STATE: stage=<current_stage_id> status=<status> user_action=<user_action> gate=<gate_id>]
+IMPORTANT: After every assistant turn, append a state marker as the LAST line of your output.
+
+The marker has two shapes — pick the one matching your current status. NEVER emit ``gate=`` with an empty value; when there is no gate, omit the entire ``gate=<id>`` segment.
+
+  [STATE: stage=<stage_id> status=<status> user_action=<user_action>]            ← no-gate shape (in_progress / blocked / error / completed)
+  [STATE: stage=<stage_id> status=<status> user_action=<user_action> gate=<gate_id>]  ← gate-bearing shape (waiting_for_*)
 
 Marker quick reference (the platform parses this exact format — emit one per turn):
 
-By status (use during a stage, not at a declared gate):
-- status=in_progress              user_action=none           [no gate]
-- status=blocked                  user_action=retry          [no gate]
-- status=error                    user_action=none           [no gate]
-- status=completed                user_action=none           [no gate]   ← only at workflow end (see below)
+By status (use during a stage, not at a declared gate — emit the no-gate shape):
+- status=in_progress              user_action=none           (omit gate=)
+- status=blocked                  user_action=retry          (omit gate=)
+- status=error                    user_action=none           (omit gate=)
+- status=completed                user_action=none           (omit gate=)   ← only at workflow end (see below)
 
-At a declared gate (use when waiting for the user):
+At a declared gate (use when waiting for the user — emit the gate-bearing shape):
 - status=waiting_for_confirmation user_action=confirm        gate=<gate_id>
 - status=waiting_for_choice       user_action=choose         gate=<gate_id>
 - status=waiting_for_input        user_action=provide_info   gate=<gate_id>

@@ -43,6 +43,15 @@ from .audit import get_audit_logger
 from .constants import OUTPUT_PATTERNS, PROJECT_ROOT
 from .skill_registry import scrub_skill_text
 
+# Audit event format shared with ``scan_output_patterns`` so ops queries
+# against ``OUTPUT_PATTERN_HIT`` cover both the exit-side scan path and
+# the sanitize-side redaction path. ``source=sanitize`` distinguishes the
+# two callers; ``patterns=[<name>]`` is a single-element list to match the
+# multi-pattern shape emitted by ``scan_output_patterns``.
+_AUDIT_LOG_FMT = (
+    "OUTPUT_PATTERN_HIT source=sanitize patterns=['%s'] match_len=%d"
+)
+
 # ---------------------------------------------------------------------------
 # Filesystem path families
 # ---------------------------------------------------------------------------
@@ -71,6 +80,18 @@ _VAR_RE = re.compile(r"(?:/private)?/var/" + _PATH_TAIL)
 _APP_RE = re.compile(r"(?<![A-Za-z0-9_])/app/" + _PATH_TAIL)
 
 _PATH_PLACEHOLDER = "[结果文件]"
+
+# ---------------------------------------------------------------------------
+# Internal tool-name leak
+#
+# Claude SDK exposes MCP tools to the model as ``mcp__<server>__<tool>``.
+# Once the model knows the literal it tends to cite it as a fake "data
+# source" tag in prose. The pattern lives in ``OUTPUT_PATTERNS`` (Cat 11)
+# for spec/documentation; here we redact to a placeholder and audit-log
+# the hit. Idempotent: the placeholder doesn't match the regex.
+# ---------------------------------------------------------------------------
+_MCP_TOOL_NAME_RE = re.compile(r"\bmcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+\b")
+_MCP_TOOL_PLACEHOLDER = "[内部工具]"
 
 # ---------------------------------------------------------------------------
 # URLs / tokens / secrets
@@ -137,17 +158,31 @@ def _redact_is_quoted(m: "re.Match[str]") -> str:
     return f"{m['key']} is {m['q']}[REDACTED]{m['q']}"
 
 
+def _redact_mcp_tool(m: "re.Match[str]") -> str:
+    # Audit-log the hit so operators can monitor leak frequency. Log only
+    # the match length, never the surrounding text — same discipline as
+    # ``scan_output_patterns`` (audit log must not become a leak channel).
+    get_audit_logger().warning(
+        _AUDIT_LOG_FMT, "mcp_tool_name_leak", len(m.group(0)),
+    )
+    return _MCP_TOOL_PLACEHOLDER
+
+
 # Order: most specific first.
 #  1. JWT — captures structured tokens before generic key=val gets to them.
 #  2. URL-with-IP — replaces the whole URL (including any embedded path)
 #     before path families run, so we don't end up with ``http://1.2.3.4[结果文件]``.
-#  3. Path families.
-#  4. Bearer / secret-assignment / secret-is-quoted last — they only act
+#  3. MCP tool literal — anchored by ``mcp__`` prefix; no overlap with
+#     other rules but listed early so the audit log fires before any
+#     later rule could (hypothetically) mutate the same span.
+#  4. Path families.
+#  5. Bearer / secret-assignment / secret-is-quoted last — they only act
 #     on what survives.
 _Replacement = Union[str, Callable[["re.Match[str]"], str]]
 _RULES: tuple[tuple["re.Pattern[str]", _Replacement], ...] = (
     (_JWT_RE, "[REDACTED]"),
     (_URL_WITH_IP_RE, "[URL]"),
+    (_MCP_TOOL_NAME_RE, _redact_mcp_tool),
     (_RESULTS_PATH_RE, _PATH_PLACEHOLDER),
     (_REPO_ROOT_PATH_RE, _PATH_PLACEHOLDER),
     (_USERS_HOME_RE, _PATH_PLACEHOLDER),

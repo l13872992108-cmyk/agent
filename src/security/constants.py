@@ -278,4 +278,15 @@ OUTPUT_PATTERNS: tuple[tuple[str, str], ...] = (
      r"(?:(?:is|was)\s+)?"
      r"(?:不可用|未加载|无法使用|"
      r"unavailable|not\s+(?:available|loaded|installed|found)))"),
+    # Category 11 — Raw MCP tool name leak. SDK exposes MCP tools as
+    # ``mcp__<server>__<tool>``; once the model knows the literal it may
+    # cite it in prose as a fake "data source" tag (e.g. "结果（mcp__
+    # knowledge_qa__ask，2026-05-12）"). User-visible text must never carry
+    # the internal name — ``sanitize_text`` scrubs to a placeholder and
+    # emits an ``OUTPUT_PATTERN_HIT`` with this category. The entry stays
+    # in ``OUTPUT_PATTERNS`` as the canonical regex for any future raw-
+    # text scan path; in the current sanitize → scan order it won't fire
+    # from ``scan_output_patterns`` because the literal is already gone.
+    ("mcp_tool_name_leak",
+     r"\bmcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+\b"),
 )

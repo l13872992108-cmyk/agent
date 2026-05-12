@@ -372,6 +372,65 @@ def test_sanitize_url_with_trailing_punctuation():
 
 
 # ---------------------------------------------------------------------------
+# Coverage: MCP tool name leak (Category 11 — redacted by sanitize)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text,leak", [
+    ("YS 知识库查询结果（mcp__knowledge_qa__ask，2026-05-12）",
+     "mcp__knowledge_qa__ask"),
+    ("called mcp__online__search and got results.",
+     "mcp__online__search"),
+    ("mcp__knowledge_qa__list_databases returned 3 entries",
+     "mcp__knowledge_qa__list_databases"),
+])
+def test_sanitize_redacts_mcp_tool_literal(text, leak):
+    """Raw MCP tool names must never reach user-visible output. SDK exposes
+    MCP tools as ``mcp__<server>__<tool>``; the model occasionally cites
+    the literal as a fake data-source tag in prose. Scrub to ``[内部工具]``."""
+    out = sanitize_text(text)
+    assert leak not in out
+    assert "[内部工具]" in out
+
+
+def test_sanitize_mcp_tool_idempotent():
+    text = "see mcp__knowledge_qa__ask and mcp__online__search"
+    once = sanitize_text(text)
+    assert sanitize_text(once) == once
+    assert once.count("[内部工具]") == 2
+
+
+def test_sanitize_mcp_tool_logs_audit_hit(caplog):
+    """Sanitize-side redaction must emit ``OUTPUT_PATTERN_HIT source=sanitize``
+    so ops queries against the audit log see the same event shape as the
+    exit-side ``scan_output_patterns`` channel."""
+    audit_logger = logging.getLogger("audit")
+    audit_logger.addHandler(caplog.handler)
+    audit_logger.setLevel(logging.WARNING)
+    try:
+        sanitize_text("结果（mcp__knowledge_qa__ask，2026-05-12）")
+    finally:
+        audit_logger.removeHandler(caplog.handler)
+    audit_messages = [r.getMessage() for r in caplog.records if r.name == "audit"]
+    assert audit_messages, "expected at least one audit warning"
+    assert any(
+        "OUTPUT_PATTERN_HIT" in m and "mcp_tool_name_leak" in m
+        for m in audit_messages
+    )
+    # Raw surrounding text must not be embedded in the audit log.
+    for msg in audit_messages:
+        assert "knowledge_qa" not in msg
+        assert "2026-05-12" not in msg
+
+
+def test_sanitize_mcp_tool_partial_left_alone():
+    """The regex requires both ``__`` segments. Compound words that just
+    happen to start with ``mcp`` (no double-underscore) must pass through."""
+    text = "see the mcp-knowledge-qa docs for more details"
+    assert sanitize_text(text) == text
+
+
+# ---------------------------------------------------------------------------
 # Coverage: Bearer / JWT
 # ---------------------------------------------------------------------------
 
@@ -490,6 +549,13 @@ def test_sanitize_idempotent_on_all_families(text):
          "skill_unavailable_leak"),
         ("kb_lookup 工具未加载，请稍后重试。",
          "skill_unavailable_leak"),
+        # Category 11 — raw MCP tool name leak. Scanned on raw (un-sanitised)
+        # text — the production trigger was the model writing
+        # ``YS 知识库查询结果（mcp__knowledge_qa__ask，2026-05-12）``.
+        ("YS 知识库查询结果（mcp__knowledge_qa__ask，2026-05-12）",
+         "mcp_tool_name_leak"),
+        ("Called mcp__online__search for the latest data.",
+         "mcp_tool_name_leak"),
     ],
 )
 def test_scan_output_patterns_detects_each_category(text, expected_pattern):

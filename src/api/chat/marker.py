@@ -15,8 +15,14 @@ from ..csip import ALLOWED_STATUSES, ALLOWED_USER_ACTIONS, GATE_STATUSES, StageC
 
 logger = get_logger(__name__)
 
+# ``gate`` capture uses ``\S*`` (not ``\S+``) so the regex also matches the
+# malformed-but-common shape ``gate=`` (empty value) that some models emit
+# when the manifest template is read as "always fill the slot". Without
+# this tolerance ``strip_markers`` would leave the entire marker string in
+# the user-visible text. ``parse_state`` normalises the empty capture to
+# ``None`` so downstream code sees one shape for "no gate".
 STATE_MARKER_RE = re.compile(
-    r"\[STATE:\s*stage=(\S+)\s+status=(\S+)\s+user_action=(\S+)(?:\s+gate=(\S+))?\]"
+    r"\[STATE:\s*stage=(\S+)\s+status=(\S+)\s+user_action=(\S+)(?:\s+gate=(\S*))?\]"
 )
 
 
@@ -44,6 +50,10 @@ def parse_state(text: str, catalog: StageCatalog) -> Optional[dict]:
         return None
 
     stage_id, status, user_action, gate_id = match.groups()
+    # Normalise empty ``gate=`` capture (see regex comment) to ``None`` so
+    # the dict contract is a single shape regardless of whether the model
+    # wrote ``... user_action=none`` or ``... user_action=none gate=``.
+    gate_id = gate_id or None
     if status not in ALLOWED_STATUSES:
         logger.warning("[CSIP marker] invalid status=%s", status)
         return None

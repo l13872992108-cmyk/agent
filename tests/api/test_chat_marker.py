@@ -40,6 +40,29 @@ def test_marker_regex_matches_optional_gate():
     assert match.group(4) == "g1"
 
 
+def test_marker_regex_matches_empty_gate_value():
+    """Regression: production leak showed the model emitting ``gate=``
+    (empty value) for non-gate statuses. Without ``\\S*`` tolerance the
+    marker doesn't match and ``strip_markers`` returns the marker
+    verbatim into the user-visible text."""
+    text = "[STATE: stage=social_deep_dive status=in_progress user_action=none gate=]"
+    match = STATE_MARKER_RE.search(text)
+    assert match is not None
+    assert match.group(4) == ""
+    assert strip_markers(text) == ""
+
+
+def test_strip_markers_removes_empty_gate_shape():
+    text = (
+        "前置文本 "
+        "[STATE: stage=s1 status=in_progress user_action=none gate=] "
+        "后置文本"
+    )
+    out = strip_markers(text)
+    assert "[STATE" not in out
+    assert "前置文本" in out and "后置文本" in out
+
+
 # ---------------------------------------------------------------------------
 # strip_markers
 # ---------------------------------------------------------------------------
@@ -131,6 +154,29 @@ def test_parse_state_accepts_non_gate_status_without_gate_id():
     )
     assert state is not None
     assert state["gate_id"] is None
+
+
+def test_parse_state_normalises_empty_gate_to_none():
+    """``gate=`` (empty value) and the omitted-gate form must produce the
+    same dict — downstream code (UI / completion check) should never
+    have to differentiate ``""`` from ``None``."""
+    state = parse_state(
+        "[STATE: stage=s status=in_progress user_action=none gate=]",
+        StageCatalog(),
+    )
+    assert state is not None
+    assert state["gate_id"] is None
+    assert state["status"] == "in_progress"
+
+
+def test_parse_state_rejects_gate_status_with_empty_gate_value():
+    """``waiting_for_*`` still requires a gate identifier — empty value
+    is no different from omitted, both fail validation."""
+    state = parse_state(
+        "[STATE: stage=s status=waiting_for_confirmation user_action=confirm gate=]",
+        StageCatalog(),
+    )
+    assert state is None
 
 
 # ---------------------------------------------------------------------------

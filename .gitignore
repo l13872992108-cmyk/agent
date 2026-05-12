@@ -24,3 +24,4 @@ docs/superpowers/*
 .playwright-cli/
 .claude/scheduled_tasks.lock
 *.tar.gz
+/*.yml
