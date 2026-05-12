@@ -73,6 +73,48 @@ from api import sessions as sessions_mod
 from api.main import app
 
 
+def stub_skill_md(workspace_dir, skill_name: str = "demo"):
+    """Ensure a SKILL.md exists under
+    ``<workspace_dir>/.claude/skills/<skill_name>/`` and return
+    ``workspace_dir`` so callers can chain.
+
+    After ``csip.build_skill_prompt`` was changed to raise
+    ``SkillNotInstalledError`` (instead of soft-falling) when SKILL.md is
+    absent, every test that exercises the runner/stream path needs at
+    least a stub file present — even when the test mocks out the SDK and
+    doesn't actually care about prompt content. This helper centralises
+    that one-time stub so each test stays a one-liner.
+
+    **Idempotent**: if a SKILL.md already exists at the target path
+    (e.g. the test wrote a custom one with declared outputs to exercise
+    a manifest-aware code path), it's preserved. The helper only writes
+    when there's nothing there.
+    """
+    skill_dir = workspace_dir / ".claude" / "skills" / skill_name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    skill_md = skill_dir / "SKILL.md"
+    if not skill_md.exists():
+        skill_md.write_text(
+            f"---\nname: {skill_name}\ndescription: t\n---\n",
+            encoding="utf-8",
+        )
+    return workspace_dir
+
+
+def make_stub_provision_workspace(base_dir, skill_name: str = "demo"):
+    """Return a fake ``provision_workspace`` callable that creates
+    ``base_dir/<sid>`` + stubs SKILL.md inside.
+
+    Use when the test only cares that the workspace exists and isn't
+    concerned with the source ``projects/<project>`` layout.
+    """
+
+    def _provision(sid, project):
+        return stub_skill_md(base_dir / sid, skill_name=skill_name)
+
+    return _provision
+
+
 @pytest.fixture(autouse=True)
 def _isolate_session_state(tmp_path, monkeypatch):
     """Per-test SQLite DB + clean in-memory async-task state + inflight registry."""

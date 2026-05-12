@@ -19,7 +19,15 @@ log = get_logger("api.routes")
 
 
 def http_error(request_id: str, status_code: int, detail: str) -> HTTPException:
-    log.error("[REQ %s] %d: %s", request_id, status_code, detail)
+    # 4xx is a client-side condition (bad request, not found, conflict,
+    # auth failure) — emitting at ERROR level treats them as server
+    # incidents and floods the audit log with expected noise (sidecar
+    # 404 between turns, /chat 409 on concurrent sends, etc.). 5xx is
+    # the only band where the server itself is at fault.
+    if status_code >= 500:
+        log.error("[REQ %s] %d: %s", request_id, status_code, detail)
+    else:
+        log.warning("[REQ %s] %d: %s", request_id, status_code, detail)
     return HTTPException(status_code=status_code, detail=detail)
 
 

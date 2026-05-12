@@ -11,23 +11,23 @@ csip:
   stages:
     - id: requirement_clarification
       label: Stage 1
-      gate: { id: gate_summary, kind: confirm }
+      gate: { id: gate_summary, label: 需求摘要确认, kind: confirm }
     - id: research_outline
       label: Stage 2
-      gate: { id: gate_outline, kind: confirm }
+      gate: { id: gate_outline, label: 研究大纲确认, kind: confirm }
     - id: web_hypothesis_research
       label: Stage 3
-      gate: { id: gate_hypothesis, kind: confirm }
+      gate: { id: gate_hypothesis, label: 网络假设确认, kind: confirm }
     - id: knowledge_query
       label: Stage 3.5
-      gate: { id: gate_knowledge_fallback, kind: choose }
+      gate: { id: gate_knowledge_fallback, label: 知识库回退选择, kind: choose }
     - id: social_deep_dive
       label: Stage 4
     - id: evidence_report
       label: Stage 5
     - id: final_report
       label: Stage 6
-      gate: { id: gate_report, kind: confirm }
+      gate: { id: gate_report, label: 最终报告确认, kind: confirm }
   outputs:
     - name: final_report.md
       type: text/markdown

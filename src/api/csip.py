@@ -18,6 +18,35 @@ logger = get_logger(__name__)
 
 
 # ---------------------------------------------------------------------------
+# Errors surfaced to the runner / route layers
+# ---------------------------------------------------------------------------
+
+
+class SkillNotInstalledError(Exception):
+    """Raised when a skill's SKILL.md is absent from the per-session
+    workspace.
+
+    Symptoms: the runner provisioned ``results/<sid>/workspace`` but the
+    skill files (``.claude/skills/<skill>/SKILL.md``) didn't land there.
+    Usually a deploy / workspace-layout bug (e.g. the GNU vs BSD ``cp``
+    trailing-slash bug that caused this class to be introduced).
+
+    ``str()`` returns a static generic message so callers that forward it
+    to client-visible error channels (``_publish_terminal_error``, FastAPI
+    500 response) cannot leak the internal skill name. The skill name is
+    preserved on ``skill_name`` for server-side logging only; the
+    underlying ``SKILL.md missing at <path>`` warning emitted inside
+    ``_load_skill`` already gives ops the actionable detail.
+    """
+
+    user_message = "Session bootstrap failed"
+
+    def __init__(self, skill_name: str):
+        self.skill_name = skill_name
+        super().__init__(self.user_message)
+
+
+# ---------------------------------------------------------------------------
 # Marker vocabulary (referenced by chat.py marker parser)
 # ---------------------------------------------------------------------------
 
@@ -556,21 +585,33 @@ def _load_skill(
 def build_skill_prompt(skill_name: str, topic: str, workspace_dir: str) -> SkillPrompt:
     """Read SKILL.md from workspace, build manifest-prefixed prompt + label catalog.
 
-    Falls back to a bare query string when SKILL.md is missing or has no
-    csip.stages[] (catalog is empty and the response stays `unstructured`).
-    The outputs manifest is injected into the prompt header so the LLM
-    sees the declared deliverables alongside the stage list.
+    Three branches:
+
+    - **SKILL.md missing** → raise :class:`SkillNotInstalledError`. Used to
+      soft-fall back to ``"Use the {skill_name} skill to: {topic}"``, which
+      leaked the skill name to the model (and via it to the user as
+      "<X> 技能不可用") *and* silently bypassed the skill's stages/gates.
+      Fail-loud here is correct: the SDK has no skill to execute, so any
+      response is by definition wrong.
+    - **SKILL.md present, no ``csip.stages[]``** → unstructured / single-shot
+      skill. Returns ``topic`` unchanged (no ``"Use the {skill_name}"``
+      wrapper, no manifest) — the skill name buys nothing in this branch
+      and only opens a leak surface if the SDK falls through.
+    - **SKILL.md present with stages** → full manifest-prefixed prompt; the
+      skill name in the manifest is functional (the model is *executing*
+      the skill, not narrating about its availability).
+
+    The outputs manifest is injected into the prompt header for the
+    structured branch so the LLM sees the declared deliverables alongside
+    the stage list.
     """
     loaded = _load_skill(skill_name, workspace_dir)
     if loaded is None:
-        return SkillPrompt(
-            prompt=f"Use the {skill_name} skill to: {topic}",
-            catalog=_empty_catalog(),
-        )
+        raise SkillNotInstalledError(skill_name)
     content, stages, outputs = loaded
     if not stages:
         return SkillPrompt(
-            prompt=f"Use the {skill_name} skill to: {topic}",
+            prompt=topic,
             catalog=_empty_catalog(),
             raw_content=content,
         )

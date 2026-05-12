@@ -12,6 +12,8 @@ from api.runner import batch as runner_batch, pool as runner_pool, stream as run
 from api.chat import stream_events
 from api.chat.channel import EventChannel
 
+from tests.api.conftest import make_stub_provision_workspace
+
 
 # ---------------------------------------------------------------------------
 # Fake SDK client — same shape as test_runner.py's _FakeClient so the pool
@@ -55,7 +57,7 @@ async def _seeded_session(monkeypatch, tmp_path):
     """Seed a session via run_skill (with mocks) so chat_stream can find it."""
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
 
     async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
         return {
@@ -302,7 +304,7 @@ async def test_run_skill_stream_producer_publishes_through_done(monkeypatch, tmp
     + done trailers and persists session metadata."""
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
@@ -354,7 +356,7 @@ async def test_run_skill_stream_producer_publishes_through_done(monkeypatch, tmp
 async def test_run_skill_stream_producer_emits_error_on_exception(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         raise RuntimeError("boom")
@@ -390,7 +392,7 @@ async def test_run_skill_stream_producer_registers_thinking_channel(
 ):
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
 
     sid = sessions.new_session_id()
     captured = {"during": None}

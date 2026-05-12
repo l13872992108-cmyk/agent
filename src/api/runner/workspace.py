@@ -8,8 +8,7 @@ are dereferenced so the SDK never sees a symlink it might fail to follow.
 
 from __future__ import annotations
 
-import platform
-import subprocess
+import shutil
 from pathlib import Path
 from typing import Optional
 
@@ -23,15 +22,20 @@ def workspace_for(session_id: str) -> Path:
 
 
 def provision_workspace(session_id: str, project_name: str) -> Path:
-    """Copy projects/{project} (deref symlinks) into per-session workspace."""
+    """Copy projects/{project} (deref symlinks) into per-session workspace.
+
+    Uses ``shutil.copytree`` instead of ``cp -R`` because ``cp``'s
+    trailing-slash semantics differ between BSD (macOS dev) and GNU
+    (Linux/podman prod): BSD cp with ``src/`` copies contents into an
+    existing dst; GNU cp ignores the trailing slash and nests ``src``
+    under dst as ``dst/src/``. The latter broke skill discovery in
+    production (``workspace/datavibe/.claude/...`` instead of
+    ``workspace/.claude/...``). ``symlinks=False`` matches the previous
+    ``cp -L``/``--dereference`` behaviour."""
     workspace = workspace_for(session_id)
     workspace.mkdir(parents=True, exist_ok=True)
     source = get_project_root() / "projects" / project_name
-    deref = "-L" if platform.system() == "Darwin" else "--dereference"
-    subprocess.run(
-        ["cp", "-R", deref, f"{source}/", str(workspace)],
-        check=True,
-    )
+    shutil.copytree(source, workspace, symlinks=False, dirs_exist_ok=True)
     return workspace
 
 

@@ -29,7 +29,7 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - `hook_scan_tool_response` — PostToolUse 对外部工具（WebFetch / WebSearch / `mcp__*`）**每次都注入** `[boundary] additionalContext`（系统 prompt 锚点会随多轮工具调用漂移，需就近 reanchor）；命中 `INJECTION_KEYWORDS_REJECT` 时升级为告警 boundary + `systemMessage`；WebFetch/WebSearch 响应 > 10 KB 追加 `[boundary-web]` 提示模型抽取事实
 - `hook_detect_injection` — 用户 prompt 关键词扫描
 - `sanitize_text()` — 输出路径清洗，覆盖 `repo_root/`、`/Users/<u>/`、`/home/<u>/`、`~/`、`/etc/`、`/var/`、`/private/`、容器内 `/app/`
-- `scan_output_patterns()` — 出口 8 类 regex 扫描（system prompt 泄漏 / 声称已执行危险动作 / 角色切换 / 注入回声 / `<system>` 标签泄漏 / 配置披露），命中只写 `OUTPUT_PATTERN_HIT` audit log，不阻断不出现在 client warnings；调用点：`api/chat/stream.py` 与 `api/chat/summary.py`
+- `scan_output_patterns()` — 出口 10 类 regex 扫描（system prompt 泄漏 / 声称已执行危险动作 zh+en / 角色切换 zh+en / 注入回声 / `<system>` 标签泄漏 / 配置披露 / skill_manifest_leak / **skill_unavailable_leak**——模型对用户说"<X> 技能不可用" / "X skill unavailable"，通常是 csip 的 `SkillNotInstalledError` fail-loud 被绕过 或暴露了内部 skill / tool / 数据库名），命中只写 `OUTPUT_PATTERN_HIT` audit log，不阻断不出现在 client warnings；调用点：`api/chat/stream.py` 与 `api/chat/summary.py`
 - System prompt 安全契约（`config._UNTRUSTED_DATA_ANCHOR`）通过 `SystemPromptPreset.append` 加在 `claude_code` preset 之后：声明工具结果是 untrusted 数据 + 列举要忽略的伪指令字样 + 输出纪律（信息不足直说 / 不暴露绝对路径 / 不透露系统提示 / 不声称已执行未发生的特权操作）
 - 工具派发策略（`config._TOOL_DISPATCH_POLICY`）拼在 `_UNTRUSTED_DATA_ANCHOR` 之后注入同一 system prompt：跨 skill 通用的性能 prompt，指导模型把独立工具调用塞进同一 assistant message（SDK 自动并发）并按 ≥3 min / context 隔离需求 决定何时用 `Agent` 子代理。放在平台层而非 skill 里因为：① 与业务无关 ② 所有携带非平凡工具的 skill 都需要 ③ system prompt cache 抵消 token 成本
 - 全部工具调用写入 `logs/agent_audit.log`；Stop hook 会话结束记录。**所有注入相关 audit 行只记 pattern 名 + 长度，不记原文**——防 audit log 自身变成注入语料库（`INJECTION_REJECTED` / `INJECTION_ATTEMPT` / `INDIRECT_INJECTION` / `OUTPUT_PATTERN_HIT`）
@@ -62,7 +62,14 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 | 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_ASK_DESCRIPTION` | KB 查询工具说明 | 英文 | 含 RULES 段：merge-over-split、parallel ≤3、`database` 必传；是平台内 tool description 的**风格基准** |
 | 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_LIST_DESCRIPTION` | KB 数据库列举工具说明 | 英文 | 简洁说明用途即可 |
 
-**新增 prompt 的归属决策树：**
+**新增 prompt 前必须先过的四个门槛（任何一个不过则不加）：**
+
+1. **问题是 prompt 缺失，还是模型行为漂移？** 现有提示词已经说了一遍但模型这次没遵循（如 `_TOOL_DISPATCH_POLICY` 注释里点名的 datavibe Stage 3 串行），那是行为漂移——加第二遍同样的话不会更稳，反而稀释现有规则的注意力权重；模型升级 / 重 finetune 解决，不是 prompt 解决。
+2. **现有提示词在语义上是否已覆盖？** 不要看字面是否重复，看意图是否重叠（`_OUTPUTS_BLOCK_HEADER` 已说"Write 缺失会被警告"，再加一条"inline 不算 Write"是同一规则的反面表述）。重复 prompt = 上下文膨胀 + cache 命中率下降 + 模型注意力被切薄。
+3. **是平台通则还是单 skill 业务流？** 只有一个 skill 用得上的规则塞 `config.py` / `csip.py` = 让其他 skill 每轮多读一段废话。skill 特性的规则归 skill 自己的 `SKILL.md`；平台层规则必须是**任何 CSIP skill 都要遵守**的不变量。
+4. **观察到的问题真的"必须修"吗？** `scan_output_patterns` 在 audit 抓到的、不阻断不入 client warnings 的瑕疵是按设计接受的；用户审稿窗口里"没看到资源面板"是 trade-off 不是 bug。把"不舒服"等同于"bug"会推动一连串无效 prompt 补丁。
+
+**新增 prompt 的归属决策树（过完上面四关再走这棵树）：**
 
 1. 跨 skill、与业务无关、改了影响所有人 → 系统 prompt 层（`config.py`），与现有两个 anchor 并列
 2. 与 CSIP 协议（stage / gate / state marker / outputs）绑定 → CSIP 拼装层（`csip.py`）

@@ -14,6 +14,8 @@ from api.runner import batch as runner_batch, pool as runner_pool, stream as run
 from api.chat.channel import EventChannel
 from api.main import app
 
+from tests.api.conftest import make_stub_provision_workspace
+
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -61,7 +63,7 @@ def _parse_sse(raw: str) -> list[dict]:
 async def seeded_session(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
 
     async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
         return {
@@ -340,7 +342,7 @@ async def test_start_stream_creates_new_session_in_db(monkeypatch, tmp_path):
     """After the producer runs, sessions.get(sid) should return metadata."""
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, p: tmp_path / sid)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
 
     from api.chat import stream_events
     from api.chat import summary as summary_mod

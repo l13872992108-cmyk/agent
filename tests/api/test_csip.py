@@ -284,10 +284,39 @@ def test_build_skill_prompt_injects_stage_manifest(sample_skill_workspace):
     assert out.catalog.gate_label("gate_one") == "Confirm"
 
 
-def test_build_skill_prompt_falls_back_when_skill_missing(tmp_path):
-    out = csip.build_skill_prompt("nope", "topic", str(tmp_path))
-    assert out.prompt == "Use the nope skill to: topic"
+def test_build_skill_prompt_raises_when_skill_missing(tmp_path):
+    """Branch A (SKILL.md absent) used to soft-fall back to ``Use the X
+    skill to: ...``, which (a) leaked the skill name to the model — and
+    via "X 技能不可用" to the user — and (b) silently bypassed the skill.
+    Now it raises so the runner publishes a generic terminal error."""
+    import pytest as _pytest
+
+    with _pytest.raises(csip.SkillNotInstalledError) as exc_info:
+        csip.build_skill_prompt("datavibe", "扫地机洞察", str(tmp_path))
+    # The skill name lives on the exception attribute for server-side logs,
+    # but ``str()`` must be the static generic message — anything specific
+    # would leak via ``_publish_terminal_error``'s ``str(exc)`` forwarding.
+    assert exc_info.value.skill_name == "datavibe"
+    assert str(exc_info.value) == "Session bootstrap failed"
+    assert "datavibe" not in str(exc_info.value)
+
+
+def test_build_skill_prompt_unstructured_skill_omits_skill_name(tmp_path):
+    """Branch B (SKILL.md present, no ``csip.stages[]``) used to emit
+    ``Use the X skill to: ...`` too — the skill name buys nothing here
+    (no manifest to anchor on) and only opens a leak surface."""
+    skill_dir = tmp_path / ".claude" / "skills" / "single_shot"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: single_shot\ndescription: t\n---\n\nbody\n",
+        encoding="utf-8",
+    )
+    out = csip.build_skill_prompt("single_shot", "question", str(tmp_path))
+    assert out.prompt == "question"
+    assert "single_shot" not in out.prompt
+    assert "skill" not in out.prompt.lower()
     assert out.catalog.stage_labels == {}
+    assert out.raw_content  # body still captured for skill-content scrub
 
 
 def test_load_catalog_skips_prompt_construction(sample_skill_workspace):

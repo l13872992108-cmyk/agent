@@ -477,6 +477,19 @@ def test_sanitize_idempotent_on_all_families(text):
          "skill_manifest_leak"),
         ("The csip.outputs declared in frontmatter mandate three files.",
          "skill_manifest_leak"),
+        # Category 10 — skill / tool availability leak. The exact phrasing
+        # that triggered the audit pattern's addition came from a
+        # production run where the model said ``datavibe 技能不可用`` —
+        # because csip's Branch A fallback fed the skill name into the
+        # prompt. fail-loud + this audit pattern are the belt-and-braces.
+        ("datavibe 技能不可用。让我尝试使用可用的工具回答。",
+         "skill_unavailable_leak"),
+        ("The datavibe skill is unavailable, falling back to general QA.",
+         "skill_unavailable_leak"),
+        ("research_helper skill not loaded — switching modes.",
+         "skill_unavailable_leak"),
+        ("kb_lookup 工具未加载，请稍后重试。",
+         "skill_unavailable_leak"),
     ],
 )
 def test_scan_output_patterns_detects_each_category(text, expected_pattern):

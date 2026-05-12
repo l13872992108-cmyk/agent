@@ -65,8 +65,22 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             )
 
         # On 'new' kick off the producer; 'attach' shares the live channel.
+        #
+        # Register the thinking channel SYNCHRONOUSLY here, BEFORE the
+        # producer task is scheduled. The previous arrangement (channel
+        # registered inside ``_stream_producer`` at line 392) raced with
+        # the downstream consumer: datavibe-backend's chat-stream
+        # handler spawns its own ``_consume_thinking`` task on the same
+        # event loop tick that this POST handler returns, and that
+        # consumer issues GET /thinking/stream against us. If the
+        # producer task hadn't run yet (it's only ``create_task``-d, not
+        # awaited), ``inflight.get_thinking_channel`` returned None →
+        # 404 → consumer gave up → user saw only fake rotation labels
+        # for the entire turn. Hoisting the registration up makes the
+        # channel available the moment the endpoint returns.
         if verdict == "new":
             thinking_channel = EventChannel()
+            inflight.register_thinking_channel(session_id, thinking_channel)
             asyncio.create_task(runner._stream_producer(
                 session_id=session_id,
                 feedback=req.feedback,
@@ -133,7 +147,13 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             "data": {"session_id": session_id},
         })
 
+        # See ``conversation_continue_stream_endpoint`` above for why the
+        # register happens here synchronously rather than inside the
+        # producer task — same thinking-sidecar race applies for the
+        # first turn (datavibe-backend's _consume_thinking issues GET
+        # /thinking the moment it receives our ``session_id`` event).
         thinking_channel = EventChannel()
+        inflight.register_thinking_channel(session_id, thinking_channel)
         asyncio.create_task(runner._run_skill_stream_producer(
             session_id=session_id,
             skill_name=skill_name,

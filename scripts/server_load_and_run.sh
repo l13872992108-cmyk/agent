@@ -30,8 +30,20 @@ echo "=== Load image from ${TAR_FILE} ==="
 podman load < "$TAR_FILE"
 
 echo "=== Stop and replace container ==="
-podman stop "$CONTAINER_NAME" 2>/dev/null || true
-podman rm "$CONTAINER_NAME" 2>/dev/null || true
+# -f -t 0: SIGKILL immediately + tear down rootlessport in one step.
+# Plain stop+rm returns before rootlessport releases the host port, so the
+# next ``podman run`` hits "rootlessport listen tcp 0.0.0.0:$PORT: bind:
+# address already in use".
+podman rm -f -t 0 "$CONTAINER_NAME" 2>/dev/null || true
+
+# rootlessport teardown still isn't synchronous after ``podman rm -f``;
+# poll until $PORT is actually free (up to 10s) before re-running.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if ! ss -tlnH "( sport = :${PORT} )" 2>/dev/null | grep -q .; then
+    break
+  fi
+  sleep 1
+done
 
 # results/ holds session DB + per-session workspaces + artifact registry;
 # losing it drops all in-flight session state. logs/ holds the rotated
@@ -39,8 +51,12 @@ podman rm "$CONTAINER_NAME" 2>/dev/null || true
 # compliance / forensics.
 mkdir -p "$REMOTE_DIR/results" "$REMOTE_DIR/logs"
 
+# --add-host 走字面 IP 而非 host-gateway：线上 podman 较旧，不支持
+# --add-host=host.containers.internal:host-gateway（用 ``podman network
+# inspect podman`` 查实际网关，默认 10.88.0.1）。
 podman run -d \
   --name "$CONTAINER_NAME" \
+  --add-host host.containers.internal:10.88.0.1 \
   -p "$PORT:8000" \
   -v "$REMOTE_DIR/results:/app/results" \
   -v "$REMOTE_DIR/logs:/app/logs" \

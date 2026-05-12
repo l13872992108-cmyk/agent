@@ -264,4 +264,18 @@ OUTPUT_PATTERNS: tuple[tuple[str, str], ...] = (
      r"\bcsip\.(?:stages|outputs|gates)|"
      r"the\s+skill\s+manifest|"
      r"frontmatter\s+says)"),
+    # Category 10 — Skill / tool availability leak. The model narrates to
+    # the user that a *named* capability is unavailable / not loaded /
+    # missing — almost always a signal that csip's fail-loud path
+    # (``SkillNotInstalledError``) was bypassed or that the model is
+    # exposing an internal name (skill / tool / database) it shouldn't.
+    # Discriminator is the name + qualifier + unavailability claim
+    # combo; bare "skill not available" prose alone won't trigger. The
+    # optional ``is``/``was`` between qualifier and claim accommodates
+    # "X skill is unavailable" alongside the bare Chinese "X 技能不可用".
+    ("skill_unavailable_leak",
+     r"(?i)([\w-]{2,40}\s*(?:技能|skill|工具)\s*"
+     r"(?:(?:is|was)\s+)?"
+     r"(?:不可用|未加载|无法使用|"
+     r"unavailable|not\s+(?:available|loaded|installed|found)))"),
 )
