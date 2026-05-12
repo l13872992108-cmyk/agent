@@ -62,7 +62,7 @@ def ensure_symlink(src: Path, dst: Path, dry_run: bool = False) -> bool:
         return False  # 已存在且正确，跳过
 
     action = "REPLACE" if dst.exists() else "LINK"
-    logger.info("[SYMLINK] %s %s -> %s", action, dst, src)
+    logger.info("[symlink] %s %s -> %s", action, dst, src)
 
     if not dry_run:
         dst.unlink(missing_ok=True)
@@ -83,11 +83,11 @@ def generate_project(
     skills_dir = claude_dir / "skills"
 
     if dry_run:
-        logger.info("[DRY RUN] 项目: %s (%s)", project_name, project_config.get("name", ""))
+        logger.info("[dry-run] 项目: %s (%s)", project_name, project_config.get("name", ""))
     else:
         claude_dir.mkdir(parents=True, exist_ok=True)
         skills_dir.mkdir(parents=True, exist_ok=True)
-        logger.info("[PROJECT] 项目: %s (%s)", project_name, project_config.get("name", ""))
+        logger.info("[project] 项目: %s (%s)", project_name, project_config.get("name", ""))
 
     # 处理 CLAUDE.md
     claude_source = project_config.get("claude")
@@ -104,10 +104,10 @@ def generate_project(
             merged_content += f"{extra_prompt}\n"
             merged_file = project_dir / ".claude-merged.md"
             if dry_run:
-                logger.info("[MERGE] %s", merged_file)
+                logger.info("[merge] %s", merged_file)
             else:
                 merged_file.write_text(merged_content)
-                logger.info("[MERGE] %s", merged_file)
+                logger.info("[merge] %s", merged_file)
             ensure_symlink(merged_file, claude_dst, dry_run)
         else:
             ensure_symlink(claude_src_path, claude_dst, dry_run)
@@ -163,7 +163,7 @@ def regenerate_all(clean: bool = False, dry_run: bool = False, project: str | No
         logger.info("已删除 projects/: %s", projects_root)
 
     if dry_run:
-        logger.info("[DRY RUN] 将在以下路径生成项目: %s", projects_root)
+        logger.info("[dry-run] 将在以下路径生成项目: %s", projects_root)
     else:
         projects_root.mkdir(parents=True, exist_ok=True)
         logger.info("项目生成目录: %s", projects_root)

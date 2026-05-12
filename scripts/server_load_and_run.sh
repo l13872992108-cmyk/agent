@@ -24,7 +24,108 @@ IMAGE_TAG="${IMAGE_TAG:-agent-skill-platform:latest}"
 TAR_FILE="${TAR_FILE:-agent-skill-platform.tar.gz}"
 PORT="${PORT:-8000}"
 
+# --- Egress proxy (squid) configuration -------------------------------------
+# Architecture: app container has only an --internal network (no default
+# route to internet); squid is dual-homed (--internal + podman default
+# bridge) and gates all outbound traffic against deploy/squid.conf.
+#
+# SKIP_EGRESS_PROXY=1 reverts to the pre-squid topology (app on default
+# podman network, direct egress) — kept as an escape hatch for the first
+# few production cycles in case the proxy path misbehaves.
+EGRESS_NETWORK="${EGRESS_NETWORK:-skill-app-net}"
+SQUID_NAME="${SQUID_NAME:-skill-squid}"
+# Pinned to a manifest list digest (multi-arch — podman on the linux/amd64
+# server auto-resolves to the right per-platform manifest underneath).
+# Pinning by digest defends against an attacker compromising the
+# ``ubuntu/squid`` Docker Hub tag and silently shipping a tampered image.
+# To upgrade: ``docker pull ubuntu/squid:latest``, copy the "Digest:" line
+# from the output (or ``docker inspect ubuntu/squid:latest \
+# --format '{{ index .RepoDigests 0 }}'``), replace the digest below,
+# redeploy. CVE / patch cadence is now an ops-driven decision rather than
+# whatever Docker Hub's ``:latest`` happens to point at on deploy day.
+SQUID_IMAGE="${SQUID_IMAGE:-docker.io/ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029}"
+SKIP_EGRESS_PROXY="${SKIP_EGRESS_PROXY:-0}"
+
 cd "$REMOTE_DIR"
+
+if [ "$SKIP_EGRESS_PROXY" != '1' ]; then
+  SQUID_CONF="$REMOTE_DIR/deploy/squid.conf"
+  if [ ! -f "$SQUID_CONF" ]; then
+    echo "FAIL: ${SQUID_CONF} missing (uploaded by local_build_upload.sh)"
+    exit 1
+  fi
+
+  # Internal network: app has no second NIC → no default route → cannot
+  # reach internet except via squid. Re-creating an existing network errors,
+  # so guard with ``network exists``.
+  podman network exists "$EGRESS_NETWORK" \
+    || podman network create --internal "$EGRESS_NETWORK"
+
+  # Restart squid only when its config actually changed — using a content
+  # hash label avoids needless interruptions to in-flight LLM streams that
+  # would survive an app restart but die if squid bounces underneath them.
+  CONF_HASH=$(sha256sum "$SQUID_CONF" | awk '{print $1}')
+  RUNNING_HASH=$(podman inspect "$SQUID_NAME" \
+    --format '{{ index .Config.Labels "conf_hash" }}' 2>/dev/null || true)
+
+  if [ "$CONF_HASH" != "$RUNNING_HASH" ]; then
+    echo "=== (Re)start squid (conf hash changed) ==="
+    podman rm -f -t 0 "$SQUID_NAME" 2>/dev/null || true
+    # Squid is dual-homed:
+    #   - $EGRESS_NETWORK : where the app reaches it (port 3128)
+    #   - ``podman``      : default bridge, gives squid 10.88.0.1 (host)
+    #                       and a default route to the internet
+    # --add-host preserves the legacy host.containers.internal hostname so
+    # squid resolves it identically to the pre-squid app container.
+    # Hardening flags — squid is the single trust boundary for outbound
+    # traffic, so a CVE in it would pivot directly to host:9000 + the
+    # public whitelist. Mitigations:
+    #   --user proxy / UID 13      run as the proxy user from process #1
+    #                              (no setuid step → no CAP_SETUID needed)
+    #   --read-only                root FS immutable; combine with tmpfs
+    #                              for the dirs squid genuinely writes
+    #   --tmpfs ...:uid=13,gid=13  PID file (/var/run), spool dir
+    #                              (/var/spool/squid), log dir (we
+    #                              redirect to stdio but the dir must
+    #                              still exist), and /tmp
+    #   --cap-drop=ALL             squid binds 3128 (>1024, no CAP_NET_BIND
+    #                              needed) and we disabled the ICMP pinger
+    #                              in squid.conf (pinger_enable off), so
+    #                              no capability is required at runtime
+    #   --security-opt no-new-privileges
+    #                              hard cap against setuid binaries
+    #                              regaining privs
+    # Plain ``--tmpfs`` mounts use default mode 1777 (drwxrwxrwt) — proxy
+    # user can write without owning the dir. Don't add ``:uid=13,gid=13``:
+    # that option was added to podman's --tmpfs parser only in 4.7+, and
+    # we target 4.6.2 from the Kubic unstable repo (Ubuntu 22.04). On a
+    # podman 4.9+ host you can tighten to ``:uid=13,gid=13,mode=0700``.
+    SQUID_TMPFS_DIRS=(/var/run /var/spool/squid /var/log/squid /tmp)
+    SQUID_TMPFS_ARGS=()
+    for d in "${SQUID_TMPFS_DIRS[@]}"; do
+      SQUID_TMPFS_ARGS+=(--tmpfs "$d")
+    done
+
+    podman run -d --name "$SQUID_NAME" \
+      --network "$EGRESS_NETWORK" \
+      --network podman \
+      --add-host host.containers.internal:10.88.0.1 \
+      --user proxy \
+      --read-only \
+      "${SQUID_TMPFS_ARGS[@]}" \
+      --cap-drop=ALL \
+      --security-opt no-new-privileges \
+      --label "conf_hash=$CONF_HASH" \
+      --restart unless-stopped \
+      -v "$SQUID_CONF:/etc/squid/squid.conf:ro,Z" \
+      "$SQUID_IMAGE"
+    # squid takes ~1s to bind 3128 after the process starts — give it a
+    # short head-start before the app gets pointed at it.
+    sleep 2
+  else
+    echo "=== Squid: conf unchanged, reusing running container ==="
+  fi
+fi
 
 echo "=== Load image from ${TAR_FILE} ==="
 podman load < "$TAR_FILE"
@@ -33,8 +134,17 @@ echo "=== Stop and replace container ==="
 # -f -t 0: SIGKILL immediately + tear down rootlessport in one step.
 # Plain stop+rm returns before rootlessport releases the host port, so the
 # next ``podman run`` hits "rootlessport listen tcp 0.0.0.0:$PORT: bind:
-# address already in use".
-podman rm -f -t 0 "$CONTAINER_NAME" 2>/dev/null || true
+# address already in use". The ``-t`` flag on ``rm`` requires podman >= 4.0
+# — Ubuntu 22.04 default (3.4.4) rejects it.
+#
+# Guard with ``container exists`` so the rm only runs when there's something
+# to remove — that way any rm failure (storage lock, permission, etc.) is
+# a real error and we let it surface instead of swallowing stderr with
+# ``2>/dev/null || true``, which has bitten us before by hiding the cause
+# of "name already in use" errors from the next ``podman run``.
+if podman container exists "$CONTAINER_NAME"; then
+  podman rm -f -t 0 "$CONTAINER_NAME"
+fi
 
 # rootlessport teardown still isn't synchronous after ``podman rm -f``;
 # poll until $PORT is actually free (up to 10s) before re-running.
@@ -51,12 +161,27 @@ done
 # compliance / forensics.
 mkdir -p "$REMOTE_DIR/results" "$REMOTE_DIR/logs"
 
-# --add-host 走字面 IP 而非 host-gateway：线上 podman 较旧，不支持
-# --add-host=host.containers.internal:host-gateway（用 ``podman network
-# inspect podman`` 查实际网关，默认 10.88.0.1）。
+# Build podman run args based on egress-proxy mode:
+#   - default (SKIP_EGRESS_PROXY!=1) : only --internal network, all egress
+#     forced through squid via HTTP_PROXY/HTTPS_PROXY. NO_PROXY only covers
+#     loopback + the squid hostname itself; host.containers.internal is NOT
+#     in NO_PROXY because we want host:9000 traffic to also pass squid.
+#   - escape hatch (SKIP_EGRESS_PROXY=1) : pre-squid topology with the legacy
+#     --add-host pointing at the default bridge gateway. Kept so a misbehaving
+#     squid path doesn't trap operators with no rollback.
+APP_NET_ARGS=()
+if [ "$SKIP_EGRESS_PROXY" = '1' ]; then
+  APP_NET_ARGS+=(--add-host "host.containers.internal:10.88.0.1")
+else
+  APP_NET_ARGS+=(--network "$EGRESS_NETWORK")
+  APP_NET_ARGS+=(-e "HTTP_PROXY=http://${SQUID_NAME}:3128")
+  APP_NET_ARGS+=(-e "HTTPS_PROXY=http://${SQUID_NAME}:3128")
+  APP_NET_ARGS+=(-e "NO_PROXY=localhost,127.0.0.1,${SQUID_NAME}")
+fi
+
 podman run -d \
   --name "$CONTAINER_NAME" \
-  --add-host host.containers.internal:10.88.0.1 \
+  "${APP_NET_ARGS[@]}" \
   -p "$PORT:8000" \
   -v "$REMOTE_DIR/results:/app/results" \
   -v "$REMOTE_DIR/logs:/app/logs" \
@@ -87,11 +212,13 @@ echo "Container status:    running"
 
 # /health bypasses auth (BearerTokenMiddleware._BYPASS_PATHS) so the probe
 # works even without API_AUTH_TOKEN set in the curl call.
+HEALTH_PASS=0
 for i in $(seq 1 "$HEALTH_TIMEOUT_SECS"); do
   HTTP=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:${PORT}/health" || true)
   if [ "$HTTP" = '200' ]; then
     echo "Health check:        PASS (HTTP 200) after ${i}s"
-    exit 0
+    HEALTH_PASS=1
+    break
   fi
   # Surface that we're still waiting every 5s so operators don't think
   # the script is hung.
@@ -105,3 +232,61 @@ for i in $(seq 1 "$HEALTH_TIMEOUT_SECS"); do
   fi
   sleep 1
 done
+
+if [ "$HEALTH_PASS" != '1' ]; then
+  echo 'FAIL: health loop exited without success'
+  exit 1
+fi
+
+# --- Egress proxy self-check (skip when proxy bypass is opted in) -----------
+# Confirms two invariants on every deploy:
+#   1. Whitelisted domains are reachable through squid (non-000 response).
+#   2. Non-whitelisted public domains are denied (squid returns 403).
+# Catches the silent-bypass class of bugs where HTTPS_PROXY isn't honored
+# by some HTTP client in the stack — without this probe a regression would
+# go unnoticed until a real exfil attempt.
+if [ "$SKIP_EGRESS_PROXY" != '1' ]; then
+  echo ''
+  echo '=== Egress proxy self-check ==='
+
+  # HTTPS via proxy uses CONNECT — when squid denies CONNECT, the probe
+  # reports 000 (no HTTP transaction completed) even though squid returned
+  # 403. To get a stable 403 readout for the deny case, probe with plain
+  # http:// — squid then returns 403 in-band. The whitelist probe still
+  # uses https:// because we want to confirm CONNECT tunneling end-to-end,
+  # not just GET via proxy.
+  #
+  # The app image is python:3.12-slim and doesn't ship curl, so we drive
+  # the probe from inside the container via stdlib urllib.request — it
+  # honors HTTP_PROXY/HTTPS_PROXY env exactly like curl does. urllib
+  # raises HTTPError for non-2xx responses, which we map back to the
+  # status code; any other exception (connection refused, CONNECT tunnel
+  # denied, DNS failure) prints 000.
+  PROBE_PY='import urllib.request, urllib.error, sys
+url = sys.argv[1]
+try:
+    r = urllib.request.urlopen(url, timeout=8)
+    print(r.status)
+except urllib.error.HTTPError as e:
+    print(e.code)
+except Exception:
+    print("000")
+'
+  ALLOWED=$(podman exec "$CONTAINER_NAME" \
+    python3 -c "$PROBE_PY" "https://api.anthropic.com/v1/" 2>/dev/null || echo '000')
+  BLOCKED=$(podman exec "$CONTAINER_NAME" \
+    python3 -c "$PROBE_PY" "http://example.com/" 2>/dev/null || echo '000')
+
+  echo "  whitelist (https://api.anthropic.com): HTTP ${ALLOWED}  (expect non-000)"
+  echo "  blocked   (http://example.com):        HTTP ${BLOCKED}  (expect 403)"
+
+  if [ "$ALLOWED" = '000' ] || [ "$BLOCKED" != '403' ]; then
+    echo 'FAIL: egress proxy not enforcing expected policy'
+    echo '--- squid logs (tail) ---'
+    podman logs --tail 30 "$SQUID_NAME" 2>/dev/null || true
+    exit 1
+  fi
+  echo 'Egress proxy:        PASS'
+fi
+
+exit 0

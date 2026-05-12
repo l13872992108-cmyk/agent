@@ -1,169 +1,264 @@
-# 部署建议
+# 部署操作手册
 
-部署侧的安全 / 网络约束。代码层的安全机制在 `CLAUDE.md` "Security" 段，本文只覆盖**部署 ops 必须做的事**。
+单机 rootless podman 部署的操作指南。**为什么是这套设计 / 数据流 / 已知缺口** 见 [`DEPLOY-topology.md`](DEPLOY-topology.md)。
+
+部署链路：
+
+```
+本地: scripts/local_build_upload.sh    （buildx + scp）
+       │
+       ▼
+服务器: scripts/server_load_and_run.sh  （podman load + 启 squid + 启 app + 自检）
+```
+
+`squid` 是 egress proxy，强制所有出网走白名单——所以**新增 skill 带 HTTP 调用时，必须先更新白名单，否则部署后该调用会被静默拒绝（squid 返回 403）**。
 
 ---
 
-## 1. 出口流量管控（egress allowlist）
+## 服务器前置（首次部署）
 
-### 1.1 项目代码做了什么 / 没做什么
+第一次给一台 **Ubuntu 22.04 + rootless podman** 的服务器部署，先确认两件事，否则首跑 `server_load_and_run.sh` 会在拉 squid 镜像或起容器时卡住。
 
-代码层的 `hook_block_ssrf`（`src/security/guard.py`）是**黑名单制**：
+### docker.io 可达（拉 squid 镜像）
 
-| 目标 | hook 行为 |
-|------|----------|
-| 内网 IP（RFC 1918 / loopback / link-local / multicast / unspecified / reserved） | ❌ deny |
-| 已知容器 / 元数据 hostname（`localhost` / GCP IMDS / Docker / k8s service DNS） | ❌ deny |
-| 任意公网 IP / 公网 hostname | ✅ allow（**不查 DNS、不验证域名归属**） |
-| 平台自身的 Python httpx 调用（`api/chat/summary.py`、`mcp_servers/online_search.py`） | hook **完全看不到**——只跑在 LLM 工具调用前，内部 HTTP 走自己的路 |
+`server_load_and_run.sh` 会 `podman pull docker.io/ubuntu/squid@sha256:...`。如果服务器到 `docker.io` 不通（典型症状：`dial tcp ...:443: i/o timeout`），配一个镜像源——镜像源会回源 docker.io 抓同一份内容，digest pin **不破**（digest 是内容哈希，镜像源服务的内容一致，digest 就一致）：
 
-**结论**：
+```bash
+mkdir -p ~/.config/containers
+cat > ~/.config/containers/registries.conf <<'EOF'
+unqualified-search-registries = ["docker.io"]
 
-- 防 LLM 被诱导打内网（SSRF / 元数据服务窃取）—— **代码已挡死**。
-- 防 LLM 联网时只能去白名单域名（反 exfil） —— **代码不管**，部署层做。
-- 防 DNS rebinding（公网域名解析到 `10.x.x.x`）—— **代码挡不住**（不解析 DNS），部署层兜底。
+[[registry]]
+prefix = "docker.io"
+location = "docker.io"
 
-### 1.2 业务实际需要的出口（最小白名单）
+[[registry.mirror]]
+location = "docker.m.daocloud.io"
+EOF
+```
 
-| 目标域名 | 用途 | 来源 |
+可换的镜像源（任选其一，写在 `[[registry.mirror]].location` 里）：
+
+| 镜像源 | URL |
+|---|---|
+| DaoCloud | `docker.m.daocloud.io` |
+| dockerproxy.cn | `dockerproxy.cn` |
+| docker.1ms.run | `docker.1ms.run` |
+| 中科院软件所 | `mirror.iscas.ac.cn` |
+
+如果你不信任公共镜像源（怕中间人、怕镜像源跑路），改走"本机 skopeo 拉成 OCI 归档 → scp → server skopeo 灌入存储"——OCI 归档保留 manifest digest，digest pin 仍然成立；`docker save | docker load` 不保留 digest，不能走那条路。
+
+### podman 版本要求：≥ 4.0（必须）
+
+**Ubuntu 22.04 默认的 podman 3.4.4 跑不起来**。这个组合上累计有 5 处不兼容（`podman rm -t` 不识别、`--tmpfs uid=` 拒绝、CNI conflist 版本错位、`--internal` 网络拒绝 dnsname plugin、`podman run` 多 `--network` 只认最后一个），更致命的是 rootless 多容器自建 CNI 网络依赖一个叫 `rootless-cni-infra` 的辅助容器，**它的镜像（`quay.io/libpod/rootless-cni-infra:3`）已经从 quay.io 退役**——导致 podman 静默退化到每容器独立 slirp4netns，inter-container 流量根本不通。这条没法 workaround，必须升级。
+
+#### 升级到 podman 4.x（Kubic libcontainers unstable repo）
+
+OBS unstable repo 维护 Ubuntu 22.04 的 podman 4.x + netavark + aardvark-dns。"unstable" 是 OBS 命名习惯（= latest），不是字面意义的不稳定：
+
+```bash
+# 1. 加 repo
+sudo mkdir -p /etc/apt/keyrings
+curl -fsSL https://download.opensuse.org/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_22.04/Release.key \
+  | sudo gpg --dearmor -o /etc/apt/keyrings/devel_kubic_libcontainers_unstable.gpg
+echo "deb [signed-by=/etc/apt/keyrings/devel_kubic_libcontainers_unstable.gpg] https://download.opensuse.org/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_22.04/ /" \
+  | sudo tee /etc/apt/sources.list.d/devel-kubic-libcontainers-unstable.list
+
+# 2. apt update + 升级 podman / 装 netavark / aardvark-dns
+sudo apt update
+sudo apt install -y podman netavark aardvark-dns
+
+# 3. 切 network backend 到 netavark（runtime 用户的 containers.conf；这里假设是 ``platform``）
+sudo -iu platform bash -c '
+  mkdir -p ~/.config/containers
+  printf "\n[network]\nnetwork_backend = \"netavark\"\n" >> ~/.config/containers/containers.conf
+'
+
+# 4. 清掉 CNI 时代的容器 / 网络 / 镜像残留（reset 会清掉所有 image / container / volume，所以要重新 podman load）
+sudo -iu platform bash -c 'yes | podman system reset'
+
+# 5. 重新走部署链路：local_build_upload.sh + server_load_and_run.sh
+```
+
+升级后会拿到 podman 4.6.2 + netavark 1.3.0 + aardvark-dns 1.6.0（截至 2026-05），容器名 DNS、`--internal` 网络多容器互通、`--cap-drop=ALL` + `--user proxy` 严格 hardening 全部原生工作。
+
+> **Ubuntu 24.04 默认就带 podman 4.9.x**——新部署的服务器优先选 24.04，省掉这一步。
+
+---
+
+## 1. 白名单（更新频率最高）
+
+### 1.1 当前清单
+
+| 目标 | 用途 | 来源 |
 |---------|------|-----|
-| `api.anthropic.com` | 主 LLM | `claude-agent-sdk` |
-| `${ANTHROPIC_BASE_URL 域名}` | 自定义 LLM 网关（如果用） | env var |
-| `api.minimaxi.com` | 备用摘要模型（`SUMMARY_MODEL` 走 minimax 时） | `api/chat/summary.py` |
-| `dashscope.aliyuncs.com` | 阿里百炼联网搜索后端 | `mcp_servers/online_search.py` |
-| `www.bing.com` | 联网搜索 fallback（百炼解析失败时降级） | `mcp_servers/online_search.py` |
-| `${YSINSIGHT_KNOWLEDGE_QA_URL 域名}` | YS 知识库（如果配置该 MCP） | `mcp_servers/knowledge_qa.py` |
+| `api.anthropic.com` | 主 LLM | `claude-agent-sdk` bundled CLI |
+| `api.minimaxi.com` | 备用摘要模型（`SUMMARY_MODEL=minimax` 时）| `src/api/chat/summary.py` |
+| `dashscope.aliyuncs.com` | 阿里百炼联网搜索后端 | `src/mcp_servers/online_search.py` |
+| `host.containers.internal:9000` | YS 知识库（同宿主机部署）| `src/mcp_servers/knowledge_qa.py`，`.env: YSINSIGHT_KNOWLEDGE_QA_URL` |
 
-未来加新 skill 如果发起 HTTP 请求（比如 Python 子进程里 `import httpx`），**bash policy 拦不住、SSRF hook 看不见**——只能靠出口防火墙。新增 skill 时按需加进白名单。
+> **注**：`online_search.py` 还实现了 `www.bing.com` 作为 dashscope 失败时的 fallback；当前 `deploy/squid.conf` 中已注释（attack surface trade-off）。需要恢复 fallback resilience → 取消那行注释 + 在本表追加一行。
 
-### 1.3 推荐姿势：Egress proxy（Squid）
+### 1.2 加一个新域名
 
-应用层代理是最稳的方案——能看到 SNI / Host header，能挡 DNS rebinding，配置按域名而不是 IP（IP 段会变）。
+1. 编辑 `deploy/squid.conf`，在 `public_whitelist` 段追加：
 
-`docker-compose.yml` 片段：
+   ```
+   acl public_whitelist dstdomain your-new-host.example
+   ```
 
-```yaml
-services:
-  squid:
-    image: ubuntu/squid:latest
-    volumes:
-      - ./deploy/squid.conf:/etc/squid/squid.conf:ro
-    networks: [egress]
+   **必须精确匹配**——别用通配 `.example.com`，typo-squat（`example.com.evil.example`）后缀匹配会命中。
 
-  agent-skill-platform:
-    build: .
-    environment:
-      HTTP_PROXY: http://squid:3128
-      HTTPS_PROXY: http://squid:3128
-      NO_PROXY: localhost,127.0.0.1
-    networks: [egress]
-    depends_on: [squid]
+2. 在本文 §1.1 表格追加一行（来源列要指向具体的源文件）。
+3. 走 [§2 完整部署](#2-完整部署流程) 即可，conf hash 变化会自动触发 squid 重启。
 
-networks:
-  egress: {}
-```
+### 1.3 加一个新的宿主机端口
 
-`deploy/squid.conf` 最小白名单：
+如果新的宿主机服务监听非 9000 端口：
 
-```conf
-acl SSL_ports port 443
-acl Safe_ports port 80 443
-acl CONNECT method CONNECT
+1. `deploy/squid.conf` 的 `Safe_ports` 加上新端口
+2. 把 `acl host_port_9000 port 9000` 改成 `acl host_ports port 9000 NEW`（注意 ACL 名换了的话，下面 `http_access allow host_internal host_ports` 也要同步）
 
-acl whitelist dstdomain api.anthropic.com api.minimaxi.com
-acl whitelist dstdomain dashscope.aliyuncs.com www.bing.com
-acl whitelist dstdomain .your-ysinsight-domain.example  # 替换成你自己的域名
+---
 
-http_access deny !Safe_ports
-http_access deny CONNECT !SSL_ports
-http_access allow whitelist
-http_access deny all
-
-http_port 3128
-```
-
-> Anthropic SDK / httpx 都尊重 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量，不需要改代码。
-
-### 1.4 Kubernetes NetworkPolicy
-
-NetworkPolicy 不支持按域名白名单（只能 CIDR / Pod selector），所以这层只解决**绝对不能进内网**，按域名管还是得叠加 1.3 的 squid 或 Istio egress gateway。
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: agent-skill-platform-egress
-spec:
-  podSelector:
-    matchLabels: { app: agent-skill-platform }
-  policyTypes: [Egress]
-  egress:
-    # DNS 必须开（否则啥也访问不了）—— 但只准 kube-dns
-    - to:
-        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
-          podSelector: { matchLabels: { k8s-app: kube-dns } }
-      ports:
-        - { protocol: UDP, port: 53 }
-    # 业务出口：拒绝所有 RFC 1918 / 元数据段
-    - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              - 10.0.0.0/8
-              - 172.16.0.0/12
-              - 192.168.0.0/16
-              - 169.254.0.0/16
-              - 127.0.0.0/8
-      ports:
-        - { protocol: TCP, port: 443 }
-```
-
-### 1.5 裸机 / VM iptables 兜底
-
-不上容器 / 不上代理时，最低限度：
+## 2. 完整部署流程
 
 ```bash
-# 假设业务进程 uid=2000
-APP_UID=2000
+# === 本地 ===
+./scripts/local_build_upload.sh
+# 这一步会 buildx + scp 镜像 + scp deploy/squid.conf 到服务器
 
-# 1. 内网全 deny（防 SSRF / 元数据服务）
-iptables -A OUTPUT -m owner --uid-owner $APP_UID \
-  -d 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,127.0.0.0/8 \
-  -j REJECT
-
-# 2. DNS 只准走可信解析器
-iptables -A OUTPUT -m owner --uid-owner $APP_UID -p udp --dport 53 -d 8.8.8.8 -j ACCEPT
-iptables -A OUTPUT -m owner --uid-owner $APP_UID -p udp --dport 53 -j REJECT
-
-# 3. 公网 80 / 443 走 squid（IP 替换成实际值）
-iptables -A OUTPUT -m owner --uid-owner $APP_UID -p tcp --dport 443 -d <SQUID_IP> -j ACCEPT
-iptables -A OUTPUT -m owner --uid-owner $APP_UID -p tcp --dport 443 -j REJECT
-iptables -A OUTPUT -m owner --uid-owner $APP_UID -p tcp --dport 80  -j REJECT
+# === 服务器 ===
+ssh ${REMOTE_HOST}
+cd ${REMOTE_DIR}
+bash ./server_load_and_run.sh
 ```
 
-注意 iptables 看到的是 IP 不是域名，按域名管必须叠加 squid。
+`server_load_and_run.sh` 自动跑：
 
-### 1.6 验证
+1. Squid：`conf hash` 没变就复用；变了才 `rm -f` + 重启
+2. App：tear down 旧容器，重启接代理
+3. Health check：`/health` 必须 200
+4. Egress 自检：
+   - `https://api.anthropic.com` 非 000（白名单 CONNECT 通）
+   - `http://example.com` 必须 403（非白名单被 squid 拒）
 
-部署完跑一次冒烟，确认白名单是否如预期：
+任一失败 → `exit 1`，最后会自动 dump `podman logs --tail 30 skill-squid` 给你排查。
 
-```bash
-# 这条应该 200（公网 + 白名单）
-curl -x http://squid:3128 https://api.anthropic.com/v1/health
+成功标志（末尾输出）：
 
-# 这条应该 403 (未白名单)
-curl -x http://squid:3128 https://example.com/
-
-# 这条应该 connection refused（直连内网）
-curl --connect-timeout 3 http://169.254.169.254/latest/meta-data/
+```
+whitelist (https://api.anthropic.com): HTTP 401   (expect non-000)
+blocked   (http://example.com):        HTTP 403   (expect 403)
+Egress proxy:        PASS
 ```
 
 ---
 
-## 2. 常见坑
+## 3. 自检失败：症状 → 原因 → 排查
 
-1. **HTTPS 不让 L4 防火墙看清目标**——iptables 只看到 IP，按域名管必须在应用层做（squid / Envoy / Istio）。
-2. **DNS 不限制 = 白配**——攻击者把恶意域名 A 记录指到 `10.0.0.5`，DNS 一返回应用就直连内网。要么绑定可信 resolver，要么靠 L3 拒绝 RFC 1918（项目目前的姿势，依赖部署层）。
-3. **dev / CI 跑 `RUN_INTEGRATION=1` 时没有 L3 隔离**——集成测试会真的访问外网，确认 dev 机不暴露内网服务（特别是 `169.254.169.254`）。生产路径之前先确认出口规则已就位。
-4. **Anthropic SDK 旧版可能不读 `HTTPS_PROXY`**——验证一下 SDK 版本，`>=0.1.54` 走 `httpx.AsyncClient` 默认尊重 env。如有问题在 client 里显式传 `http_client=httpx.Client(proxy=...)`。
-5. **白名单会随 skill 增加而变**——新增 skill 如果带 HTTP 调用脚本，**必须同步更新本文档 1.2 节** + 部署侧白名单。
+| 自检失败现象 | 可能原因 | 排查命令 |
+|---|---|---|
+| `whitelist HTTP 000` | squid 没起来 / 网络没拉通 | `podman ps --filter name=skill-squid` `podman logs skill-squid` |
+| `whitelist HTTP 403` | 域名拼写错了 / squid.conf 没更新 | `podman exec skill-squid grep dstdomain /etc/squid/squid.conf` |
+| `blocked HTTP 000` | app 没走 proxy（HTTPS_PROXY 没生效） | `podman exec agent-skill-platform env \| grep -i proxy` |
+| `blocked HTTP 200` | squid ACL 顺序错了 / 没 `deny all` | `podman exec skill-squid cat /etc/squid/squid.conf` |
+| Health check FAIL | app 启动失败 | `podman logs --tail 80 agent-skill-platform` |
+
+---
+
+## 4. 回滚 / 逃生口
+
+如果 squid 路径出问题需要紧急回滚到旧架构：
+
+```bash
+SKIP_EGRESS_PROXY=1 bash ./server_load_and_run.sh
+```
+
+效果：app 重新挂回 podman 默认网络 + `--add-host`，直接出公网，不经 squid。squid 容器保留不动。
+
+**仅用作紧急回滚**——切回之后 in-band 防御缺位，攻击面回到 squid 上线之前的状态。问题修好后立刻：
+
+```bash
+unset SKIP_EGRESS_PROXY
+bash ./server_load_and_run.sh
+```
+
+---
+
+## 5. 升级 squid 镜像（digest pin）
+
+`server_load_and_run.sh` 把 `SQUID_IMAGE` 固定到了具体的 manifest list digest，**不会被动 follow `:latest`**——这是有意的：CVE / patch 升级时机由 ops 决定，不被 Docker Hub 哪天偷偷换 tag 牵着走。
+
+升级步骤：
+
+```bash
+# 1. 本地拉一次 latest，拿到新 digest（任何 arch 都行，manifest list digest 跨平台 portable）
+docker pull ubuntu/squid:latest
+docker inspect ubuntu/squid:latest --format '{{ index .RepoDigests 0 }}'
+# 输出: ubuntu/squid@sha256:NEW_DIGEST
+
+# 2. 编辑 scripts/server_load_and_run.sh 的 SQUID_IMAGE 默认值
+#    把旧 sha256:... 替换成新的
+
+# 3. 上传 + 重新部署
+./scripts/local_build_upload.sh
+ssh ${REMOTE_HOST} bash ${REMOTE_DIR}/server_load_and_run.sh
+# 注意：digest 变化等同于 conf hash 变化的效果——squid 容器会被 rm -f 后重启
+```
+
+**紧急 CVE 临时绕过**（不修改脚本，单次 override）：
+
+```bash
+SQUID_IMAGE='docker.io/ubuntu/squid@sha256:HOTFIX_DIGEST' \
+  bash ${REMOTE_DIR}/server_load_and_run.sh
+```
+
+事后必须把修复 digest 写回脚本——否则下次部署又回到旧版本。
+
+---
+
+## 6. 手动验证（不依赖 server_load_and_run.sh 的自检）
+
+需要 debug 时直接在服务器跑：
+
+```bash
+# 1. squid 在不在跑
+podman ps --filter name=skill-squid
+
+# 2. app 容器的网络挂载（最硬的"是否走代理路径"判据——比 env 强，因为
+#    env 是可设但可被代码忽略，network 是 podman 视角的事实）
+podman inspect agent-skill-platform --format '{{.NetworkSettings.Networks}}'
+# 新路径期望: map[skill-app-net:{...}]                    ← 只挂 internal 网络
+# 老路径期望: map[podman:{...}]                           ← SKIP_EGRESS_PROXY=1 时
+
+# 3. app 容器环境变量是否注入
+podman exec agent-skill-platform env | grep -i proxy
+# 期望 HTTP_PROXY / HTTPS_PROXY = http://skill-squid:3128
+
+# 4. 白名单 / 非白名单 / 内网兜底
+podman exec agent-skill-platform curl -sS -o /dev/null -w 'HTTP %{http_code}\n' \
+  https://api.anthropic.com/v1/        # 期望 非 000
+podman exec agent-skill-platform curl -sS -o /dev/null -w 'HTTP %{http_code}\n' \
+  http://example.com/                  # 期望 HTTP 403
+podman exec agent-skill-platform curl --max-time 3 -sS -o /dev/null -w 'HTTP %{http_code}\n' \
+  http://169.254.169.254/              # 期望 HTTP 000（DNS+路由双重失败）
+
+# 5. squid log
+podman logs --tail 20 skill-squid
+# TCP_TUNNEL/200 = 白名单 CONNECT 通；TCP_DENIED/403 = 非白名单被拒
+
+# 6. 内核视角的路由表（终极事实）
+podman exec agent-skill-platform ip route
+# 新路径期望: 只有 "10.89.0.0/16 dev eth0 ..." 一行，没有 default
+# 老路径期望: 第一行是 "default via 10.88.0.1 dev eth0"
+```
+
+---
+
+## 7. 常见坑
+
+1. **改 `squid.conf` 必须重新走 `local_build_upload.sh`**——它通过 scp 到服务器，再由 `server_load_and_run.sh` 的 hash 比对触发重启。不能在服务器直接改文件——下次部署会被覆盖。
+2. **dev / CI 不走 squid**——本地 `uvicorn` 是直连公网；只有 `server_load_and_run.sh` 链路上才有白名单。生产上线前必须在 staging 完整跑一次。
+3. **白名单按域名精确匹配**：当前 `dstdomain api.anthropic.com` 不含子域。若上游某天改走 `console.anthropic.com` 类子域，需要显式列子域，或换成 `.anthropic.com` 通配（dstdomain 是后缀匹配，前导点是安全的）。**别用 `anthropic.com` 这种无点形式**——会被 typo-squat。
+4. **`SKIP_EGRESS_PROXY=1` 切回去后立刻切回来**——别在生产留着这个 env 不管。

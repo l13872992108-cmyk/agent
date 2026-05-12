@@ -48,6 +48,11 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             ),
         )
 
+        # Trace the three-way decision so client retries (network reconnect /
+        # idempotent retry) are observable. ``attach`` means we hooked onto
+        # an already-running task — useful for debugging "user clicked send
+        # twice, why is the second one fast".
+        log.info("[inflight-verdict] verdict=%s prompt_fp=%s", verdict, prompt_fp[:8])
         if verdict == "conflict":
             log.warning("[chat] in-flight conflict — different prompt for active session")
             raise http_error(
@@ -64,7 +69,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         except PromptInjectionError as exc:
             raise http_error(request_id, 400, str(exc)) from exc
         except Exception as exc:
-            log.exception("[REQ %s] unhandled", request_id)
+            log.exception("[unhandled-exception] chat endpoint")
             raise http_error(request_id, 500, str(exc)) from exc
         return to_chat_response(result)
 
@@ -94,6 +99,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             lambda: _kick_off_continue(session_id, req.feedback),
         )
 
+        log.info("[inflight-verdict] verdict=%s prompt_fp=%s", verdict, prompt_fp[:8])
         if verdict == "conflict":
             log.warning("[continue] in-flight conflict — different prompt for active session")
             raise http_error(

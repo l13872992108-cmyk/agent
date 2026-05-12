@@ -108,7 +108,13 @@ def get_logger(name: str) -> _ContextAdapter:
 # ---------------------------------------------------------------------------
 
 def timed(label: str) -> Callable:
-    """Decorator: log start + duration of a function (sync or async)."""
+    """Decorator: log start + duration of a function (sync or async).
+
+    Also records the duration into the active
+    :mod:`_request_timing` accumulator (silent no-op outside a request
+    scope), so the boundary's ``[request-summary]`` line auto-aggregates
+    every ``@timed`` stage without explicit per-call wiring.
+    """
 
     def decorator(fn: Callable) -> Callable:
         log = get_logger(fn.__module__)
@@ -123,6 +129,7 @@ def timed(label: str) -> Callable:
                 finally:
                     dur_ms = (time.monotonic() - start) * 1000
                     log.info("[%s] end duration_ms=%.0f", label, dur_ms)
+                    _record_stage_safe(label, dur_ms)
             return async_wrapper
 
         @wraps(fn)
@@ -134,6 +141,7 @@ def timed(label: str) -> Callable:
             finally:
                 dur_ms = (time.monotonic() - start) * 1000
                 log.info("[%s] end duration_ms=%.0f", label, dur_ms)
+                _record_stage_safe(label, dur_ms)
         return sync_wrapper
 
     return decorator
@@ -141,7 +149,11 @@ def timed(label: str) -> Callable:
 
 @contextmanager
 def timing(label: str, *, logger_name: Optional[str] = None) -> Iterator[None]:
-    """Inline timing for blocks that aren't naturally a function."""
+    """Inline timing for blocks that aren't naturally a function.
+
+    Also feeds the active :mod:`_request_timing` accumulator so the
+    ``[request-summary]`` line picks up the stage automatically.
+    """
     log = get_logger(logger_name or __name__)
     start = time.monotonic()
     log.info("[%s] start", label)
@@ -150,6 +162,17 @@ def timing(label: str, *, logger_name: Optional[str] = None) -> Iterator[None]:
     finally:
         dur_ms = (time.monotonic() - start) * 1000
         log.info("[%s] end duration_ms=%.0f", label, dur_ms)
+        _record_stage_safe(label, dur_ms)
+
+
+def _record_stage_safe(label: str, duration_ms: float) -> None:
+    """Forward to :func:`_request_timing.record_stage`, swallowing import
+    races (e.g. during interpreter teardown) so logging never raises."""
+    try:
+        from _request_timing import record_stage
+        record_stage(label, duration_ms)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------

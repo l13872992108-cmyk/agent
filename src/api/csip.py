@@ -361,7 +361,7 @@ def parse_skill_outputs(frontmatter: dict) -> list[OutputSpec]:
         try:
             parsed.append(OutputSpec.model_validate(entry))
         except ValidationError as exc:
-            logger.warning("[csip outputs] skipping invalid entry %r: %s", entry, exc)
+            logger.warning("[csip-outputs] skipping invalid entry %r: %s", entry, exc)
     return parsed
 
 
@@ -382,7 +382,7 @@ def _normalize_gate(gate) -> Optional[dict]:
         kind = gate.get("kind") or GATE_KIND_DEFAULT
         if kind not in GATE_KINDS:
             logger.warning(
-                "[CSIP frontmatter] gate %s has unknown kind=%r — defaulting to %s",
+                "[csip-frontmatter] gate %s has unknown kind=%r — defaulting to %s",
                 gate_id, kind, GATE_KIND_DEFAULT,
             )
             kind = GATE_KIND_DEFAULT
@@ -391,7 +391,7 @@ def _normalize_gate(gate) -> Optional[dict]:
             "label": gate.get("label", gate_id),
             "kind": kind,
         }
-    logger.warning("[CSIP frontmatter] unrecognised gate shape: %r", gate)
+    logger.warning("[csip-frontmatter] unrecognised gate shape: %r", gate)
     return None
 
 

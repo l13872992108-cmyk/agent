@@ -13,6 +13,8 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 
 ## Security（阻断，不询问）
 
+> 完整安全总览（防御分层 / 防线清单 / 间接注入专题 / checklist / 应急响应）见 [`docs/92.security.md`](docs/92.security.md)。本段是改代码时必须遵守的不变量摘要。
+
 阻断类（`_safe_blocking` 包装：异常 → fail-closed deny）：
 
 - `permission_mode=dontAsk` + `allowed_tools` — 白名单外工具静默拒绝
@@ -23,11 +25,13 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - `max_turns=_MAX_TURNS`（默认 50，env `MAX_TURNS` 覆盖）— 防止无限循环；累计跨 `/chat` `/continue`，resume 不重置
 - HTTP `BodySizeLimitMiddleware` — 请求 body > `API_MAX_BODY_BYTES`（默认 1 MiB）→ 413
 - HTTP `GlobalConcurrencyMiddleware` — 进程内并发 ≥ `API_GLOBAL_CONCURRENCY`（默认 32）→ 429 + `Retry-After`；`/health` 绕过
+- `api/app.py:_verify_production_config` — 启动期 sanity，`STRICT_PRODUCTION_CHECK=1` 时缺 `API_AUTH_TOKEN` / `CORS_ALLOWED_ORIGINS` 即 `raise`，强制 misconfig 在 deploy 阶段炸而非 runtime 静默放行；默认 unset 保留 dev 宽松行为
+- `config.py:_verify_hook_registry` — 每次 `_build_options()` 按 `_EXPECTED_HOOK_REGISTRY` 校验所有期望 hook 都注册了，缺一即 `raise`。匹配按 `__name__` 子串以容忍 factory wrapper 命名（如 `hook_protect_sensitive_files_for_workspace` 满足 `protect_sensitive` 要求）；新增 / 重命名 hook 时必须同步更新 `_EXPECTED_HOOK_REGISTRY`
 
 观察告警类（`_safe_observation` 包装：异常 → fail-soft，记 audit）：
 
-- `hook_scan_tool_response` — PostToolUse 对外部工具（WebFetch / WebSearch / `mcp__*`）**每次都注入** `[boundary] additionalContext`（系统 prompt 锚点会随多轮工具调用漂移，需就近 reanchor）；命中 `INJECTION_KEYWORDS_REJECT` 时升级为告警 boundary + `systemMessage`；WebFetch/WebSearch 响应 > 10 KB 追加 `[boundary-web]` 提示模型抽取事实
-- `hook_detect_injection` — 用户 prompt 关键词扫描
+- `hook_scan_tool_response` — PostToolUse 对外部工具（WebFetch / WebSearch / **Bash** / `mcp__*`）**每次都注入** `[boundary] additionalContext`（系统 prompt 锚点会随多轮工具调用漂移，需就近 reanchor）；命中 `INJECTION_KEYWORDS_REJECT` 时升级为告警 boundary + `systemMessage`；WebFetch/WebSearch 响应 > 10 KB 追加 `[boundary-web]` 提示模型抽取事实。Bash 算外部因为 stdout 内容由子进程决定（`git log` / `cat user_file` / `curl` 回显都源自不可控来源）；Read 不在内因为读的是 skill 自己 workspace 内的文件
+- `hook_detect_injection` — UserPromptSubmit 双层扫描：`INJECTION_KEYWORDS_LOG` 命中 audit-only（`INJECTION_ATTEMPT`），`INJECTION_KEYWORDS_REJECT` 命中返回顶层 `decision: "block"` 阻断 prompt + audit `INJECTION_REJECTED source=hook`。是新加端点 / 字段忘了调 `check_prompt_injection` 的 universal backstop；decorator 保留 `_safe_observation` —— hook 自身异常 fail-soft 不阻断（不让 hook bug 把整个平台搞挂），主防御仍是 runner 显式调用的 `check_prompt_injection`
 - `sanitize_text()` — 输出路径清洗，覆盖 `repo_root/`、`/Users/<u>/`、`/home/<u>/`、`~/`、`/etc/`、`/var/`、`/private/`、容器内 `/app/`；额外覆盖 `mcp__<server>__<tool>` 字面（SDK 注册 MCP 工具时模型可见的内部名）→ `[内部工具]`，命中走 `_redact_mcp_tool` callback 同步吐 `OUTPUT_PATTERN_HIT source=sanitize patterns=['mcp_tool_name_leak']` 到 audit logger
 - `scan_output_patterns()` — 出口 11 类 regex 扫描（system prompt 泄漏 / 声称已执行危险动作 zh+en / 角色切换 zh+en / 注入回声 / `<system>` 标签泄漏 / 配置披露 / skill_manifest_leak / **skill_unavailable_leak**——模型对用户说"<X> 技能不可用" / "X skill unavailable"，通常是 csip 的 `SkillNotInstalledError` fail-loud 被绕过 或暴露了内部 skill / tool / 数据库名 / **mcp_tool_name_leak**——模型把 SDK 注册的 `mcp__<server>__<tool>` 字面塞进 user-visible 文本当伪 citation；Cat 11 的实际 redact + audit 由 `sanitize_text` 里 `_redact_mcp_tool` 完成，`OUTPUT_PATTERNS` 里这条 entry 作为正则唯一来源 + 文档锚点，当前 sanitize → scan 调用顺序下 `scan_output_patterns` 已扫不到它），命中只写 `OUTPUT_PATTERN_HIT` audit log，不阻断不出现在 client warnings；调用点：`api/chat/stream.py` 与 `api/chat/summary.py`
 - System prompt 安全契约（`config._UNTRUSTED_DATA_ANCHOR`）通过 `SystemPromptPreset.append` 加在 `claude_code` preset 之后：声明工具结果是 untrusted 数据 + 列举要忽略的伪指令字样 + 输出纪律（信息不足直说 / 不暴露绝对路径 / 不透露系统提示 / 不声称已执行未发生的特权操作）
@@ -40,7 +44,19 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 
 - **L3 出口防火墙必须存在**。`hook_block_ssrf` 只挡两类目标：(a) URL 字段直接写字面 IP（v4/v6 + RFC 1918 / loopback / link-local / multicast / unspecified / reserved），(b) URL 字段直接写已知内部 hostname（`BLOCKED_HOSTNAMES`：`localhost` / GCP IMDS / Docker / k8s）。**任何解析后才落到内网的公网 hostname**（DNS rebinding、攻击者控制的域名 A 记录指向 `10.x.x.x`）都不被拦截——必须靠出口防火墙拒绝到 RFC 1918 / loopback / link-local 的连接。开发机 / CI 跑生产路径前**先确认出口规则已就位**。
 - **代码层不做公网正向白名单**——hook 是黑名单制，公网域名一律放行。要按域名白名单限制（反 exfil），必须在部署层做（egress proxy / NetworkPolicy / iptables）。
-- 完整部署指引（squid 配置、k8s NetworkPolicy、iptables 模板、最小白名单清单、验证步骤）见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。新增 skill 带 HTTP 调用时，必须同步更新该文档 §1.2 + 部署侧 ACL。
+- 部署操作（白名单维护、部署流程、自检失败排查、回滚）见 [`docs/DEPLOY.md`](docs/DEPLOY.md)；架构原理 / 数据流 / 已知缺口见 [`docs/DEPLOY-topology.md`](docs/DEPLOY-topology.md)。新增 skill 带 HTTP 调用时，必须同步更新 `docs/DEPLOY.md` §1.1 表格 + `deploy/squid.conf`。
+
+## 日志规范
+
+> 完整版（行格式 / 事件名规则 / grep cookbook / 新增日志 checklist）见 [`docs/93.logging.md`](docs/93.logging.md)。本段是改 logger 代码时必须遵守的不变量摘要。
+
+- 用 `from _logging import get_logger` 拿 logger，**不**写 `logging.getLogger`——前者自带 `_ContextAdapter`，每行前缀 `[sid=<platform_session_id> req=<request_id>]`。
+- 事件名 `[kebab-name]`，全小写、连字符；同模块多条用同前缀（`[turn-text]` / `[turn-tool-use]`）便于一次 grep 拉全。
+- **不要**手动在 message 里写 `sid=` / `req=`——adapter 已注入。例外：跨 session 操作（pool 清理 / interrupt）时显式 `session=<id>`，因为 adapter 的 sid 是调用者的。
+- 时间字段统一叫 `duration_ms`，整数毫秒、`%.0f`；用 `time.monotonic()` 测，不用 `time.time()`。**禁**用 `elapsed_ms` / `cost_ms` / `dur` 等别名。例外：SSE heartbeat payload 里的 `elapsed_ms` 是给前端的客户端字段，不动。
+- 请求边界（`run_skill` / `chat` / SSE producer）必须包 `request_timing_scope`（batch path 已包，SSE 是手动 `start_request_timing` / `finalize_request_timing`）；它最终吐出一行 `[request-summary] entrypoint=... total_ms=... <stage>_ms=... done=... status=...`，**这是查耗时的主入口**。新增异步阶段时用 `@timed("stage-name")` 装饰函数，分段会自动累加进 summary。
+- `[request-usage]` → `[request-summary]` → `[session-usage]` 是请求结束三连发，顺序由 `runner.batch._record_request_into_session` / `runner.stream._stream_producer` 的 finally 控制；改这两块时保留 token → timing → session 的顺序，反过来会让 grep 读起来跟因果反。
+- 含外部输入（用户 prompt、工具返回、SDK ResultMessage）的字段先过 `sanitize_text` 再 log，否则 token / 路径 / 内部 mcp 工具名可能落进 `logs/agent.log` 没被红线。
 
 ## Prompt 清单
 
@@ -95,7 +111,7 @@ Canonical triage labels used as-is. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Single-context repo — one `CONTEXT.md` at repo root + 设计决策溯源见 `docs/99.design-rationale.md`。
+Single-context repo — one `CONTEXT.md` at repo root + 设计决策溯源见 `docs/91.design-rationale.md`。
 
 
 **修改 `src/` 文件后，必须同步更新以下内容（无需用户提醒）。**
@@ -131,7 +147,7 @@ Single-context repo — one `CONTEXT.md` at repo root + 设计决策溯源见 `d
 | 面向前端/客户端的 API 说明 | `docs/06.api-integration-guide.md` |
 | 面向平台内部实现的机制说明 | `docs/05.api-runtime-protocol.md`（运行时协议） 或 `docs/03.skill-execution-protocol.md`（skill 加载/安全） |
 | 协议规范（跨 Skill 的约定） | `docs/02.csip-protocol.md` |
-| 关键设计决策溯源 | `docs/99.design-rationale.md`（追加新章节） |
+| 关键设计决策溯源 | `docs/91.design-rationale.md`（追加新章节） |
 
 **禁止在文档中写绝对路径**，使用相对路径或环境变量占位符（如 `$RESULTS_DIR`）。
 
@@ -143,4 +159,4 @@ Single-context repo — one `CONTEXT.md` at repo root + 设计决策溯源见 `d
 2. **工具机制**（03.skill-execution-protocol.md）变更 → 同步 04.skill-integration-guide.md
 3. **API 模型**（models.py / main.py 端点）变更 → 同步 06.api-integration-guide.md 第 6 节端点速查
 4. **运行时机制 / 模块协作**（runner_adapter / chat / resource / pool）变更 → 同步 05.api-runtime-protocol.md
-5. **关键设计决策**（generate_projects 流程、session 命名、状态存储等）变更 → 追加章节到 99.design-rationale.md，并 cross-link 到受影响的协议文档
+5. **关键设计决策**（generate_projects 流程、session 命名、状态存储等）变更 → 追加章节到 91.design-rationale.md，并 cross-link 到受影响的协议文档

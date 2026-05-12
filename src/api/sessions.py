@@ -160,7 +160,7 @@ def _upsert_sync(session_id: str, updates: dict) -> None:
     fields: dict[str, Any] = {}
     for k, v in updates.items():
         if k not in _ALLOWED_COLUMNS:
-            logger.warning("[sessions.upsert] dropping unknown column %r", k)
+            logger.warning("[sessions-upsert] dropping unknown column %r", k)
             continue
         fields[k] = _serialize_value(k, v)
 
@@ -194,7 +194,7 @@ def _update_sync(session_id: str, updates: dict) -> bool:
     fields: dict[str, Any] = {}
     for k, v in updates.items():
         if k not in _ALLOWED_COLUMNS:
-            logger.warning("[sessions.update] dropping unknown column %r", k)
+            logger.warning("[sessions-update] dropping unknown column %r", k)
             continue
         fields[k] = _serialize_value(k, v)
     if not fields:
@@ -301,7 +301,7 @@ async def cleanup_expired() -> int:
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=SESSION_TTL_HOURS)).isoformat()
     removed = await asyncio.to_thread(_cleanup_expired_sync, cutoff)
     if removed:
-        logger.info("[SESSION cleanup] evicted %d expired sessions", removed)
+        logger.info("[session-cleanup] evicted %d expired sessions", removed)
     return removed
 
 

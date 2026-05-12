@@ -408,7 +408,7 @@ async def collect_turn(
 
     if state is None and allow_retry:
         retry_triggered = True
-        logger.info("[CSIP retry] no valid marker — nudging LLM (TD-006)")
+        logger.info("[csip-retry] no valid marker — nudging LLM (TD-006)")
         await client.query(_RETRY_NUDGE)
         retry_timeout = min(timeout, _compute_retry_timeout(timeout))
         retry = await asyncio.wait_for(_consume_stream(client), timeout=retry_timeout)
@@ -423,23 +423,23 @@ async def collect_turn(
 
     if state is None:
         state = default_state()
-        logger.info("[CSIP unstructured] turn produced no parseable marker")
+        logger.info("[csip-unstructured] turn produced no parseable marker")
     else:
         logger.info(
-            "[CSIP structured] status=%s stage_id=%s gate_id=%s",
+            "[csip-structured] status=%s stage_id=%s gate_id=%s",
             state["status"], state["stage_id"], state["gate_id"],
         )
 
     if retry_triggered:
         # Structured audit row for retry-frequency analysis. Greppable by
-        # ``[CSIP retry-result]`` in logs/agent.log; correlated to a session
+        # ``[csip-retry-result]`` in logs/agent.log; correlated to a session
         # via the ``[sid=...]`` prefix that ``_logging`` adds. Lets ops
         # answer "how often does retry fire?", "which stages forget the
         # marker most?", and "is retry actually rescuing the turn or just
         # delaying the unstructured fallback?" without manually pairing
         # log lines.
         logger.info(
-            "[CSIP retry-result] outcome=%s stage_after=%s gate_after=%s "
+            "[csip-retry-result] outcome=%s stage_after=%s gate_after=%s "
             "status_after=%s retry_duration_ms=%s",
             retry_outcome,
             state.get("stage_id"), state.get("gate_id"), state.get("status"),

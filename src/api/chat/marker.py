@@ -55,13 +55,13 @@ def parse_state(text: str, catalog: StageCatalog) -> Optional[dict]:
     # wrote ``... user_action=none`` or ``... user_action=none gate=``.
     gate_id = gate_id or None
     if status not in ALLOWED_STATUSES:
-        logger.warning("[CSIP marker] invalid status=%s", status)
+        logger.warning("[csip-marker] invalid status=%s", status)
         return None
     if user_action not in ALLOWED_USER_ACTIONS:
-        logger.warning("[CSIP marker] invalid user_action=%s", user_action)
+        logger.warning("[csip-marker] invalid user_action=%s", user_action)
         return None
     if status in GATE_STATUSES and not gate_id:
-        logger.warning("[CSIP marker] gate status=%s without gate_id", status)
+        logger.warning("[csip-marker] gate status=%s without gate_id", status)
         return None
 
     return {

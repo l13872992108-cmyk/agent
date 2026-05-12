@@ -159,10 +159,10 @@ async def _fallback_html_search(query: str) -> str:
     # exactly which traffic bypassed DashScope — both for traffic accounting
     # ("how often does primary fail?") and for sanity-checking that any
     # downstream quality drop correlates with this branch.
-    elapsed_ms = (time.monotonic() - start) * 1000
+    duration_ms = (time.monotonic() - start) * 1000
     logger.info(
-        "[online-search-fallback] provider=bing results=%d elapsed_ms=%.1f query=%r",
-        len(results), elapsed_ms, query,
+        "[online-search-fallback] provider=bing results=%d duration_ms=%.0f query=%r",
+        len(results), duration_ms, query,
     )
 
     if not results:
@@ -246,7 +246,7 @@ async def _call_online_search(query: str) -> str:
         )
         return f"Error: search provider failed ({type(exc).__name__}): {exc}"
 
-    elapsed_ms = (time.monotonic() - start) * 1000
+    duration_ms = (time.monotonic() - start) * 1000
 
     # Always-on per-call summary so operators can see online-search activity
     # at default INFO level. Token fields mirror DashScope's ``usage`` shape
@@ -259,22 +259,22 @@ async def _call_online_search(query: str) -> str:
     x_tools = usage.get("x_tools") or {}
     search_count = (x_tools.get("web_search") or {}).get("count", 0)
     logger.info(
-        "[online-search-usage] model=%s input=%s output=%s total=%s search_count=%s elapsed_ms=%.1f x_tools=%s",
+        "[online-search-usage] model=%s input=%s output=%s total=%s search_count=%s duration_ms=%.0f x_tools=%s",
         data.get("model", "?"),
         usage.get("input_tokens"),
         usage.get("output_tokens"),
         usage.get("total_tokens"),
         search_count,
-        elapsed_ms,
+        duration_ms,
         json.dumps(x_tools, ensure_ascii=False) if x_tools else "null",
     )
     record_online_search(usage.get("total_tokens") or 0)
 
     if _DEBUG:
         logger.debug(
-            "[online-search] RESPONSE | status=%s | elapsed_ms=%.1f",
+            "[online-search] RESPONSE | status=%s | duration_ms=%.0f",
             resp.status_code,
-            elapsed_ms,
+            duration_ms,
         )
         usage = data.get("usage", {})
         model = data.get("model", "?")

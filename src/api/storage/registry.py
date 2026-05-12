@@ -87,7 +87,7 @@ def _row_to_entry(row: sqlite3.Row) -> Optional[ResourceEntry]:
     try:
         path.relative_to(_results_dir())
     except ValueError:
-        logger.warning("[REGISTRY skip] path traversal: %s", path)
+        logger.warning("[registry-skip] path traversal: %s", path)
         return None
     return ResourceEntry(
         role=row["role"],
@@ -176,10 +176,10 @@ def register_file_resource(
     located inside a blocked path.
     """
     if not _is_path_safe(source_path):
-        logger.warning("[RESOURCE skip] sensitive path=%s", source_path)
+        logger.warning("[resource-skip] sensitive path=%s", source_path)
         return None
     if not source_path.exists():
-        logger.warning("[RESOURCE skip] missing path=%s", source_path)
+        logger.warning("[resource-skip] missing path=%s", source_path)
         return None
 
     dest_dir = _session_results_dir(session_id)
@@ -198,7 +198,7 @@ def register_file_resource(
         mime=mime,
     )
     logger.info(
-        "[RESOURCE registered] role=%s rid=%s file=%s", role, rid, source_path.name,
+        "[resource-registered] role=%s rid=%s file=%s", role, rid, source_path.name,
     )
     return rid
 

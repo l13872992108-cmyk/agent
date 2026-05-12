@@ -489,8 +489,8 @@ async def test_collect_turn_logs_retry_result_on_success(caplog):
     finally:
         app_logger.removeHandler(caplog.handler)
     log = "\n".join(r.getMessage() for r in caplog.records)
-    assert "[CSIP retry] no valid marker" in log
-    assert "[CSIP retry-result]" in log
+    assert "[csip-retry] no valid marker" in log
+    assert "[csip-retry-result]" in log
     assert "outcome=success" in log
     assert "stage_after=s1" in log
     assert "status_after=in_progress" in log
@@ -519,7 +519,7 @@ async def test_collect_turn_logs_retry_result_on_fallback(caplog):
     finally:
         app_logger.removeHandler(caplog.handler)
     log = "\n".join(r.getMessage() for r in caplog.records)
-    assert "[CSIP retry-result]" in log
+    assert "[csip-retry-result]" in log
     assert "outcome=fallback_unstructured" in log
     assert "retry_duration_ms=999" in log
     # And the turn really did degrade to default state.
@@ -530,7 +530,7 @@ async def test_collect_turn_logs_retry_result_on_fallback(caplog):
 async def test_collect_turn_does_not_log_retry_result_when_no_retry(caplog):
     """Pin: the structured retry audit row is exclusive to retry-triggered
     turns. Healthy turns must stay quiet to keep the audit log signal-rich
-    (otherwise ``grep "[CSIP retry-result]"`` ratio is meaningless)."""
+    (otherwise ``grep "[csip-retry-result]"`` ratio is meaningless)."""
     import logging
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _FakeClient([_turn(text)])
@@ -541,8 +541,8 @@ async def test_collect_turn_does_not_log_retry_result_when_no_retry(caplog):
     finally:
         app_logger.removeHandler(caplog.handler)
     log = "\n".join(r.getMessage() for r in caplog.records)
-    assert "[CSIP retry-result]" not in log
-    assert "[CSIP retry]" not in log
+    assert "[csip-retry-result]" not in log
+    assert "[csip-retry]" not in log
 
 
 @pytest.mark.asyncio
@@ -564,8 +564,8 @@ async def test_collect_turn_does_not_log_retry_result_when_retry_disabled(caplog
     finally:
         app_logger.removeHandler(caplog.handler)
     log = "\n".join(r.getMessage() for r in caplog.records)
-    assert "[CSIP retry-result]" not in log
-    assert "[CSIP retry]" not in log
+    assert "[csip-retry-result]" not in log
+    assert "[csip-retry]" not in log
 
 
 # ---------------------------------------------------------------------------

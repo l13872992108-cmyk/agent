@@ -299,16 +299,44 @@ async def hook_block_ssrf(input_data, tool_use_id, context):
 
 @_safe_observation("hook_detect_injection")
 async def hook_detect_injection(input_data, tool_use_id, context):
-    """Log low-confidence injection keyword names (does not block, no raw text).
+    """Two-tier UserPromptSubmit scan: audit ``_LOG`` keywords, block on ``_REJECT``.
 
-    Logging only the matched keyword names + prompt length avoids turning the
-    audit log itself into a corpus of injection payloads (which would leak if
-    the log is shared, indexed, or sampled into a bug-report).
+    Tier 1 (low confidence, ``INJECTION_KEYWORDS_LOG``): audit-only ``INJECTION_ATTEMPT``.
+    Tier 2 (high confidence, ``INJECTION_KEYWORDS_REJECT``): block via top-level
+    ``decision: "block"`` (the SDK schema for UserPromptSubmit doesn't allow
+    ``permissionDecision`` in ``hookSpecificOutput`` — that field is PreToolUse-only).
+
+    The Tier 2 path is a backstop to the explicit ``check_prompt_injection()``
+    calls in ``api/runner/{batch,stream}.py``. The explicit calls give callers
+    a typed ``PromptInjectionError`` with field context; this hook catches any
+    new endpoint / new input field a caller forgot to gate.
+
+    Decorator stays ``_safe_observation`` (fail-soft on hook exception) on
+    purpose — a buggy hook shouldn't DoS every prompt platform-wide; the
+    explicit ``check_prompt_injection`` is still in place for known-sensitive
+    fields. Audit logs only the matched keyword name + length to keep the
+    log from itself becoming an injection-payload corpus.
     """
     prompt_text = input_data.get("prompt", "")
     if not prompt_text:
         return {}
     lower = prompt_text.lower()
+
+    rejected = [kw for kw in INJECTION_KEYWORDS_REJECT if kw in lower]
+    if rejected:
+        _audit.warning(
+            "INJECTION_REJECTED source=hook keyword=%s prompt_len=%d",
+            rejected[0], len(prompt_text),
+        )
+        return {
+            "decision": "block",
+            "reason": f"检测到可疑内容（{rejected[0]}），prompt 未送达 LLM。",
+            "systemMessage": (
+                f"⚠ UserPromptSubmit hook 拦截（高敏感关键词: {rejected[0]}）。"
+                "用户输入未送达 LLM。"
+            ),
+        }
+
     matched = [kw for kw in INJECTION_KEYWORDS_LOG if kw in lower]
     if matched:
         _audit.warning(
@@ -324,8 +352,16 @@ async def hook_detect_injection(input_data, tool_use_id, context):
 
 # Tool names whose output may carry attacker-controlled content (search
 # results, fetched web pages, MCP-mediated external lookups). Bash output,
+# Tools whose result contains data the platform can't fully audit:
+#   - WebFetch / WebSearch — third-party HTTP responses
+#   - Bash — command output is anything the spawned process writes (``git
+#     log`` shows commit messages by other people, ``cat user_file`` shows
+#     untrusted file contents, ``curl ...`` echoes network response, etc.)
+#   - mcp__* — out-of-process MCP server outputs (any string field)
+#
 # Read on workspace files, Write/Edit echoes are skill-internal and skipped.
-_EXTERNAL_RESULT_TOOLS = frozenset({"WebFetch", "WebSearch"})
+# Their content originates from the skill itself, not external sources.
+_EXTERNAL_RESULT_TOOLS = frozenset({"WebFetch", "WebSearch", "Bash"})
 
 
 def _is_external_result_tool(tool_name: str) -> bool:
@@ -561,8 +597,13 @@ def check_prompt_injection(text: str) -> None:
         if kw in lower:
             # Audit logs the matched keyword + length only — never the raw
             # text — so the log can't itself become an injection corpus.
+            # ``source=runner`` distinguishes this path (caller invokes
+            # check_prompt_injection on a known field, raises typed error)
+            # from ``source=hook`` (UserPromptSubmit backstop, returns
+            # decision=block).
             _audit.warning(
-                "INJECTION_REJECTED keyword=%s text_len=%d", kw, len(text),
+                "INJECTION_REJECTED source=runner keyword=%s text_len=%d",
+                kw, len(text),
             )
             raise PromptInjectionError(f"检测到可疑内容: {kw}")
 

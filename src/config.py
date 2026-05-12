@@ -114,6 +114,99 @@ from security import (
 # computation (they used to derive it from ``__file__`` independently).
 from paths import REPO_ROOT as _REPO_ROOT
 
+
+# ---------------------------------------------------------------------------
+# Hook registry verification
+#
+# Drift safeguard: if a refactor or accidental deletion drops a required
+# security hook, ``_verify_hook_registry`` raises immediately so session
+# creation fails fast — strictly better than booting a degraded runtime
+# where ``hook_block_ssrf`` (etc.) silently no longer fires. Matches
+# hooks by ``__name__`` substring rather than exact identity so factory
+# wrappers (``hook_protect_sensitive_files_for_workspace``) still register.
+#
+# Set value = required hook-name substrings (subset; extra hooks are
+# allowed but listed substrings must each match at least one registered
+# hook). Matcher key ``None`` means "universal" (no ``matcher=`` on the
+# HookMatcher) — we match by position-independent membership in that list.
+# ---------------------------------------------------------------------------
+
+_EXPECTED_HOOK_REGISTRY: dict[str, dict[str | None, set[str]]] = {
+    "PreToolUse": {
+        "Read":  {"protect_sensitive"},
+        "Bash":  {"bash_policy"},
+        "Write": {"protect_writes", "protect_sensitive"},
+        "Edit":  {"protect_writes", "protect_sensitive"},
+        None:    {"block_ssrf", "audit_pre_tool"},
+    },
+    "PostToolUse": {
+        None: {"scan_tool_response", "audit_post_tool"},
+    },
+    "PostToolUseFailure": {
+        None: {"log_tool_failure"},
+    },
+    "UserPromptSubmit": {
+        None: {"detect_injection"},
+    },
+    "Stop": {
+        None: {"session_stop"},
+    },
+}
+
+
+# The registry shape is invariant across sessions — factories produce hooks
+# with identical names every call — so we verify once per process. Pinning
+# this avoids the per-turn cost of re-walking the registry (microseconds but
+# pure dead work). Reset to False in tests when injecting synthetic registries.
+_hook_registry_verified: bool = False
+
+
+def _registered_hook_names(
+    matchers: list[HookMatcher], matcher_key: str | None,
+) -> set[str]:
+    """Collect ``__name__`` of every hook registered under ``matcher_key``.
+
+    ``matcher_key`` is ``None`` for universal HookMatcher (no ``matcher=``).
+    """
+    names: set[str] = set()
+    for m in matchers:
+        if getattr(m, "matcher", None) != matcher_key:
+            continue
+        for fn in (getattr(m, "hooks", None) or []):
+            n = getattr(fn, "__name__", "")
+            if n:
+                names.add(n)
+    return names
+
+
+def _verify_hook_registry(registry: dict[str, list[HookMatcher]]) -> None:
+    """Raise if any required hook in ``_EXPECTED_HOOK_REGISTRY`` is missing.
+
+    Fails closed at session creation rather than degrading silently. Cached
+    across calls via ``_hook_registry_verified`` since the registry shape
+    is invariant.
+    """
+    global _hook_registry_verified
+    if _hook_registry_verified:
+        return
+
+    missing = [
+        f"event={event} matcher={matcher_key!r} required~={needle!r}"
+        for event, expected in _EXPECTED_HOOK_REGISTRY.items()
+        for matcher_key, needles in expected.items()
+        for needle in needles
+        if not any(
+            needle in n
+            for n in _registered_hook_names(registry.get(event) or [], matcher_key)
+        )
+    ]
+    if missing:
+        raise RuntimeError(
+            "Hook registry verification failed — required security hooks missing:\n  "
+            + "\n  ".join(missing)
+        )
+    _hook_registry_verified = True
+
 _ONLINE_SEARCH_TOOL_NAME = os.environ.get("ONLINE_SEARCH_TOOL_NAME", "mcp__online__search")
 
 # Cached at module level — invalidated by calling refresh_metadata_cache().
@@ -450,6 +543,43 @@ def build_agent_options(
     hook_protect_writes = make_hook_protect_writes(runner_cwd)
     hook_protect_sensitive = make_hook_protect_sensitive_files(runner_cwd)
 
+    # Build the hooks dict first so we can verify it before handing it to
+    # ClaudeAgentOptions. ``_verify_hook_registry`` raises if a required
+    # security hook is missing — that fails session creation fast rather
+    # than booting a degraded runtime where a deletion / refactor silently
+    # removed e.g. ``hook_block_ssrf``.
+    hook_registry: dict[str, list[HookMatcher]] = {
+        "PreToolUse": [
+            HookMatcher(matcher="Read", hooks=[hook_protect_sensitive]),
+            HookMatcher(matcher="Bash", hooks=[hook_bash_policy]),
+            HookMatcher(matcher="Write", hooks=[hook_protect_writes, hook_protect_sensitive]),
+            HookMatcher(matcher="Edit", hooks=[hook_protect_writes, hook_protect_sensitive]),
+            # SSRF hook is universal (no matcher) — it self-filters to
+            # WebFetch + mcp__* internally so any MCP tool that accepts a
+            # URL argument under any field name still gets gated.
+            HookMatcher(hooks=[hook_block_ssrf]),
+            HookMatcher(hooks=[hook_audit_pre_tool]),
+        ],
+        "PostToolUse": [
+            # External-result tools (WebFetch/WebSearch/Bash/MCP) are scanned
+            # for indirect-injection keywords; on match the LLM gets an
+            # additionalContext warning and the operator gets a system
+            # message (the result itself is not mutated — see
+            # hook_scan_tool_response docstring).
+            HookMatcher(hooks=[hook_scan_tool_response, hook_audit_post_tool]),
+        ],
+        "PostToolUseFailure": [
+            HookMatcher(hooks=[hook_log_tool_failure]),
+        ],
+        "UserPromptSubmit": [
+            HookMatcher(hooks=[hook_detect_injection]),
+        ],
+        "Stop": [
+            HookMatcher(hooks=[hook_session_stop]),
+        ],
+    }
+    _verify_hook_registry(hook_registry)
+
     thinking_cfg: Any = None
     if _THINKING_MODE == "adaptive":
         thinking_cfg = {"type": "adaptive"}
@@ -495,36 +625,7 @@ def build_agent_options(
         # claude-agent-sdk 0.1.74 (#915).
         strict_mcp_config=True,
         thinking=thinking_cfg,
-        hooks={
-            "PreToolUse": [
-                HookMatcher(matcher="Read", hooks=[hook_protect_sensitive]),
-                HookMatcher(matcher="Bash", hooks=[hook_bash_policy]),
-                HookMatcher(matcher="Write", hooks=[hook_protect_writes, hook_protect_sensitive]),
-                HookMatcher(matcher="Edit", hooks=[hook_protect_writes, hook_protect_sensitive]),
-                # SSRF hook is universal (no matcher) — it self-filters to
-                # WebFetch + mcp__* internally so any MCP tool that accepts a
-                # URL argument under any field name still gets gated.
-                HookMatcher(hooks=[hook_block_ssrf]),
-                HookMatcher(hooks=[hook_audit_pre_tool]),
-            ],
-            "PostToolUse": [
-                # External-result tools (WebFetch/WebSearch/MCP) are scanned
-                # for indirect-injection keywords; on match the LLM gets an
-                # additionalContext warning and the operator gets a system
-                # message (the result itself is not mutated — see
-                # hook_scan_tool_response docstring).
-                HookMatcher(hooks=[hook_scan_tool_response, hook_audit_post_tool]),
-            ],
-            "PostToolUseFailure": [
-                HookMatcher(hooks=[hook_log_tool_failure]),
-            ],
-            "UserPromptSubmit": [
-                HookMatcher(hooks=[hook_detect_injection]),
-            ],
-            "Stop": [
-                HookMatcher(hooks=[hook_session_stop]),
-            ],
-        },
+        hooks=hook_registry,
         model=resolved_model,
         resume=resume,
     )

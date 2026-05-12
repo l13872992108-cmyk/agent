@@ -35,6 +35,7 @@ from .. import storage
 from . import pool as pool
 from . import workspace as ws
 from _logging import get_logger, set_session, timed
+from _request_timing import request_timing_scope, set_extras as set_timing_extras
 from _request_usage import (
     accumulate_to_session,
     finalize_session_usage,
@@ -158,6 +159,13 @@ async def _collect_with_outputs_retry(
     if not issues:
         return turn
 
+    # App-log line mirrors the audit row so a single grep on the request's
+    # sid reveals the outputs-retry trigger without having to cross-reference
+    # ``agent_audit.log``. Audit log keeps its tamper-evident copy too.
+    logger.info(
+        "[outputs-retry] nudging LLM — %d required output(s) failed: %s",
+        len(issues), [f"{n}:{r}" for n, r in issues],
+    )
     _audit.warning(
         "MANIFEST_RETRY workspace=%s issues=%s",
         workspace, [(n, r) for n, r in issues],
@@ -188,9 +196,21 @@ async def _collect_with_outputs_retry(
         collect_declared_outputs(workspace, list(catalog.outputs))
     )
     if issues_after:
+        # Mirror ``[csip-retry-result] outcome=fallback_unstructured`` so the
+        # two retry families parse the same way: outcome=resolved when the
+        # retry recovered every required output; outcome=degraded when at
+        # least one required file is still missing/empty after the nudge.
+        logger.warning(
+            "[outputs-retry-result] outcome=degraded surviving=%s",
+            [f"{n}:{r}" for n, r in issues_after],
+        )
         _audit.warning(
             "MANIFEST_DEGRADED workspace=%s issues=%s",
             workspace, [(n, r) for n, r in issues_after],
+        )
+    else:
+        logger.info(
+            "[outputs-retry-result] outcome=resolved required=%d", len(issues),
         )
     return merged
 
@@ -211,6 +231,12 @@ async def _try_pooled_turn(
     cached = pool.get_cached(session_id)
     if cached is None:
         return None
+    # Cache hit = the heavy ``client.connect()`` + jsonl-resume replay are
+    # skipped. The ``[pool-hit]`` line is the signal in ops dashboards that
+    # turn latency for this session is on the warm path; a session that
+    # never produces ``[pool-hit]`` between turns means every turn is
+    # paying cold-path cost (often because TTL evicted it).
+    logger.info("[pool-hit] session=%s", session_id)
     pool.mark_in_use(session_id)
     try:
         try:
@@ -267,6 +293,9 @@ async def _run_turn(
             return cached
 
     if session_id is not None:
+        # Reached the cold path → no usable pooled client. The complement of
+        # ``[pool-hit]``; pair them in dashboards to compute hit ratio.
+        logger.info("[pool-miss] session=%s", session_id)
         pool.mark_in_use(session_id)
     try:
         client = ClaudeSDKClient(options=options)
@@ -276,7 +305,17 @@ async def _run_turn(
             result = await _collect_with_outputs_retry(
                 client, catalog, workspace, timeout=timeout,
             )
-        except Exception:
+        except Exception as exc:
+            # Classify the failure so ``grep '\[turn-failed\]'`` answers
+            # "which turn dies and how"; the bare ``raise`` upstream still
+            # propagates to the request boundary where it gets a stack
+            # trace via ``logger.exception``. ``%r`` on ``exc`` is bounded
+            # (the SDK wraps long upstream errors with ``__repr__``), so
+            # this single line stays small.
+            logger.warning(
+                "[turn-failed] cold path type=%s exc=%r",
+                type(exc).__name__, exc,
+            )
             try:
                 await client.disconnect()
             except Exception:
@@ -332,6 +371,15 @@ async def _finalize_done_turn(
         f"missing_required_output:{name}" for name in save_summary.missing_required
     ]
     resources = storage.list_session_resources(session_id)
+    # One greppable line at done=true so ops can answer "did this session
+    # deliver the manifest?" without inspecting the registry. Resources
+    # count is the full session view (including any prior turn's artifacts),
+    # missing_required is just *this* finalize's misses.
+    logger.info(
+        "[manifest-collect] artifacts=%d resources=%d missing_required=%d declared=%d",
+        len(save_summary.artifacts), len(resources),
+        len(save_summary.missing_required), len(outputs),
+    )
 
     if sanitized_text.strip():
         summary = await generate_clean_summary(sanitized_text, model=model)
@@ -373,7 +421,8 @@ async def run_skill(
     6. On done=true, finalize artifacts and replace message with clean summary.
     """
     set_session(session_id)
-    with request_usage_scope(logger) as request_usage:
+    with request_timing_scope("run_skill", logger), \
+            request_usage_scope(logger) as request_usage:
         logger.info("skill=%s project=%s topic_len=%d", skill_name, project_name, len(topic))
         check_prompt_injection(topic)
 
@@ -416,14 +465,25 @@ async def run_skill(
         )
         finalized["session_id"] = session_id
         _attach_request_usage(finalized, request_usage, session_id)
+        # Surface end-of-request facts on the ``[request-summary]`` line so
+        # one grep answers "did this finish, and as what".
+        set_timing_extras(
+            done=bool(finalized.get("done")),
+            status=finalized.get("session_state", {}).get("status") or "unknown",
+            llm_turns=request_usage.llm_turns,
+            search_calls=request_usage.online_search_calls,
+            kb_calls=request_usage.knowledge_qa_calls,
+        )
         logger.info(
             "done=%s status=%s",
             finalized.get("done"),
             finalized.get("session_state", {}).get("status"),
         )
-    # ``request_usage_scope`` has now exited (``[request-usage]`` emitted);
-    # rolling into the session total + the ``[session-usage]`` line follows
-    # so the log order is request → session, matching causality.
+    # ``request_usage_scope`` and ``request_timing_scope`` have now exited
+    # (``[request-usage]`` and ``[request-summary]`` emitted); rolling
+    # into the session total + the ``[session-usage]`` line follows so
+    # log order is request-usage → request-summary → session-usage,
+    # matching causality "this request finished, now roll into session".
     _record_request_into_session(session_id, request_usage, bool(finalized.get("done")))
     return finalized
 
@@ -432,7 +492,8 @@ async def run_skill(
 async def chat(*, session_id: str, feedback: str) -> dict:
     """Continue an existing session. Raises ValueError if session unknown."""
     set_session(session_id)
-    with request_usage_scope(logger) as request_usage:
+    with request_timing_scope("chat", logger), \
+            request_usage_scope(logger) as request_usage:
         logger.info("feedback_len=%d", len(feedback))
         check_prompt_injection(feedback)
 
@@ -479,11 +540,18 @@ async def chat(*, session_id: str, feedback: str) -> dict:
         )
         finalized["session_id"] = session_id
         _attach_request_usage(finalized, request_usage, session_id)
+        set_timing_extras(
+            done=bool(finalized.get("done")),
+            status=finalized.get("session_state", {}).get("status") or "unknown",
+            llm_turns=request_usage.llm_turns,
+            search_calls=request_usage.online_search_calls,
+            kb_calls=request_usage.knowledge_qa_calls,
+        )
         logger.info(
             "done=%s status=%s",
             finalized.get("done"),
             finalized.get("session_state", {}).get("status"),
         )
-    # See ``run_skill`` — log order matches request → session causality.
+    # See ``run_skill`` — log order request-usage → request-summary → session-usage.
     _record_request_into_session(session_id, request_usage, bool(finalized.get("done")))
     return finalized

@@ -47,11 +47,11 @@ def cleanup_expired_results() -> int:
             if mtime < cutoff:
                 shutil.rmtree(entry)
                 removed += 1
-                _logger.info("[RESULTS cleanup] removed %s (mtime=%s)", entry.name, mtime.isoformat())
+                _logger.info("[results-cleanup] removed %s (mtime=%s)", entry.name, mtime.isoformat())
         except Exception as exc:
-            _logger.warning("[RESULTS cleanup] failed to remove %s: %s", entry.name, exc)
+            _logger.warning("[results-cleanup] failed to remove %s: %s", entry.name, exc)
             errors += 1
 
     if removed or errors:
-        _logger.info("[RESULTS cleanup] done: removed=%d errors=%d", removed, errors)
+        _logger.info("[results-cleanup] done: removed=%d errors=%d", removed, errors)
     return removed

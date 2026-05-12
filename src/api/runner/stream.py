@@ -39,6 +39,11 @@ from .. import storage
 from . import pool as pool
 from . import workspace as ws
 from _logging import get_logger, set_session
+from _request_timing import (
+    finalize as finalize_request_timing,
+    set_extras as set_timing_extras,
+    start as start_request_timing,
+)
 from _request_usage import (
     accumulate_to_session,
     finalize_request_usage,
@@ -162,10 +167,16 @@ async def _no_subscriber_watchdog(
 async def _acquire_stream_client(
     session_id: str, options,
 ) -> tuple[ClaudeSDKClient, bool]:
-    """Return (client, came_from_pool). Cold path on miss."""
+    """Return (client, came_from_pool). Cold path on miss.
+
+    Emits ``[pool-hit]`` / ``[pool-miss]`` matching the batch path so the
+    SSE path's hit ratio shows up on the same dashboard query.
+    """
     cached = pool.get_cached(session_id)
     if cached is not None:
+        logger.info("[pool-hit] session=%s", session_id)
         return cached, True
+    logger.info("[pool-miss] session=%s", session_id)
     client = ClaudeSDKClient(options=options)
     await client.connect()
     return client, False
@@ -232,6 +243,15 @@ async def _publish_terminal_error(
     code = "interrupted" if is_cancel else "stream_failed"
     msg = "Turn interrupted" if is_cancel else str(exc)
     logger.warning("[%s] %s for session=%s: %s", log_tag, code, session_id, msg)
+    # Mirror the batch path's ``[turn-failed]`` so dashboards can count
+    # SDK-failing turns across batch + SSE with one query. Distinguish
+    # interrupted (user/watchdog cancel) from real SDK failure via
+    # ``code=`` so we don't false-positive on intentional cancels.
+    if not is_cancel:
+        logger.warning(
+            "[turn-failed] stream path type=%s exc=%r",
+            type(exc).__name__, exc,
+        )
     for ch in (main_channel, thinking_channel):
         try:
             await ch.publish({
@@ -266,12 +286,16 @@ async def _drive_stream_turn(
     "did each turn emit a clean CSIP marker?"):
 
     - ``[turn] start`` / ``[turn] end duration_ms=NNN`` around the drain
-    - ``[CSIP structured] status=... stage_id=... gate_id=...`` once a
-      ``state`` event arrives, OR ``[CSIP unstructured]`` if the turn
-      finishes without one. Both lines are greppable across stream and
-      batch paths uniformly.
+    - ``[csip-structured] status=... stage_id=... gate_id=...`` once a
+      ``state`` event arrives, OR ``[csip-no-marker]`` if the turn
+      finishes without one. ``no-marker`` (not ``unstructured``) here
+      reflects that the SSE path doesn't attempt retry — multi-round
+      clarification turns are expected to land here, so this isn't
+      inherently a regression. The batch path uses ``[csip-unstructured]``
+      because it logs that line *after* a retry has already failed.
     """
     from ..chat import stream_events
+    from _request_timing import record_stage as _record_stage
 
     accumulated_text: list[str] = []
     done_flag = False
@@ -329,7 +353,7 @@ async def _drive_stream_turn(
                     # Mirror api.chat.turn._build_turn_dict so log queries
                     # joining stream + batch sessions don't need two greps.
                     logger.info(
-                        "[CSIP structured] status=%s stage_id=%s gate_id=%s",
+                        "[csip-structured] status=%s stage_id=%s gate_id=%s",
                         data.get("status"), data.get("stage_id"), data.get("gate_id"),
                     )
                     csip_logged = True
@@ -357,8 +381,16 @@ async def _drive_stream_turn(
         # still see *something*. The duration is wall-clock for the
         # drive call; the SDK's own ``duration_ms`` (if any) lands in
         # ``turn_end`` and is captured separately above.
+        #
+        # ``no-marker`` (vs the batch path's ``unstructured``) reflects
+        # design intent: SSE doesn't retry (chat/stream_events.py
+        # docstring §"Marker retry intentionally not replicated"), so
+        # this line fires whenever a turn ends without a marker —
+        # including legitimate clarification turns where no marker is
+        # expected. Use ``[csip-unstructured]`` (batch-only) when you
+        # want to find genuinely failing turns.
         if not csip_logged:
-            logger.info("[CSIP unstructured] turn produced no parseable marker")
+            logger.info("[csip-no-marker] turn ended without CSIP marker (no retry — see chat/stream_events.py)")
         elapsed_ms = (time.monotonic() - turn_started_at) * 1000
 
         def _fmt(t: Optional[float]) -> str:
@@ -370,6 +402,10 @@ async def _drive_stream_turn(
             _fmt(first_text_at), _fmt(first_tool_at), elapsed_ms,
         )
         logger.info("[turn] end duration_ms=%.0f", elapsed_ms)
+        # Feed the request-timing accumulator so the SSE path's
+        # ``[request-summary]`` line lists ``turn_ms`` the same way the
+        # batch path does (which gets it for free via ``@timed("turn")``).
+        _record_stage("turn", elapsed_ms)
 
     return done_flag, accumulated_text, session_state, duration_ms, cost_usd, sdk_returned
 
@@ -401,11 +437,14 @@ async def _stream_producer(
     raw_text_sink: list[str] = []
     used_pool = False
     client: Optional[ClaudeSDKClient] = None
-    # Per-request token accumulator — manual start/finalize here (not the
-    # ``request_usage_scope`` contextmanager) because the existing
-    # try/except/finally tree is already deep; wrapping with another
-    # ``with`` would re-indent ~80 lines for no gain.
+    # Per-request token + timing accumulators — manual start/finalize
+    # here (not the ``request_usage_scope`` / ``request_timing_scope``
+    # context managers) because the existing try/except/finally tree is
+    # already deep; wrapping with another ``with`` would re-indent ~80
+    # lines for no gain. Both accumulators are torn down in the outer
+    # ``finally`` so partial / errored streams still emit their summary.
     request_usage = start_request_usage()
+    start_request_timing("stream-chat")
     done_flag = False  # captured in outer finally for session-level emit
     try:
         check_prompt_injection(feedback)
@@ -508,9 +547,17 @@ async def _stream_producer(
         await main_channel.close()
         await thinking_channel.close()
         await inflight.release_stream(session_id)
+        set_timing_extras(
+            done=done_flag,
+            llm_turns=request_usage.llm_turns,
+            search_calls=request_usage.online_search_calls,
+            kb_calls=request_usage.knowledge_qa_calls,
+        )
         finalize_request_usage(logger)
-        # Roll into session totals after [request-usage] has emitted so
-        # log order is request → session.
+        finalize_request_timing(logger)
+        # Roll into session totals after [request-usage] / [request-summary]
+        # have emitted so log order is request-usage → request-summary →
+        # session-usage.
         accumulate_to_session(session_id, request_usage)
         if done_flag:
             finalize_session_usage(session_id, logger)
@@ -544,9 +591,11 @@ async def _run_skill_stream_producer(
     raw_text_sink: list[str] = []
     used_pool = False
     client: Optional[ClaudeSDKClient] = None
-    # See ``_stream_producer`` for why this uses manual start/finalize
-    # instead of the ``request_usage_scope`` contextmanager.
+    # See ``_stream_producer`` for why these use manual start/finalize
+    # instead of the ``request_usage_scope`` / ``request_timing_scope``
+    # context managers.
     request_usage = start_request_usage()
+    start_request_timing("stream-skill")
     done_flag = False
     try:
         check_prompt_injection(topic)
@@ -645,7 +694,14 @@ async def _run_skill_stream_producer(
         await main_channel.close()
         await thinking_channel.close()
         await inflight.release_stream(session_id)
+        set_timing_extras(
+            done=done_flag,
+            llm_turns=request_usage.llm_turns,
+            search_calls=request_usage.online_search_calls,
+            kb_calls=request_usage.knowledge_qa_calls,
+        )
         finalize_request_usage(logger)
+        finalize_request_timing(logger)
         accumulate_to_session(session_id, request_usage)
         if done_flag:
             finalize_session_usage(session_id, logger)

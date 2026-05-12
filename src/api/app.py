@@ -68,6 +68,43 @@ def _resolve_cors_origins() -> list[str]:
     return origins
 
 
+def _verify_production_config() -> None:
+    """Fail fast on production misconfigurations.
+
+    Only enforced when ``STRICT_PRODUCTION_CHECK=1`` is set — dev / CI keep
+    the existing lenient behavior (warn but proceed) so local ``uvicorn``
+    without auth still works.
+
+    Production deployments should set this flag in their .env so a missing
+    ``API_AUTH_TOKEN`` (or absent CORS) is a startup crash rather than a
+    silent "open to the world" footgun. The platform already logs a
+    ``WARNING [auth] API_AUTH_TOKEN unset`` line — strict mode upgrades
+    that to ``raise``.
+    """
+    if os.getenv("STRICT_PRODUCTION_CHECK", "").strip() not in ("1", "true", "yes"):
+        return
+
+    problems: list[str] = []
+    if not os.getenv("API_AUTH_TOKEN", "").strip():
+        problems.append(
+            "API_AUTH_TOKEN is unset — /api/v1/* would be unauthenticated. "
+            "Set it in .env or unset STRICT_PRODUCTION_CHECK."
+        )
+    # Delegate parse + ``*`` reject to the same resolver the middleware uses;
+    # an empty return here means the env var was unset / blank.
+    if not _resolve_cors_origins():
+        problems.append(
+            "CORS_ALLOWED_ORIGINS is unset — browser clients can't call the API. "
+            "List explicit origins (e.g. 'https://app.example.com,https://admin.example.com')."
+        )
+
+    if problems:
+        raise RuntimeError(
+            "STRICT_PRODUCTION_CHECK enabled but config is incomplete:\n  - "
+            + "\n  - ".join(problems)
+        )
+
+
 # ---------------------------------------------------------------------------
 # Lifespan
 # ---------------------------------------------------------------------------
@@ -164,6 +201,11 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     """Build the FastAPI app with middleware + routes wired in."""
+    # Fail fast on production misconfig BEFORE binding sockets, configuring
+    # logging, or any other side effects — a misconfigured prod boot should
+    # crash immediately, not partially come up and then explode.
+    _verify_production_config()
+
     # Application logging: stdout always; file rotation when LOG_DIR is set.
     # See ``_logging.configure_logging_from_env`` for env-driven config.
     configure_logging_from_env()

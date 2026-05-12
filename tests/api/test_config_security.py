@@ -440,3 +440,141 @@ def test_extra_allowed_tools_extends_not_replaces(force_offline):
 def test_cwd_override_respected(force_offline, tmp_path: Path):
     opts = build_agent_options(cwd_override=str(tmp_path))
     assert opts.cwd == str(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Hook registry verification
+# ---------------------------------------------------------------------------
+
+from claude_agent_sdk import HookMatcher
+
+
+async def _noop(input_data, tool_use_id, context):  # pragma: no cover — never invoked
+    return {}
+
+
+def _make_named(name: str):
+    """Build a named coroutine so ``_verify_hook_registry`` can match by __name__."""
+    fn = _noop
+    fn_renamed = type(fn)(  # type: ignore[call-arg]
+        fn.__code__, fn.__globals__, name=name, argdefs=fn.__defaults__, closure=fn.__closure__,
+    )
+    fn_renamed.__qualname__ = name
+    return fn_renamed
+
+
+def _full_synthetic_registry(**overrides: list[HookMatcher]) -> dict[str, list[HookMatcher]]:
+    """Build a complete registry that passes verification, with selective overrides.
+
+    Each kwarg replaces the matchers for that event (`PreToolUse=[...]` etc.).
+    Tests pass an override to exercise a specific missing-hook scenario without
+    rebuilding all five event lists.
+    """
+    full = {
+        "PreToolUse": [
+            HookMatcher(matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]),
+            HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
+            HookMatcher(matcher="Write", hooks=[
+                _make_named("hook_protect_writes"),
+                _make_named("hook_protect_sensitive_files"),
+            ]),
+            HookMatcher(matcher="Edit", hooks=[
+                _make_named("hook_protect_writes"),
+                _make_named("hook_protect_sensitive_files"),
+            ]),
+            HookMatcher(hooks=[_make_named("hook_block_ssrf"), _make_named("hook_audit_pre_tool")]),
+        ],
+        "PostToolUse": [HookMatcher(hooks=[
+            _make_named("hook_scan_tool_response"), _make_named("hook_audit_post_tool"),
+        ])],
+        "PostToolUseFailure": [HookMatcher(hooks=[_make_named("hook_log_tool_failure")])],
+        "UserPromptSubmit": [HookMatcher(hooks=[_make_named("hook_detect_injection")])],
+        "Stop": [HookMatcher(hooks=[_make_named("hook_session_stop")])],
+    }
+    full.update(overrides)
+    return full
+
+
+@pytest.fixture
+def reset_hook_verification_cache():
+    """The verifier short-circuits after the first successful call (cached).
+    Tests that need to trigger the failure path must clear the cache first.
+    """
+    import config
+    config._hook_registry_verified = False
+    yield
+    config._hook_registry_verified = False
+
+
+def test_verify_hook_registry_accepts_complete_set(reset_hook_verification_cache):
+    """Real registry built by ``_build_options`` must pass — covered indirectly
+    by every other test in this file (they call ``build_agent_options`` which
+    calls the verifier), but pin it explicitly."""
+    from config import _verify_hook_registry, build_agent_options
+    opts = build_agent_options()
+    _verify_hook_registry(opts.hooks)
+
+
+def test_verify_hook_registry_raises_on_missing_universal_hook(reset_hook_verification_cache):
+    """Drop ``hook_block_ssrf`` from the universal PreToolUse matcher → raise."""
+    from config import _verify_hook_registry
+
+    bad = _full_synthetic_registry(PreToolUse=[
+        HookMatcher(matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]),
+        HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
+        HookMatcher(matcher="Write", hooks=[
+            _make_named("hook_protect_writes"),
+            _make_named("hook_protect_sensitive_files"),
+        ]),
+        HookMatcher(matcher="Edit", hooks=[
+            _make_named("hook_protect_writes"),
+            _make_named("hook_protect_sensitive_files"),
+        ]),
+        # block_ssrf intentionally absent — verifier should catch.
+        HookMatcher(hooks=[_make_named("hook_audit_pre_tool")]),
+    ])
+    with pytest.raises(RuntimeError, match="block_ssrf"):
+        _verify_hook_registry(bad)
+
+
+def test_verify_hook_registry_raises_on_missing_per_tool_hook(reset_hook_verification_cache):
+    """Drop bash policy matcher → raise (per-matcher checks fire even when universals OK)."""
+    from config import _verify_hook_registry
+
+    bad = _full_synthetic_registry(PreToolUse=[
+        HookMatcher(matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]),
+        # Bash matcher entirely missing.
+        HookMatcher(matcher="Write", hooks=[
+            _make_named("hook_protect_writes"),
+            _make_named("hook_protect_sensitive_files"),
+        ]),
+        HookMatcher(matcher="Edit", hooks=[
+            _make_named("hook_protect_writes"),
+            _make_named("hook_protect_sensitive_files"),
+        ]),
+        HookMatcher(hooks=[_make_named("hook_block_ssrf"), _make_named("hook_audit_pre_tool")]),
+    ])
+    with pytest.raises(RuntimeError, match="bash_policy"):
+        _verify_hook_registry(bad)
+
+
+def test_verify_hook_registry_substring_match_tolerates_factory_wrapper_names(reset_hook_verification_cache):
+    """Factory wrapper names like ``hook_protect_sensitive_files_for_workspace``
+    must satisfy the ``protect_sensitive`` requirement — substring match, not
+    exact. Otherwise every per-session registration would fail."""
+    from config import _verify_hook_registry
+
+    minimal = _full_synthetic_registry(PreToolUse=[
+        HookMatcher(matcher="Read", hooks=[_make_named("hook_protect_sensitive_files_for_workspace")]),
+        HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
+        HookMatcher(matcher="Write", hooks=[
+            _make_named("hook_protect_writes_for_workspace"),
+            _make_named("hook_protect_sensitive_files_for_workspace"),
+        ]),
+        HookMatcher(matcher="Edit", hooks=[
+            _make_named("hook_protect_writes_for_workspace"),
+            _make_named("hook_protect_sensitive_files_for_workspace"),
+        ]),
+        HookMatcher(hooks=[_make_named("hook_block_ssrf"), _make_named("hook_audit_pre_tool")]),
+    ])
+    _verify_hook_registry(minimal)  # must not raise

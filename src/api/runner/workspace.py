@@ -9,12 +9,18 @@ are dereferenced so the SDK never sees a symlink it might fail to follow.
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
 from typing import Optional
 
 from config import get_project_root
 
+from _logging import get_logger
+from _request_timing import record_stage
+
 from ..storage import cleanup as results_mod
+
+logger = get_logger(__name__)
 
 
 def workspace_for(session_id: str) -> Path:
@@ -31,11 +37,24 @@ def provision_workspace(session_id: str, project_name: str) -> Path:
     under dst as ``dst/src/``. The latter broke skill discovery in
     production (``workspace/datavibe/.claude/...`` instead of
     ``workspace/.claude/...``). ``symlinks=False`` matches the previous
-    ``cp -L``/``--dereference`` behaviour."""
+    ``cp -L``/``--dereference`` behaviour.
+
+    Times the copy explicitly because it can dominate first-turn latency
+    on large projects (datavibe carries tens of MB of bundled assets).
+    The duration also feeds the request's ``[request-summary]`` line as
+    ``workspace_provision_ms`` so the breakdown stays in one grep.
+    """
     workspace = workspace_for(session_id)
     workspace.mkdir(parents=True, exist_ok=True)
     source = get_project_root() / "projects" / project_name
+    start = time.monotonic()
     shutil.copytree(source, workspace, symlinks=False, dirs_exist_ok=True)
+    duration_ms = (time.monotonic() - start) * 1000
+    logger.info(
+        "[workspace-provision] project=%s duration_ms=%.0f",
+        project_name, duration_ms,
+    )
+    record_stage("workspace_provision", duration_ms)
     return workspace
 
 

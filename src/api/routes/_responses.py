@@ -24,10 +24,16 @@ def http_error(request_id: str, status_code: int, detail: str) -> HTTPException:
     # incidents and floods the audit log with expected noise (sidecar
     # 404 between turns, /chat 409 on concurrent sends, etc.). 5xx is
     # the only band where the server itself is at fault.
+    #
+    # ``request_id`` is intentionally not logged here — the
+    # ``_ContextAdapter`` prefix already carries ``req=<id>`` on every
+    # line, so a second copy would just be noise. We keep the parameter
+    # so existing callers don't need to be updated.
+    del request_id
     if status_code >= 500:
-        log.error("[REQ %s] %d: %s", request_id, status_code, detail)
+        log.error("[error-response] status=%d detail=%s", status_code, detail)
     else:
-        log.warning("[REQ %s] %d: %s", request_id, status_code, detail)
+        log.warning("[error-response] status=%d detail=%s", status_code, detail)
     return HTTPException(status_code=status_code, detail=detail)
 
 

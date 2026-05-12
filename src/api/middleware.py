@@ -112,6 +112,14 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
         if cl is not None:
             try:
                 if int(cl) > self.max_bytes:
+                    # Body-size rejections are otherwise invisible — log them
+                    # so abuse spikes (or a misbehaving client) surface in ops
+                    # dashboards. WARNING level: it's client-driven, not a
+                    # server bug, but worth tracking.
+                    log.warning(
+                        "[body-too-large] %s %s content_length=%s cap=%d",
+                        request.method, request.url.path, cl, self.max_bytes,
+                    )
                     return PlainTextResponse(
                         f"Request body exceeds {self.max_bytes} bytes.",
                         status_code=413,
@@ -142,6 +150,10 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
         if too_big:
             # If the handler already ran with partial body it may have
             # produced a 422; prefer 413 so the client knows the real cause.
+            log.warning(
+                "[body-too-large] %s %s observed=%d cap=%d (header missing/lied)",
+                request.method, request.url.path, seen, self.max_bytes,
+            )
             return PlainTextResponse(
                 f"Request body exceeds {self.max_bytes} bytes.",
                 status_code=413,

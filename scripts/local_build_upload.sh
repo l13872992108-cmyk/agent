@@ -35,17 +35,25 @@ echo "=== Save and compress image ==="
 docker save "$IMAGE_TAG" | gzip > "$TAR_FILE"
 
 echo "=== Upload to ${REMOTE_HOST}:${REMOTE_DIR}/ ==="
+# scp does not auto-create parent dirs — mkdir deploy/ first so the
+# squid.conf upload below lands at a known path.
+ssh "$REMOTE_HOST" "mkdir -p '${REMOTE_DIR}/deploy'"
 scp "$TAR_FILE" docker-compose.yml "$REMOTE_HOST:$REMOTE_DIR/"
+scp deploy/squid.conf "$REMOTE_HOST:$REMOTE_DIR/deploy/"
 
 echo "=== Chown uploaded files to ${REMOTE_USER}:${REMOTE_USER} ==="
 # Only chown what we just uploaded — don't sweep the whole dir (could
 # clobber pre-existing .env / logs/ ownership). Try ``sudo -n`` first so
 # the script also works when ``datavibe`` is a non-root sudoer; fall back
 # to plain chown when datavibe IS root (no sudo needed).
+# Non-recursive chown on ``deploy`` covers the dir itself (created by
+# ``mkdir -p`` as the login user) without touching any other files that
+# may already live inside it.
+CHOWN_TARGETS="'${TAR_FILE}' docker-compose.yml deploy deploy/squid.conf"
 ssh "$REMOTE_HOST" "
   cd '${REMOTE_DIR}' && \
-  ( sudo -n chown ${REMOTE_USER}:${REMOTE_USER} '${TAR_FILE}' docker-compose.yml 2>/dev/null \
-    || chown ${REMOTE_USER}:${REMOTE_USER} '${TAR_FILE}' docker-compose.yml )
+  ( sudo -n chown ${REMOTE_USER}:${REMOTE_USER} ${CHOWN_TARGETS} 2>/dev/null \
+    || chown ${REMOTE_USER}:${REMOTE_USER} ${CHOWN_TARGETS} )
 "
 
 echo "=== Done ==="

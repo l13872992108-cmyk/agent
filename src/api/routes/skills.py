@@ -41,7 +41,7 @@ async def _execute_sync(request: Request, project: str, skill: str, req: SkillRu
     except (PromptInjectionError, ValueError) as exc:
         raise http_error(request_id, 400, str(exc)) from exc
     except Exception as exc:
-        log.exception("[REQ %s] unhandled", request_id)
+        log.exception("[unhandled-exception] sync skill run")
         raise http_error(request_id, 500, str(exc)) from exc
     return to_skill_response(result)
 

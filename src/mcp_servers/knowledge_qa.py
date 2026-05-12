@@ -155,7 +155,7 @@ async def ask(args: dict[str, Any]) -> dict[str, Any]:
         logger.warning("[knowledge-qa] failed (%s): %s", type(exc).__name__, exc)
         return _error(f"KB call failed ({type(exc).__name__}): {exc}")
 
-    elapsed_ms = (time.monotonic() - start) * 1000
+    duration_ms = (time.monotonic() - start) * 1000
     usage = result.get("usage") or {}
     # Token usage here is the *external* KB-side LLM consumption, billed
     # against the YS Insight account — not our MiniMax/Anthropic budget.
@@ -168,7 +168,7 @@ async def ask(args: dict[str, Any]) -> dict[str, Any]:
     # cost_usd is what knowledge-engine's SDK reported; treat as advisory
     # only since their upstream may also be a third-party gateway.
     logger.info(
-        "[knowledge-qa-usage] database=%s total=%s input=%s output=%s cache_create=%s cache_read=%s cost_usd=%s elapsed_ms=%.1f usage=%s",
+        "[knowledge-qa-usage] database=%s total=%s input=%s output=%s cache_create=%s cache_read=%s cost_usd=%s duration_ms=%.0f usage=%s",
         database,
         usage.get("total_tokens"),
         usage.get("input_tokens"),
@@ -176,7 +176,7 @@ async def ask(args: dict[str, Any]) -> dict[str, Any]:
         usage.get("cache_creation_input_tokens"),
         usage.get("cache_read_input_tokens"),
         usage.get("cost_usd"),
-        elapsed_ms,
+        duration_ms,
         json.dumps(usage, ensure_ascii=False) if usage else "null",
     )
     record_knowledge_qa(usage.get("total_tokens") or 0)

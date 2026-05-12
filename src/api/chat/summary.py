@@ -94,7 +94,7 @@ async def generate_clean_summary(
 
     creds = _resolve_credentials(config)
     if creds is None:
-        logger.warning("[SUMMARY] no API credential — returning raw output")
+        logger.warning("[summary] no API credential — returning raw output")
         return raw_output
     token, base_url = creds
 
@@ -120,7 +120,7 @@ async def generate_clean_summary(
             )
             resp.raise_for_status()
             payload = resp.json()
-            elapsed_ms = (time.monotonic() - start) * 1000
+            duration_ms = (time.monotonic() - start) * 1000
             # Summary call bypasses the SDK so it never appears in ``[turn-usage]``;
             # log it here so token accounting covers every billable round-trip
             # against the LLM provider. The Anthropic v1/messages response carries
@@ -131,7 +131,7 @@ async def generate_clean_summary(
             if usage:
                 total = total_tokens(usage)
                 logger.info(
-                    "[summary-usage] model=%s total=%d input=%s output=%s cache_create=%s cache_read=%s est_cost_usd=%.6f elapsed_ms=%.1f raw=%s",
+                    "[summary-usage] model=%s total=%d input=%s output=%s cache_create=%s cache_read=%s est_cost_usd=%.6f duration_ms=%.0f raw=%s",
                     payload.get("model", resolved_model),
                     total,
                     usage.get("input_tokens"),
@@ -139,7 +139,7 @@ async def generate_clean_summary(
                     usage.get("cache_creation_input_tokens"),
                     usage.get("cache_read_input_tokens"),
                     estimate_cost_usd(usage),
-                    elapsed_ms,
+                    duration_ms,
                     json.dumps(usage, ensure_ascii=False, default=str),
                 )
                 record_summary(total)
@@ -152,6 +152,6 @@ async def generate_clean_summary(
                         scan_output_patterns(sanitized, source="summary")
                         return sanitized
     except Exception as exc:
-        logger.warning("[SUMMARY] failed: %s — returning raw output", exc)
+        logger.warning("[summary] failed: %s — returning raw output", exc)
 
     return raw_output
