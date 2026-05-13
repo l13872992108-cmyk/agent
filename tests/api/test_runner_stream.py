@@ -105,7 +105,7 @@ async def test_producer_publishes_turn_start_through_done(monkeypatch, _seeded_s
 
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    sub = main_ch.subscribe()
+    sub = await main_ch.subscribe()
 
     await runner._stream_producer(
         session_id=sid, feedback="hi", lang="zh",
@@ -127,7 +127,7 @@ async def test_producer_publishes_thinking_to_sidecar(monkeypatch, _seeded_sessi
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
-        yield "thinking", {"event": "thinking_chunk", "data": {"text": "hmm"}}
+        yield "thinking", {"event": "thinking_delta", "data": {"text": "hmm"}}
         yield "main", {"event": "turn_end", "data": {
             "done": False, "duration_ms": 1, "cost_usd": 0.0,
             "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
@@ -138,8 +138,8 @@ async def test_producer_publishes_thinking_to_sidecar(monkeypatch, _seeded_sessi
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    main_sub = main_ch.subscribe()
-    thinking_sub = thinking_ch.subscribe()
+    main_sub = await main_ch.subscribe()
+    thinking_sub = await thinking_ch.subscribe()
 
     await runner._stream_producer(
         session_id=sid, feedback="hi", lang="zh",
@@ -148,8 +148,8 @@ async def test_producer_publishes_thinking_to_sidecar(monkeypatch, _seeded_sessi
 
     main_events = [e async for e in main_sub]
     thinking_events = [e async for e in thinking_sub]
-    assert any(e["event"] == "thinking_chunk" for e in thinking_events)
-    assert not any(e["event"] == "thinking_chunk" for e in main_events)
+    assert any(e["event"] == "thinking_delta" for e in thinking_events)
+    assert not any(e["event"] == "thinking_delta" for e in main_events)
 
 
 async def test_producer_skips_summary_when_not_done(monkeypatch, _seeded_session):
@@ -167,7 +167,7 @@ async def test_producer_skips_summary_when_not_done(monkeypatch, _seeded_session
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    sub = main_ch.subscribe()
+    sub = await main_ch.subscribe()
 
     await runner._stream_producer(
         session_id=sid, feedback="hi", lang="zh",
@@ -192,8 +192,8 @@ async def test_producer_emits_error_on_exception(monkeypatch, _seeded_session):
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    main_sub = main_ch.subscribe()
-    thinking_sub = thinking_ch.subscribe()
+    main_sub = await main_ch.subscribe()
+    thinking_sub = await thinking_ch.subscribe()
 
     await runner._stream_producer(
         session_id=sid, feedback="hi", lang="zh",
@@ -211,7 +211,7 @@ async def test_producer_404_when_session_missing(monkeypatch):
     """No session seeded — producer should publish error and close."""
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    main_sub = main_ch.subscribe()
+    main_sub = await main_ch.subscribe()
 
     await runner._stream_producer(
         session_id="nope", feedback="hi", lang="zh",
@@ -277,7 +277,7 @@ async def test_no_subscriber_watchdog_triggers_interrupt(monkeypatch, _seeded_se
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     # No main subscriber attached. (Sidecar subscriber added — must not count.)
-    thinking_sub = thinking_ch.subscribe()  # noqa: F841
+    thinking_sub = await thinking_ch.subscribe()  # noqa: F841
 
     producer = asyncio.create_task(runner._stream_producer(
         session_id=sid, feedback="hi", lang="zh",
@@ -324,7 +324,7 @@ async def test_run_skill_stream_producer_publishes_through_done(monkeypatch, tmp
     sid = sessions.new_session_id()
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    sub = main_ch.subscribe()
+    sub = await main_ch.subscribe()
 
     await runner._run_skill_stream_producer(
         session_id=sid,
@@ -367,8 +367,8 @@ async def test_run_skill_stream_producer_emits_error_on_exception(monkeypatch, t
     sid = sessions.new_session_id()
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    main_sub = main_ch.subscribe()
-    thinking_sub = thinking_ch.subscribe()
+    main_sub = await main_ch.subscribe()
+    thinking_sub = await thinking_ch.subscribe()
 
     await runner._run_skill_stream_producer(
         session_id=sid,
@@ -445,7 +445,7 @@ async def test_heartbeat_emitted_during_long_silence(monkeypatch, _seeded_sessio
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    sub = main_ch.subscribe()
+    sub = await main_ch.subscribe()
 
     await runner._stream_producer(
         session_id=sid, feedback="hi", lang="zh",
@@ -485,7 +485,7 @@ async def test_heartbeat_label_matches_current_phase(monkeypatch, _seeded_sessio
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    sub = main_ch.subscribe()
+    sub = await main_ch.subscribe()
 
     await runner._stream_producer(
         session_id=sid, feedback="hi", lang="zh",
@@ -528,7 +528,7 @@ async def test_heartbeat_stops_after_turn_end(monkeypatch, _seeded_session):
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    sub = main_ch.subscribe()
+    sub = await main_ch.subscribe()
 
     await runner._stream_producer(
         session_id=sid, feedback="hi", lang="zh",
@@ -568,7 +568,7 @@ async def test_watchdog_does_not_fire_when_subscriber_attached(monkeypatch, _see
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     # Real main subscriber — keeps the turn alive.
-    main_sub = main_ch.subscribe()  # noqa: F841
+    main_sub = await main_ch.subscribe()  # noqa: F841
 
     await runner._stream_producer(
         session_id=sid, feedback="hi", lang="zh",

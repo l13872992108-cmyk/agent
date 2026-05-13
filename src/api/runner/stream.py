@@ -364,7 +364,7 @@ async def _drive_stream_turn(
                     cost_usd = data.get("cost_usd")
                     sdk_returned = data.get("sdk_session_id")
             else:  # thinking
-                if first_thinking_at is None and evt.get("event") == "thinking_chunk":
+                if first_thinking_at is None and evt.get("event") == "thinking_delta":
                     first_thinking_at = time.monotonic()
                     logger.info(
                         "[sdk-latency] first_thinking after %.0fms",
@@ -373,7 +373,7 @@ async def _drive_stream_turn(
                     if first_msg_at is None:
                         first_msg_at = first_thinking_at
                         logger.info(
-                            "[sdk-latency] first_msg after %.0fms (event=thinking_chunk)",
+                            "[sdk-latency] first_msg after %.0fms (event=thinking_delta)",
                             (first_msg_at - turn_started_at) * 1000,
                         )
                 await thinking_channel.publish(evt)

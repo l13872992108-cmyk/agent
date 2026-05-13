@@ -1,1 +1,0 @@
-podman logs  agent-skill-platform

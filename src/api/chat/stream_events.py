@@ -175,10 +175,11 @@ async def stream_turn(
                     )
                     if text:
                         cleaned = _sanitize(text, source="stream-thinking")
+                        logger.info("[thinking] len=%d text=%r", len(cleaned), cleaned)
                         for chunk in _chunks(cleaned, thinking_flush):
                             yield _THINKING, {
-                                "event": "thinking_chunk",
-                                "data": {"text": chunk},
+                                "event": "thinking_delta",
+                                "data": {"delta": chunk},
                             }
                     pe = _phase_evt("thinking")
                     if pe:

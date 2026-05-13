@@ -111,7 +111,7 @@ Canonical triage labels used as-is. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Single-context repo — one `CONTEXT.md` at repo root + 设计决策溯源见 `docs/91.design-rationale.md`。
+Multi-context repo — see `CONTEXT-MAP.md` at repo root. Skills read from three contexts: Platform (core behavior, security), Protocol (CSIP, runtime API), Operations (deploy, logging). Design rationale: `docs/91.design-rationale.md`. See `docs/agents/domain.md`.
 
 
 **修改 `src/` 文件后，必须同步更新以下内容（无需用户提醒）。**

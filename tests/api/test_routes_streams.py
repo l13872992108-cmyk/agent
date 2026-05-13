@@ -255,8 +255,8 @@ async def test_chat_stream_interrupt_emits_error_to_main_and_sidecar(
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     main_ch = EventChannel()
     thinking_ch = EventChannel()
-    main_sub = main_ch.subscribe()
-    thinking_sub = thinking_ch.subscribe()
+    main_sub = await main_ch.subscribe()
+    thinking_sub = await thinking_ch.subscribe()
 
     producer_task = asyncio.create_task(runner._stream_producer(
         session_id=sid, feedback="hi", lang="zh",

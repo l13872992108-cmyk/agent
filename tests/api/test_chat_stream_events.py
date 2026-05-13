@@ -175,9 +175,9 @@ async def test_thinking_block_lands_on_thinking_channel_not_main():
     events = await _drain(client)()
     main_types = [e["event"] for ch, e in events if ch == "main"]
     thinking_types = [e["event"] for ch, e in events if ch == "thinking"]
-    assert "thinking_chunk" in thinking_types
-    assert "thinking_chunk" not in main_types
-    assert any(e["data"]["text"] == "internal reasoning"
+    assert "thinking_delta" in thinking_types
+    assert "thinking_delta" not in main_types
+    assert any(e["data"]["delta"] == "internal reasoning"
                for ch, e in events if ch == "thinking")
 
 
@@ -275,7 +275,7 @@ async def test_long_thinking_block_split_into_multiple_chunks(monkeypatch):
     ]])
     events = await _drain(client)()
     thinking_chunks = [
-        e for ch, e in events if ch == "thinking" and e["event"] == "thinking_chunk"
+        e for ch, e in events if ch == "thinking" and e["event"] == "thinking_delta"
     ]
     assert len(thinking_chunks) == 3  # 20 / 8 -> 8/8/4
 
@@ -353,8 +353,8 @@ async def test_thinking_block_redacts_url_token_and_jwt():
     ]])
     events = await _drain(client)()
     thinking = "".join(
-        e["data"]["text"] for ch, e in events
-        if ch == "thinking" and e["event"] == "thinking_chunk"
+        e["data"]["delta"] for ch, e in events
+        if ch == "thinking" and e["event"] == "thinking_delta"
     )
     assert "8.166.112.153" not in thinking
     assert "knowledge-engine" not in thinking

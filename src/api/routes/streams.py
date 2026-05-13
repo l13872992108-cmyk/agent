@@ -79,7 +79,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # for the entire turn. Hoisting the registration up makes the
         # channel available the moment the endpoint returns.
         if verdict == "new":
-            thinking_channel = EventChannel()
+            thinking_channel = EventChannel(backlog=200)
             inflight.register_thinking_channel(session_id, thinking_channel)
             asyncio.create_task(runner._stream_producer(
                 session_id=session_id,
@@ -89,7 +89,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
                 thinking_channel=thinking_channel,
             ))
 
-        sub = entry.channel.subscribe()
+        sub = await entry.channel.subscribe()
 
         async def _gen() -> AsyncIterator[bytes]:
             event_id = 0
@@ -141,7 +141,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # Subscribe first (the channel drops events when nobody's
         # listening), then publish the synthetic session_id frame so
         # it's the first event delivered to the subscriber.
-        sub = entry.channel.subscribe()
+        sub = await entry.channel.subscribe()
         await entry.channel.publish({
             "event": "session_id",
             "data": {"session_id": session_id},
@@ -152,7 +152,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # producer task — same thinking-sidecar race applies for the
         # first turn (datavibe-backend's _consume_thinking issues GET
         # /thinking the moment it receives our ``session_id`` event).
-        thinking_channel = EventChannel()
+        thinking_channel = EventChannel(backlog=200)
         inflight.register_thinking_channel(session_id, thinking_channel)
         asyncio.create_task(runner._run_skill_stream_producer(
             session_id=session_id,
@@ -193,7 +193,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
                 "stream. Start a /chat/stream first.",
             )
 
-        sub = channel.subscribe()
+        sub = await channel.subscribe()
 
         async def _gen() -> AsyncIterator[bytes]:
             event_id = 0

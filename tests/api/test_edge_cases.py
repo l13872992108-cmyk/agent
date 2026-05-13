@@ -694,7 +694,7 @@ async def test_event_channel_subscribe_after_close_raises():
     ch = EventChannel()
     await ch.close()
     with pytest.raises(ChannelClosed):
-        ch.subscribe()
+        await ch.subscribe()
 
 
 @pytest.mark.asyncio
@@ -711,8 +711,8 @@ async def test_event_channel_publish_after_close_is_silent():
 async def test_event_channel_close_terminates_all_subscribers():
     from api.chat.channel import EventChannel
     ch = EventChannel()
-    sub_a = ch.subscribe()
-    sub_b = ch.subscribe()
+    sub_a = await ch.subscribe()
+    sub_b = await ch.subscribe()
     await ch.publish({"event": "a", "data": {}})
     await ch.close()
 
@@ -729,10 +729,10 @@ async def test_event_channel_subscribe_after_publish_misses_history():
     relies on this — attaching mid-turn shouldn't replay prior frames."""
     from api.chat.channel import EventChannel
     ch = EventChannel()
-    early_sub = ch.subscribe()
+    early_sub = await ch.subscribe()
     await ch.publish({"event": "first", "data": {}})
 
-    late_sub = ch.subscribe()  # AFTER first publish
+    late_sub = await ch.subscribe()  # AFTER first publish
     await ch.publish({"event": "second", "data": {}})
     await ch.close()
 
