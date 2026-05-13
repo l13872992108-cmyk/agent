@@ -232,3 +232,26 @@ async def test_list_session_resources_endpoint(client, monkeypatch):
 def test_download_unknown_resource_404(client):
     resp = client.get("/api/v1/sessions/whatever/resources/deadbeefdeadbeef")
     assert resp.status_code == 404
+
+
+def test_list_session_resources_after_session_evicted(client, monkeypatch):
+    # SQLite row gone (SESSION_TTL_HOURS=24h) but files on disk
+    # (RESULTS_TTL_HOURS=168h) — storage fallback should still surface them.
+    sid = "deadbeef"
+    from api import storage as storage_mod
+
+    monkeypatch.setattr(
+        storage_mod, "list_session_resources",
+        lambda s: [{"resource_id": "abc", "role": "artifact", "filename": "x.md", "media_type": "text/markdown"}],
+    )
+    resp = client.get(f"/api/v1/sessions/{sid}/resources")
+    assert resp.status_code == 200
+    assert resp.json()["resources"][0]["resource_id"] == "abc"
+
+
+def test_list_session_resources_unknown_session_404(client, monkeypatch):
+    from api import storage as storage_mod
+
+    monkeypatch.setattr(storage_mod, "list_session_resources", lambda s: [])
+    resp = client.get("/api/v1/sessions/nosuchsid/resources")
+    assert resp.status_code == 404

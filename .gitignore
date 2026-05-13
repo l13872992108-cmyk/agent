@@ -25,3 +25,5 @@ docs/superpowers/*
 .claude/scheduled_tasks.lock
 *.tar.gz
 /*.yml
+/logs/
+.scratch/

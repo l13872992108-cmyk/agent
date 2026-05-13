@@ -14,11 +14,21 @@ def register(app: FastAPI, limiter: Limiter) -> None:
     @app.get("/api/v1/sessions/{session_id}/resources")
     @limiter.limit("100/minute")
     async def list_resources(request: Request, session_id: str):
-        if sessions.get(session_id) is None and not sessions.get_sdk_session(session_id):
+        # Session row in SQLite expires at SESSION_TTL_HOURS (24h default) but
+        # the on-disk deliverables under results/{sid}/ live until
+        # RESULTS_TTL_HOURS (168h). During that window storage.list_session_resources
+        # still has a filesystem fallback — let it through so old download links
+        # work even after the session metadata is evicted.
+        resources = storage.list_session_resources(session_id)
+        session_known = (
+            sessions.get(session_id) is not None
+            or sessions.get_sdk_session(session_id)
+        )
+        if not session_known and not resources:
             raise http_error(request.state.request_id, 404, f"Session not found: {session_id}")
         return {
             "session_id": session_id,
-            "resources": storage.list_session_resources(session_id),
+            "resources": resources,
         }
 
     @app.get("/api/v1/sessions/{session_id}/resources/{resource_id}")
