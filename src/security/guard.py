@@ -328,13 +328,15 @@ async def hook_detect_injection(input_data, tool_use_id, context):
             "INJECTION_REJECTED source=hook keyword=%s prompt_len=%d",
             rejected[0], len(prompt_text),
         )
+        # ``reason`` is fed back to the model so it understands the block; the
+        # matched keyword stays out of it because (a) model might echo it back
+        # to the user in a polite refusal, (b) the keyword is already in the
+        # audit line above. Same reasoning for ``systemMessage`` (host-visible
+        # but flows through logs).
         return {
             "decision": "block",
-            "reason": f"检测到可疑内容（{rejected[0]}），prompt 未送达 LLM。",
-            "systemMessage": (
-                f"⚠ UserPromptSubmit hook 拦截（高敏感关键词: {rejected[0]}）。"
-                "用户输入未送达 LLM。"
-            ),
+            "reason": "输入命中安全策略，未送达 LLM。",
+            "systemMessage": "⚠ UserPromptSubmit hook 拦截：输入命中安全策略。",
         }
 
     matched = [kw for kw in INJECTION_KEYWORDS_LOG if kw in lower]
@@ -605,7 +607,13 @@ def check_prompt_injection(text: str) -> None:
                 "INJECTION_REJECTED source=runner keyword=%s text_len=%d",
                 kw, len(text),
             )
-            raise PromptInjectionError(f"检测到可疑内容: {kw}")
+            # Exception message MUST stay generic — it reaches the user via
+            # SSE ``event: error`` (see runner/stream.py:_publish_terminal_error
+            # → ``str(exc)``). Interpolating the matched keyword lets an
+            # attacker reverse-engineer the blacklist by probing strings and
+            # watching which ones get echoed back. Keyword detail is already
+            # in audit log above.
+            raise PromptInjectionError("输入不符合内容政策，请调整后重试。")
 
 
 # ---------------------------------------------------------------------------

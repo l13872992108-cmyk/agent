@@ -2,7 +2,7 @@
 # Local-build-then-ship deploy path.
 #
 # Builds a linux/amd64 image on this host, saves it to a gzipped tar, and
-# scps the tar + docker-compose.yml to the deployment server. Then run
+# scps the tar to the deployment server. Then run
 # scripts/server_load_and_run.sh on the server to load and start it.
 #
 # Account split:
@@ -38,7 +38,7 @@ echo "=== Upload to ${REMOTE_HOST}:${REMOTE_DIR}/ ==="
 # scp does not auto-create parent dirs — mkdir deploy/ first so the
 # squid.conf upload below lands at a known path.
 ssh "$REMOTE_HOST" "mkdir -p '${REMOTE_DIR}/deploy'"
-scp "$TAR_FILE" docker-compose.yml "$REMOTE_HOST:$REMOTE_DIR/"
+scp "$TAR_FILE" "$REMOTE_HOST:$REMOTE_DIR/"
 scp deploy/squid.conf "$REMOTE_HOST:$REMOTE_DIR/deploy/"
 
 echo "=== Chown uploaded files to ${REMOTE_USER}:${REMOTE_USER} ==="
@@ -49,7 +49,7 @@ echo "=== Chown uploaded files to ${REMOTE_USER}:${REMOTE_USER} ==="
 # Non-recursive chown on ``deploy`` covers the dir itself (created by
 # ``mkdir -p`` as the login user) without touching any other files that
 # may already live inside it.
-CHOWN_TARGETS="'${TAR_FILE}' docker-compose.yml deploy deploy/squid.conf"
+CHOWN_TARGETS="'${TAR_FILE}' deploy deploy/squid.conf"
 ssh "$REMOTE_HOST" "
   cd '${REMOTE_DIR}' && \
   ( sudo -n chown ${REMOTE_USER}:${REMOTE_USER} ${CHOWN_TARGETS} 2>/dev/null \

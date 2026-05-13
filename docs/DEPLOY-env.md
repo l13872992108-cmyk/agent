@@ -114,7 +114,7 @@ done
 |---|---|---|
 | SSH 登录账号 | `datavibe`（root-capable）| `scp` / `apt install` / `sudo` 走这个 |
 | Runtime 用户 | `platform` | rootless podman 跑容器；deploy artifact 最终 chown 到这个用户 |
-| 部署目录 | `/home/platform/svr/agent-skill-platform/` | tar.gz / docker-compose.yml / deploy/squid.conf / results/ / logs/ 都在这里 |
+| 部署目录 | `/home/platform/svr/agent-skill-platform/` | tar.gz / deploy/squid.conf / results/ / logs/ 都在这里 |
 | `.env` 位置 | `/home/platform/svr/agent-skill-platform/.env` | 生产 secrets，从未进入 repo；首次部署需要手工 scp 上去 |
 
 `.env` 必须包含的字段见 [`scripts/server_load_and_run.sh`](../scripts/server_load_and_run.sh) 文件头注释。

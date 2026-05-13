@@ -1,0 +1,241 @@
+# 架构总览
+
+整体架构 + 核心实现的导航图。**协议、API 字段、设计决策、部署、安全、日志的细节不在本文档复述**——直接看引用的源文件 / 既有文档。
+
+定位 / 不做什么 见 @docs/01.index.md。
+
+---
+
+## 1. 分层
+
+```
+┌───────────────────────────────────────────────────────────────────────────┐
+│  HTTP 边界                                                                  │
+│   BearerToken (ASGI)  →  RequestID  →  BodySizeLimit  →  GlobalConcurrency │
+│   →  CORS  →  GZip                                                          │
+│   @src/api/auth.py  @src/api/middleware.py                                  │
+├───────────────────────────────────────────────────────────────────────────┤
+│  路由层（领域分包）                                                          │
+│   health / skills / sessions / resources / streams                          │
+│   @src/api/routes/                                                          │
+├───────────────────────────────────────────────────────────────────────────┤
+│  编排层 — Runner                                                             │
+│   ├─ batch     : run_skill / chat / 单 turn 执行 + outputs 重试            │
+│   ├─ stream    : SSE producer + heartbeat + no-subscriber watchdog         │
+│   ├─ pool      : ClaudeSDKClient 缓存（TTL 5min，60s 扫除空闲）            │
+│   └─ workspace : 每会话 results/<sid>/workspace 软链/复制 skill 目录       │
+│   @src/api/runner/                                                          │
+├───────────────────────────────────────────────────────────────────────────┤
+│  对话原语 — Chat                                                            │
+│   channel / turn (batch) / sse / stream_events / tool_progress / marker /  │
+│   summary / heartbeat_labels                                                │
+│   @src/api/chat/                                                            │
+├───────────────────────────────────────────────────────────────────────────┤
+│  Claude Agent SDK 子进程（Node.js claude-code CLI）                         │
+│   读 .claude/skills/<skill>/SKILL.md，执行 LLM，吐 AssistantMessage /      │
+│   ResultMessage / RateLimitEvent 等                                         │
+│   配置见 @src/config.py（ClaudeAgentOptions 工厂） + @src/api/sdk_options.py │
+├───────────────────────────────────────────────────────────────────────────┤
+│  Workspace（每会话隔离的文件系统）                                            │
+│   results/<run_id>/workspace/                                               │
+│     ├─ .claude/skills/<skill>/SKILL.md   （软链到 project_sources/）        │
+│     ├─ output/<declared-outputs>          （SKILL 必产文件）                │
+│     └─ <work-files>                       （SKILL 中间产物）                │
+│   @src/api/runner/workspace.py                                              │
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+中间件运行顺序 + 安装顺序的关系见 @src/api/app.py:226 注释（FastAPI 是逆序 wrap，**改动这块务必读注释**）。
+
+---
+
+## 2. 核心模块
+
+### API / HTTP 入口
+
+| 模块 | 文件 | 职责 |
+|------|------|------|
+| App 工厂 | @src/api/app.py | lifespan（DB init / `generate_projects` diff-sync / SKILL frontmatter 校验 / 周期 cleanup + pool evict）+ middleware 装配 |
+| Uvicorn 入口 | @src/api/main.py | `uv run src/api/main.py` 启动壳 |
+| Bearer auth | @src/api/auth.py | ASGI 边界鉴权（`API_AUTH_TOKEN` 未设时跳过 + WARNING） |
+| 通用 middleware | @src/api/middleware.py | RequestID / BodySizeLimit (1 MiB) / GlobalConcurrency (32) |
+| Pydantic 模型 | @src/api/models.py | 请求 / 响应模型；改字段同步 @docs/06.api-integration-guide.md |
+| 路由集合 | @src/api/routes/ | 按领域分包；新增端点先看 `routes/__init__.py` |
+
+### 编排 / 执行
+
+| 模块 | 文件 | 职责 |
+|------|------|------|
+| Runner 门面 | @src/api/runner/__init__.py | re-export `run_skill` / `chat` / `interrupt_turn` / async wrappers |
+| 批式执行 | @src/api/runner/batch.py | `run_skill` / `chat` / `_run_turn`：drain 一个 SDK turn → 返回 `_TurnFrame` |
+| SSE 流式 | @src/api/runner/stream.py | `_stream_producer`：心跳 + tool_progress + 实时 token；无订阅者 watchdog |
+| Client Pool | @src/api/runner/pool.py | 同 `session_id` 命中复用子进程；`_in_use` 避免长 turn 被扫除 |
+| Workspace | @src/api/runner/workspace.py | 软链 + 副本策略，受 hook 校验保护 |
+| In-flight 注册表 | @src/api/inflight.py | per-session 单 turn 并发控制（attach / 409） |
+| Session 持久化 | @src/api/sessions.py + @src/api/_db.py | SQLite（WAL）；TTL + async_status |
+| Resource 注册 | @src/api/storage/registry.py | `sha256(session_id:filename)[:16]` → 磁盘路径；DB 缺失走 fs fallback |
+| Resource 清理 | @src/api/storage/cleanup.py | 周期 evict 过期 results |
+
+### CSIP + Chat
+
+| 模块 | 文件 | 职责 |
+|------|------|------|
+| CSIP 解析 | @src/api/csip.py | SKILL.md frontmatter → StageCatalog → prompt manifest；marker 模板注入 |
+| Marker 解析 | @src/api/chat/marker.py | 从 LLM 文本里提取 `[STATE: ...]` |
+| Turn collect | @src/api/chat/turn.py | 非流式收集 + TD-006 marker 缺失 retry nudge |
+| SSE 事件流 | @src/api/chat/stream_events.py | 流式版本，与 turn.py 共享 marker / sanitize |
+| 总结生成 | @src/api/chat/summary.py | 工作流终止时跑 `_SUMMARY_PROMPT` 收尾 |
+| Tool progress | @src/api/chat/tool_progress.py | server tool / MCP tool 调用进度广播 |
+
+CSIP 规范本身见 @docs/02.csip-protocol.md，运行时映射见 @docs/05.api-runtime-protocol.md。
+
+### 横切层
+
+| 模块 | 文件 | 职责 |
+|------|------|------|
+| 配置工厂 | @src/config.py | `ClaudeAgentOptions` 拼装；模型解析；hook registry 校验；`_UNTRUSTED_DATA_ANCHOR` + `_TOOL_DISPATCH_POLICY` 系统 prompt |
+| 路径常量 | @src/paths.py | `REPO_ROOT` 单一来源 |
+| 路径黑名单 | @src/constants.py | 配合 security 用 |
+| 安全 hook | @src/security/guard.py | 阻断/观察类 hook 集合（SSRF / Bash / Write / 敏感文件 / 注入检测 / 工具响应扫描） |
+| Bash 策略 | @src/security/bash_policy.py | `bashlex` 解析 + 白/黑名单 + workspace 包含校验 |
+| 输出清洗 | @src/security/sanitize.py + @src/security/streaming_sanitizer.py | 路径 / 内部 tool 名 红线化；流式版本带状态机 |
+| 输出模式扫描 | @src/security/grounding.py | 11 类 `OUTPUT_PATTERN_HIT` 正则（audit-only） |
+| Skill 注册 | @src/security/skill_registry.py | 跟踪每会话挂载的 skill 内容，供 sanitize / scan 引用 |
+| Audit logger | @src/security/audit.py | 独立 sink → `logs/agent_audit.log`，不污染应用日志 |
+| 结构化日志 | @src/_logging.py | `get_logger()` + `[sid=... req=...]` 上下文注入；`@timed` 阶段计时 |
+| 请求计时 | @src/_request_timing.py | `request_timing_scope` → `[request-summary]` 汇总 |
+| 请求用量 | @src/_request_usage.py | `[request-usage]` token / cost |
+
+安全分层 / 防线总览见 @docs/92.security.md；日志格式 + grep cookbook 见 @docs/93.logging.md。
+
+### MCP servers（in-process）
+
+| 模块 | 文件 | 用途 |
+|------|------|------|
+| Online search | @src/mcp_servers/online_search.py | 配置 `DASHSCOPE_API_KEY` 时禁用原生 WebSearch/WebFetch，挂载阿里云百炼代理（工具名 `mcp__online__search`） |
+| Knowledge QA | @src/mcp_servers/knowledge_qa.py | YS 基础知识库 MCP；项目通过 `metadata.toml` 的 `mcp_servers` opt-in |
+
+挂载 / 注册流程见 @docs/03.skill-execution-protocol.md §8.1。
+
+---
+
+## 3. 关键数据流
+
+### 3.1 一次 `/tasks/{skill}/run`（同步批式）
+
+```
+POST /api/v1/projects/<proj>/tasks/<skill>/run
+   │
+   ▼ routes/skills.py
+runner.run_skill(session_id, skill_name, topic, project_name)
+   │ ├─ provision_workspace()           （软链 SKILL.md → workspace）
+   │ ├─ pool.get_cached() or 新建 client（ClaudeAgentOptions 拼装 + system prompt）
+   │ ├─ csip.build_manifest()           （注入 marker quick reference）
+   │ └─ chat.turn.collect_turn(client)
+   │      ├─ SDK receive_response() 异步迭代
+   │      ├─ AssistantMessage.TextBlock 累积 + sanitize_text
+   │      ├─ ToolUseBlock → audit + hook 链（block_ssrf / bash_policy / protect_writes ...）
+   │      ├─ ResultMessage → 提取 sdk_session_id / duration_ms / cost_usd
+   │      └─ marker.parse_state() 解析 [STATE: ...]
+   │ ↓
+   │ storage.registry.collect_declared_outputs() 扫描 output/<declared>
+   │ ↓
+   └─ 返回 _TurnFrame → API 响应（含 session_state / resources[]）
+```
+
+字段映射细节（marker → API JSON）见 @docs/05.api-runtime-protocol.md。
+
+### 3.2 异步 `/execute` + `/continue`
+
+```
+POST .../tasks/<skill>/execute → start_async()
+   ├─ sessions.new_session_id()
+   ├─ AsyncStatus.QUEUED
+   └─ asyncio.create_task(_async_run_task) → 后台跑
+                                  ↓
+                          AsyncStatus.RUNNING → DONE / ERROR / CANCELLED
+
+GET .../sessions/<sid>            → 查 async_status + 最新 result
+POST .../sessions/<sid>/continue  → continue_async(feedback)（必须 DONE 状态）
+POST .../sessions/<sid>/interrupt → runner.interrupt_turn(): client.interrupt() + task.cancel()
+```
+
+详见 @src/api/runner/__init__.py:69-194（`interrupt_turn` / `start_async` / `continue_async` / `_async_*_task`）。
+
+### 3.3 SSE `/streams/<sid>`
+
+```
+GET /api/v1/streams/<sid>  (text/event-stream)
+   │
+   ▼ routes/streams.py
+runner._stream_producer(session_id, channel)
+   ├─ channel.subscribe() （多订阅者用 fan-out queue）
+   ├─ heartbeat task     （每 N 秒 ping + elapsed_ms）
+   ├─ no-subscriber watchdog（订阅者全断 → 提前停 producer）
+   └─ 把 batch turn 的 events 翻译成 SSE
+         event: tool_progress / partial_text / state / done / error
+```
+
+`channel` 是 batch turn 与 SSE 之间的事件桥；producer 不持有 SDK client，turn 跑在 batch 路径上，channel 把 tool/marker/text 事件分发出去。
+
+### 3.4 资源（产物）注册
+
+```
+SKILL 在 workspace 内写 output/<declared-name>
+   │
+   ▼ collect_declared_outputs(workspace)  @src/api/storage/scanner.py
+declared_outputs = frontmatter.csip.outputs[]
+   │
+   ▼ registry.upsert(session_id, filename, path)
+result_id = sha256(f"{session_id}:{filename}")[:16]
+   │
+   ▼ 写 SQLite + 返回 ResourceRecord
+                       ↓
+GET /api/v1/resources/<result_id>      → 流式回 + media_type
+GET /api/v1/sessions/<sid>/result      → 列出该 session 全部 resources
+```
+
+清理策略：`storage.cleanup.cleanup_expired_results()`，lifespan 启动 + 每小时扫一次。
+
+---
+
+## 4. 横切关注点
+
+| 关注点 | 入口 | 详细文档 |
+|--------|------|---------|
+| 安全（hook + 系统 prompt + 出口） | @src/security/guard.py + @src/config.py:_UNTRUSTED_DATA_ANCHOR | @docs/92.security.md（必读）+ @docs/DEPLOY-topology.md（L3 出口） |
+| 日志（结构化 + audit） | @src/_logging.py + @src/security/audit.py | @docs/93.logging.md |
+| CSIP（协议 + 解析 + prompt 注入） | @src/api/csip.py | @docs/02.csip-protocol.md |
+| Prompt 层（系统 / CSIP / 工具描述） | 见 @CLAUDE.md "Prompt 清单"（清单是 source of truth） | — |
+| 持久化（session / resource） | @src/api/sessions.py + @src/api/storage/registry.py | @docs/05.api-runtime-protocol.md §8 / §6 |
+| 并发控制（in-flight / 全局） | @src/api/inflight.py + @src/api/middleware.py:GlobalConcurrencyMiddleware | @docs/06.api-integration-guide.md §7.5 |
+| Pool 生命周期 | @src/api/runner/pool.py | 见模块 docstring + @src/api/app.py:_periodic_pool_evict |
+| Skill 加载 + 项目生成 | @src/generate_projects.py + @project_sources/metadata.toml | @docs/03.skill-execution-protocol.md §3 / §4 |
+| 部署拓扑（squid / 双 network / 防火墙） | @deploy/ | @docs/DEPLOY-topology.md + @docs/DEPLOY.md |
+
+---
+
+## 5. 改某层时同步改哪些文档
+
+权威映射在 @CLAUDE.md "代码文件 → 文档映射表"。一句话归纳：
+
+- 改 **协议** → @docs/02 → @docs/05 → @docs/06
+- 改 **API 字段** → @src/api/models.py + @src/api/main.py + @docs/06 §6
+- 改 **runtime 编排 / runner** → @docs/05
+- 改 **安全 hook / Bash 策略** → @docs/03 §7 + @docs/92
+- 改 **关键设计决策** → @docs/91.design-rationale.md（追加章节）+ cross-link 受影响协议文档
+
+新增 prompt 前必须过 @CLAUDE.md "Prompt 清单" 四道门槛。
+
+---
+
+## 6. 入口速查
+
+| 我想理解... | 起点 |
+|------------|------|
+| 一次请求经过哪些层 | @src/api/app.py（middleware 顺序）→ @src/api/routes/ → @src/api/runner/ |
+| Skill 怎么被加载执行 | @docs/03.skill-execution-protocol.md + @src/generate_projects.py |
+| 前端 API 怎么对接 | @docs/06.api-integration-guide.md |
+| 平台为什么这么设计 | @docs/91.design-rationale.md |
+| 本地怎么跑起来 | @docs/DEVELOP.md |
+| 怎么部署 / 出口防火墙规则 | @docs/DEPLOY.md + @docs/DEPLOY-topology.md |

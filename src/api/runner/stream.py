@@ -288,11 +288,12 @@ async def _drive_stream_turn(
     - ``[turn] start`` / ``[turn] end duration_ms=NNN`` around the drain
     - ``[csip-structured] status=... stage_id=... gate_id=...`` once a
       ``state`` event arrives, OR ``[csip-no-marker]`` if the turn
-      finishes without one. ``no-marker`` (not ``unstructured``) here
-      reflects that the SSE path doesn't attempt retry — multi-round
-      clarification turns are expected to land here, so this isn't
-      inherently a regression. The batch path uses ``[csip-unstructured]``
-      because it logs that line *after* a retry has already failed.
+      finishes without one **and** the retry below also failed. The
+      stream path now mirrors batch ``collect_turn`` TD-006: missing
+      marker → send ``_RETRY_NUDGE`` → re-drive ``stream_turn`` once →
+      capture state from the retry (events NOT republished to the wire).
+      Retry-only frames are logged via ``[csip-stream-retry]`` and
+      ``[csip-stream-retry-result]`` for ops greppability.
     """
     from ..chat import stream_events
     from _request_timing import record_stage as _record_stage
@@ -376,6 +377,53 @@ async def _drive_stream_turn(
                             (first_msg_at - turn_started_at) * 1000,
                         )
                 await thinking_channel.publish(evt)
+
+        # If the turn drained cleanly without a CSIP marker, send one nudge
+        # and re-drive ``stream_turn`` against the same client. Matches the
+        # batch path's TD-006 retry (see ``chat/turn.py:collect_turn``) so
+        # the protocol contract in docs/02 §4.2 ("retry once, then fall back
+        # to unstructured") holds across batch + stream. Retry events are
+        # NOT republished to the wire — the client already saw one complete
+        # turn; the retry is a purely internal patch to recover the missing
+        # marker. Bounded to one attempt; cost/duration get merged. Discovered
+        # by 2026-05-13 chaos run O3 — workflow stalls at stage transitions
+        # when model forgets the marker.
+        if not csip_logged:
+            from ..chat.turn import _RETRY_NUDGE
+            logger.info("[csip-stream-retry] no marker — nudging LLM")
+            retry_started_at = time.monotonic()
+            try:
+                await client.query(_RETRY_NUDGE)
+                async for ch, evt in stream_events.stream_turn(
+                    client, catalog, timeout=timeout, lang=lang,
+                    raw_text_sink=None,  # retry should emit only the marker; don't pollute outer sink
+                ):
+                    if ch != "main":
+                        continue
+                    event = evt["event"]
+                    data = evt["data"]
+                    if event == "state":
+                        session_state = dict(data)
+                        logger.info(
+                            "[csip-structured] status=%s stage_id=%s gate_id=%s (after retry)",
+                            data.get("status"), data.get("stage_id"), data.get("gate_id"),
+                        )
+                        csip_logged = True
+                    elif event == "turn_end":
+                        if data.get("duration_ms"):
+                            duration_ms = (duration_ms or 0) + int(data["duration_ms"])
+                        if data.get("cost_usd"):
+                            cost_usd = (cost_usd or 0.0) + float(data["cost_usd"])
+            except Exception as exc:
+                # Retry failure shouldn't break the outer ``finally`` book-
+                # keeping — keep the original turn's data and let the
+                # csip-no-marker line fire as before.
+                logger.warning("[csip-stream-retry] failed: %s", exc)
+            retry_elapsed_ms = (time.monotonic() - retry_started_at) * 1000
+            logger.info(
+                "[csip-stream-retry-result] outcome=%s retry_duration_ms=%.0f",
+                "success" if csip_logged else "still_no_marker", retry_elapsed_ms,
+            )
     finally:
         # Emit even on cancellation / exception so partial-turn audits
         # still see *something*. The duration is wall-clock for the
@@ -383,14 +431,12 @@ async def _drive_stream_turn(
         # ``turn_end`` and is captured separately above.
         #
         # ``no-marker`` (vs the batch path's ``unstructured``) reflects
-        # design intent: SSE doesn't retry (chat/stream_events.py
-        # docstring §"Marker retry intentionally not replicated"), so
-        # this line fires whenever a turn ends without a marker —
-        # including legitimate clarification turns where no marker is
-        # expected. Use ``[csip-unstructured]`` (batch-only) when you
-        # want to find genuinely failing turns.
+        # the fallback after retry above also failed — same semantics as
+        # batch's ``[csip-unstructured]``. The retry block bridges them so
+        # the line now fires only when the model truly refuses to emit a
+        # marker despite the nudge.
         if not csip_logged:
-            logger.info("[csip-no-marker] turn ended without CSIP marker (no retry — see chat/stream_events.py)")
+            logger.info("[csip-no-marker] turn ended without CSIP marker (retry attempted, still missing)")
         elapsed_ms = (time.monotonic() - turn_started_at) * 1000
 
         def _fmt(t: Optional[float]) -> str:

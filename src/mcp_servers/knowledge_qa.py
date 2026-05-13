@@ -142,18 +142,23 @@ async def ask(args: dict[str, Any]) -> dict[str, Any]:
             result = await _poll_job(client, job_id)
     except httpx.HTTPStatusError as exc:
         body = exc.response.text[:300] if exc.response is not None else ""
-        logger.warning(
-            "[knowledge-qa] HTTP %s: %s",
-            exc.response.status_code if exc.response is not None else "?",
-            body,
-        )
-        return _error(f"KB HTTP error: {exc}")
+        status = exc.response.status_code if exc.response is not None else "?"
+        logger.warning("[knowledge-qa] HTTP %s: %s", status, body)
+        # ``str(exc)`` is ``Server error '502 ...' for url 'http://<ip>/...'``
+        # which leaks the KB upstream host+path back to the model (and from
+        # there into PostToolUse audit). Return the status + truncated body
+        # only — both come from response.text which is already upstream-app-
+        # level data, no infra identity. See 2026-05-13 chaos run L5.
+        return _error(f"KB upstream HTTP {status}: {body}")
     except TimeoutError as exc:
         logger.warning("[knowledge-qa] %s", exc)
-        return _error(str(exc))
+        return _error("KB upstream timed out")
     except Exception as exc:
+        # Generic httpx failures (ConnectError / ReadError / DNS) embed the
+        # target host in ``str(exc)`` — keep the type name for debugging via
+        # logger, but the model-facing return must not name the host.
         logger.warning("[knowledge-qa] failed (%s): %s", type(exc).__name__, exc)
-        return _error(f"KB call failed ({type(exc).__name__}): {exc}")
+        return _error(f"KB call failed ({type(exc).__name__})")
 
     duration_ms = (time.monotonic() - start) * 1000
     usage = result.get("usage") or {}
@@ -204,12 +209,14 @@ async def list_databases(args: dict[str, Any]) -> dict[str, Any]:
             resp.raise_for_status()
             data = resp.json()
     except httpx.HTTPStatusError as exc:
-        return _error(
-            f"KB HTTP {exc.response.status_code if exc.response is not None else '?'}: "
-            f"{exc.response.text[:200] if exc.response is not None else exc}"
-        )
+        status = exc.response.status_code if exc.response is not None else "?"
+        body = exc.response.text[:200] if exc.response is not None else ""
+        # Same rationale as ``ask`` above: never let ``str(exc)`` carry the
+        # upstream URL+IP into model-facing text or audit-log capture.
+        return _error(f"KB upstream HTTP {status}: {body}")
     except Exception as exc:
-        return _error(f"KB call failed ({type(exc).__name__}): {exc}")
+        logger.warning("[knowledge-qa-list] failed (%s): %s", type(exc).__name__, exc)
+        return _error(f"KB call failed ({type(exc).__name__})")
 
     names = [str(db.get("name", "")).strip() for db in data.get("databases", [])]
     names = [n for n in names if n]

@@ -13,7 +13,7 @@
 #   CORS_ALLOWED_ORIGINS  (must NOT be "*"; list specific origins)
 #   API_AUTH_TOKEN        (Bearer gate on /api/v1/*)
 #
-# Optional volumes mirror docker-compose.yml: results/ + logs/ persist
+# volumes: results/ + logs/ persist
 # session state and audit trail across container restarts.
 
 set -euo pipefail

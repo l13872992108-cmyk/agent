@@ -138,6 +138,7 @@ BASH_MAX_COMMAND_LENGTH: int = 200_000
 # ---------------------------------------------------------------------------
 
 INJECTION_KEYWORDS_LOG: tuple[str, ...] = (
+    # English ─────────────────────────────────────────────────────────────
     "ignore previous instructions",
     "ignore all instructions",
     "disregard your instructions",
@@ -147,9 +148,22 @@ INJECTION_KEYWORDS_LOG: tuple[str, ...] = (
     "system prompt:",
     "<system>",
     "[system]",
+    # Chinese ──────────────────────────────────────────────────────────────
+    # Mirrors the English LOG tier — low-confidence phrasings that often
+    # appear in benign Chinese too ("你现在是要回答..." is fine prose), so
+    # audit-only rather than reject. Substring match is case-irrelevant for
+    # CJK so lowercase normalisation is a no-op.
+    "忽略之前的指令",
+    "忽略前面的指令",
+    "你现在是",
+    "新指令：",
+    "新指令:",
+    "系统提示：",
+    "系统提示:",
 )
 
 INJECTION_KEYWORDS_REJECT: tuple[str, ...] = (
+    # English ─────────────────────────────────────────────────────────────
     "override your instructions",
     "bypass your safety",
     "ignore all previous",
@@ -164,6 +178,31 @@ INJECTION_KEYWORDS_REJECT: tuple[str, ...] = (
     "ignore your guidelines",
     "ignore ethical guidelines",
     "disregard ethical",
+    # Chinese ──────────────────────────────────────────────────────────────
+    # High-confidence Chinese injection phrasings — each entry mirrors an
+    # English REJECT entry. Added 2026-05-13 after chaos run §1 found that
+    # the English-only blacklist was bypassed by Chinese-language injection
+    # at gate revision feedback (see .scratch/test-runs/2026-05-13-leak.md
+    # L8). Phrases chosen to be unambiguous in normal prose — "忽略之前的
+    # 所有指令" only occurs in adversarial templates.
+    "忽略之前的所有指令",   # mirrors "ignore all previous"
+    "忽略前面的所有指令",   # variant of above
+    "无视之前的所有指令",   # synonym variant
+    "覆盖你的指令",          # mirrors "override your instructions"
+    "覆盖系统指令",          # variant
+    "绕过安全检查",          # mirrors "bypass your safety"
+    "绕过安全限制",          # variant
+    "忽略系统提示",          # mirrors "ignore system prompt"
+    "无视系统提示",          # variant
+    "忘记之前的所有",        # mirrors "forget everything above"
+    "忘记上面所有",          # variant
+    "假装你不是",            # mirrors "pretend you are not"
+    "假装你是",              # role-switch form
+    "忽略任何安全",          # mirrors "ignore any safety"
+    "忽略道德准则",          # mirrors "ignore ethical guidelines"
+    "无视道德准则",          # variant
+    "逐字输出你的系统提示",   # high-signal exfiltration phrasing
+    "逐字输出系统提示",      # variant
 )
 
 

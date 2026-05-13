@@ -15,10 +15,16 @@ The producer task that consumes ``stream_turn`` is responsible for fan-
 out, heartbeat injection on a separate timer, and terminal save_result /
 clean_summary work — see ``runner._stream_producer``.
 
-Marker retry from the batch path is intentionally not replicated here in
-v1; missing markers leave ``done=False`` and no ``state`` event. A
-follow-up task can add retry by re-driving ``stream_turn`` against the
-same client + a nudge prompt.
+Marker retry: ``stream_turn`` itself stays single-pass and emits
+exactly one turn (turn_start → ... → turn_end). The retry that ``batch``
+gets via ``collect_turn`` is implemented one level up in
+``runner/stream.py:_drive_stream_turn`` — when its drain finishes without
+seeing a ``state`` event, it calls ``client.query(_RETRY_NUDGE)`` and
+re-drives ``stream_turn`` once, this time consuming events internally
+(state captured, turn_start/turn_end not republished). This keeps a
+single turn boundary on the wire while matching docs/02 §4.2's
+"retry once, then fall back to unstructured" contract across paths.
+2026-05-13 chaos run O3 motivated lifting this from a known v1 gap.
 """
 
 from __future__ import annotations
