@@ -264,7 +264,7 @@ async def test_long_text_block_split_into_multiple_chunks(monkeypatch):
     assert len(texts) >= 2
 
 
-async def test_long_thinking_block_split_into_multiple_chunks(monkeypatch):
+async def test_long_thinking_block_yields_full_delta(monkeypatch):
     monkeypatch.setenv("STREAM_THINKING_BLOCK_FLUSH_CHARS", "8")
     client = _FakeClient([[
         _FakeAssistantMessage([
@@ -277,7 +277,8 @@ async def test_long_thinking_block_split_into_multiple_chunks(monkeypatch):
     thinking_chunks = [
         e for ch, e in events if ch == "thinking" and e["event"] == "thinking_delta"
     ]
-    assert len(thinking_chunks) == 3  # 20 / 8 -> 8/8/4
+    assert len(thinking_chunks) == 1  # full delta yielded as single block
+    assert thinking_chunks[0]["data"]["delta"] == "abcdefghijklmnopqrst"
 
 
 async def test_path_in_text_is_sanitized():

@@ -123,7 +123,6 @@ async def stream_turn(
     api_error_status: int | None = None
     last_phase: str | None = None
     text_flush = int(os.environ.get("STREAM_TEXT_BLOCK_FLUSH_CHARS", "512"))
-    thinking_flush = int(os.environ.get("STREAM_THINKING_BLOCK_FLUSH_CHARS", "512"))
     text_sanitizer = StreamingSanitizer(
         window=_TEXT_SANITIZER_WINDOW, source="stream-text",
     )
@@ -176,11 +175,10 @@ async def stream_turn(
                     if text:
                         cleaned = _sanitize(text, source="stream-thinking")
                         logger.info("[thinking] len=%d text=%r", len(cleaned), cleaned)
-                        for chunk in _chunks(cleaned, thinking_flush):
-                            yield _THINKING, {
-                                "event": "thinking_delta",
-                                "data": {"delta": chunk},
-                            }
+                        yield _THINKING, {
+                            "event": "thinking_delta",
+                            "data": {"delta": cleaned},
+                        }
                     pe = _phase_evt("thinking")
                     if pe:
                         yield pe
