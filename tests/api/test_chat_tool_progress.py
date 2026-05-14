@@ -115,16 +115,17 @@ def test_summarize_webfetch_no_url_returns_none():
 # Skill
 # ---------------------------------------------------------------------------
 
-def test_summarize_skill_load():
-    out = summarize_tool("Skill", {"skill": "ysinsight-knowledge-qa"})
-    assert out is not None
-    assert out["kind"] == "skill_load"
-    assert "ysinsight-knowledge-qa" in out["label"]
+def test_summarize_skill_is_suppressed():
+    """``Skill`` invocations must never surface a progress label.
 
-
-def test_summarize_skill_no_name_returns_none():
-    out = summarize_tool("Skill", {})
-    assert out is None
+    The ``skill`` input carries the internal skill identifier
+    (``datavibe``, ``ysinsight-knowledge-qa``, …) which the
+    ``mcp_tool_name_leak`` policy in CLAUDE.md forbids surfacing to end
+    users — even via the otherwise sanitized tool_progress channel.
+    """
+    assert summarize_tool("Skill", {"skill": "ysinsight-knowledge-qa"}) is None
+    assert summarize_tool("Skill", {"skill": "datavibe"}) is None
+    assert summarize_tool("Skill", {}) is None
 
 
 # ---------------------------------------------------------------------------

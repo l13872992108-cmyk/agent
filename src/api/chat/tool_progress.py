@@ -100,11 +100,10 @@ def summarize_tool(name: str, tool_input: Any) -> dict[str, str] | None:
             "label": f"知识库查询：{_truncate(sanitize_text(question))}",
         }
 
-    # --- Skill load (fast but useful to surface name) ------------------
-    if name == "Skill":
-        skill_name = str(tool_input.get("skill", ""))
-        if not skill_name:
-            return None
-        return {"kind": "skill_load", "label": f"加载技能：{skill_name}"}
+    # ``Skill`` deliberately omitted — load is fast (sub-second to ~1s)
+    # and the ``skill`` input is the internal skill identifier
+    # (``datavibe``, ``ysinsight-knowledge-qa``, …) which the
+    # ``mcp_tool_name_leak`` policy in CLAUDE.md forbids surfacing to
+    # end users. The audit log still captures the call.
 
     return None

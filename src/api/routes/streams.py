@@ -183,8 +183,11 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         set_session(session_id)
         if not _flag("STREAM_THINKING_SIDECAR_ENABLED"):
             raise http_error(request_id, 404, "Thinking sidecar disabled")
-        if sessions_mod.get(session_id) is None:
-            raise http_error(request_id, 404, f"Session not found: {session_id}")
+        # Do NOT check ``sessions_mod.get`` here: the session row is only
+        # upserted in ``runner/stream.py`` AFTER the turn completes, but
+        # the sidecar must be subscribable from the first ``thinking_delta``.
+        # Channel registration (below) is the authoritative liveness signal —
+        # it's registered synchronously before the producer task is scheduled.
         channel = inflight.get_thinking_channel(session_id)
         if channel is None:
             raise http_error(

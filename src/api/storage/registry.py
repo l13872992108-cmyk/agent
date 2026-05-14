@@ -68,6 +68,26 @@ def _make_resource_id(session_id: str, filename: str) -> str:
     return hashlib.sha256(f"{session_id}:{filename}".encode()).hexdigest()[:16]
 
 
+def _hash_file(path: Path) -> tuple[str, int]:
+    """Return ``(sha256_hex, byte_size)`` for ``path``.
+
+    Streams the file in 64 KiB chunks so a multi-MB report doesn't blow
+    memory. Used at registration time so consumers (e.g. the datavibe
+    capture loop) can compare ``content_hash`` against their own copy
+    and skip re-downloading when nothing changed.
+    """
+    h = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(64 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+            size += len(chunk)
+    return h.hexdigest(), size
+
+
 # ---------------------------------------------------------------------------
 # Registry entry (returned to callers; not directly tied to a row)
 # ---------------------------------------------------------------------------
@@ -110,16 +130,25 @@ def _insert_resource(
     filename: str,
     path: Path,
     mime: str,
+    byte_size: int = 0,
+    content_hash: Optional[str] = None,
 ) -> None:
-    """Upsert a resource row. Same id → overwrite (path/role may change)."""
+    """Upsert a resource row. Same id → overwrite (path/role may change).
+
+    ``byte_size`` / ``content_hash`` reflect the current contents at
+    ``path`` (computed by the caller via ``_hash_file``). They participate
+    in the UPSERT so a regenerated deliverable (same filename, new bytes)
+    refreshes the metadata that downstream consumers diff against.
+    """
     with _db.connect() as conn:
         conn.execute(
-            "INSERT INTO resources (resource_id, session_id, role, filename, path, media_type, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "INSERT INTO resources (resource_id, session_id, role, filename, path, media_type, created_at, byte_size, content_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(resource_id) DO UPDATE SET "
             "session_id=excluded.session_id, role=excluded.role, "
             "filename=excluded.filename, path=excluded.path, "
-            "media_type=excluded.media_type",
+            "media_type=excluded.media_type, "
+            "byte_size=excluded.byte_size, content_hash=excluded.content_hash",
             (
                 resource_id,
                 session_id,
@@ -128,6 +157,8 @@ def _insert_resource(
                 str(path),
                 mime,
                 datetime.now(timezone.utc).isoformat(),
+                byte_size,
+                content_hash,
             ),
         )
 
@@ -187,6 +218,17 @@ def register_file_resource(
     dest_path = dest_dir / source_path.name
     shutil.copy2(source_path, dest_path)
 
+    # Hash the canonical copy (not the source) so the row reflects what
+    # actually lives under ``results/`` and serves future GET requests.
+    try:
+        content_hash, byte_size = _hash_file(dest_path)
+    except OSError as exc:
+        logger.warning(
+            "[resource-hash-fail] path=%s err=%s — registering without hash",
+            dest_path, exc,
+        )
+        content_hash, byte_size = None, 0
+
     rid = _make_resource_id(session_id, source_path.name)
     mime = media_type_override or media_type(source_path.name)
     _insert_resource(
@@ -196,6 +238,8 @@ def register_file_resource(
         filename=source_path.name,
         path=dest_path,
         mime=mime,
+        byte_size=byte_size,
+        content_hash=content_hash,
     )
     logger.info(
         "[resource-registered] role=%s rid=%s file=%s", role, rid, source_path.name,
@@ -257,15 +301,32 @@ def list_session_resources(session_id: str) -> list[dict]:
     (audit logs, archived workspace copies, etc.) are not surfaced as
     deliverables.
     """
+    def _entry(
+        *, resource_id: str, role: str, filename: str, mime: str,
+        byte_size: int, content_hash: Optional[str],
+    ) -> dict:
+        # ``content_hash=None`` is the documented "unknown — please
+        # re-fetch" signal (see ``_db.py``'s ``resources`` schema note).
+        return {
+            "resource_id": resource_id,
+            "role": role,
+            "filename": filename,
+            "media_type": mime,
+            "byte_size": byte_size,
+            "content_hash": content_hash,
+        }
+
     rows = _select_session_resources(session_id)
     if rows:
         return [
-            {
-                "resource_id": r["resource_id"],
-                "role": r["role"],
-                "filename": r["filename"],
-                "media_type": r["media_type"],
-            }
+            _entry(
+                resource_id=r["resource_id"],
+                role=r["role"],
+                filename=r["filename"],
+                mime=r["media_type"],
+                byte_size=r["byte_size"],
+                content_hash=r["content_hash"],
+            )
             for r in rows
         ]
 
@@ -276,13 +337,27 @@ def list_session_resources(session_id: str) -> list[dict]:
     for fp in deliverables_dir.iterdir():
         if not fp.is_file():
             continue
-        rid = _make_resource_id(session_id, fp.name)
-        fallback.append({
-            "resource_id": rid,
-            "role": "artifact",
-            "filename": fp.name,
-            "media_type": media_type(fp.name),
-        })
+        # FS fallback runs when the DB row was evicted (post session-TTL).
+        # Hashing every file on every request would punch through the
+        # endpoint's 100/min rate limit on cold polling clients, so
+        # report ``content_hash=None`` and let consumers re-fetch — same
+        # contract the DB path uses for pre-migration rows. ``byte_size``
+        # comes from ``stat`` cheaply.
+        try:
+            file_size = fp.stat().st_size
+        except OSError as exc:
+            logger.warning(
+                "[resource-fallback-stat-fail] path=%s err=%s", fp, exc,
+            )
+            file_size = 0
+        fallback.append(_entry(
+            resource_id=_make_resource_id(session_id, fp.name),
+            role="artifact",
+            filename=fp.name,
+            mime=media_type(fp.name),
+            byte_size=file_size,
+            content_hash=None,
+        ))
     return fallback
 
 

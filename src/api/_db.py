@@ -42,17 +42,33 @@ CREATE INDEX IF NOT EXISTS idx_sessions_status_last_active
     ON sessions(status, last_active_at);
 
 -- Resource registry: opaque resource_id → on-disk file path.
+-- ``byte_size`` + ``content_hash`` (sha256) are used by downstream
+-- consumers (e.g. datavibe-backend's capture loop) to skip re-downloading
+-- unchanged files when a continued turn re-emits the same logical
+-- deliverable. ``content_hash`` is NULL for pre-migration rows.
 CREATE TABLE IF NOT EXISTS resources (
-    resource_id TEXT PRIMARY KEY,
-    session_id  TEXT NOT NULL,
-    role        TEXT NOT NULL,
-    filename    TEXT NOT NULL,
-    path        TEXT NOT NULL,
-    media_type  TEXT NOT NULL,
-    created_at  TEXT NOT NULL
+    resource_id  TEXT PRIMARY KEY,
+    session_id   TEXT NOT NULL,
+    role         TEXT NOT NULL,
+    filename     TEXT NOT NULL,
+    path         TEXT NOT NULL,
+    media_type   TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    byte_size    INTEGER NOT NULL DEFAULT 0,
+    content_hash TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_resources_session ON resources(session_id);
 """
+
+
+# ALTER statements applied after ``executescript`` so that DBs created
+# before the schema bump pick up the new columns. SQLite's ``ALTER TABLE
+# ADD COLUMN`` lacks an ``IF NOT EXISTS`` form, so we swallow the
+# "duplicate column" error and rely on the explicit name match.
+_COLUMN_MIGRATIONS: tuple[str, ...] = (
+    "ALTER TABLE resources ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE resources ADD COLUMN content_hash TEXT",
+)
 
 
 def connect() -> sqlite3.Connection:
@@ -69,3 +85,12 @@ def init() -> None:
     """Create both tables. Idempotent — safe to call repeatedly."""
     with connect() as conn:
         conn.executescript(_SCHEMA)
+        for stmt in _COLUMN_MIGRATIONS:
+            try:
+                conn.execute(stmt)
+            except sqlite3.OperationalError as exc:
+                # "duplicate column name" → column already exists from
+                # a previous boot; any other OperationalError is genuine
+                # and should surface.
+                if "duplicate column name" not in str(exc).lower():
+                    raise

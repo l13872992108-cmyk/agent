@@ -241,8 +241,8 @@ async def _publish_terminal_error(
     ``(is_cancel, code, msg)`` for the caller's cleanup branch."""
     is_cancel = isinstance(exc, asyncio.CancelledError)
     code = "interrupted" if is_cancel else "stream_failed"
-    msg = "Turn interrupted" if is_cancel else str(exc)
-    logger.warning("[%s] %s for session=%s: %s", log_tag, code, session_id, msg)
+    msg = "Turn interrupted" if is_cancel else "Service temporarily unavailable. Please retry."
+    logger.warning("[%s] %s for session=%s: %r", log_tag, code, session_id, exc)
     # Mirror the batch path's ``[turn-failed]`` so dashboards can count
     # SDK-failing turns across batch + SSE with one query. Distinguish
     # interrupted (user/watchdog cancel) from real SDK failure via

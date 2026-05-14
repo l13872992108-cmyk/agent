@@ -57,6 +57,12 @@ class ResourceInfo(BaseModel):
     role: str = Field(..., description="artifact / attachment")
     filename: str
     media_type: str
+    # Size + content hash let consumers (e.g. datavibe-backend's capture
+    # loop) skip re-downloading unchanged deliverables when a continued
+    # turn re-emits the same logical artifact. ``content_hash`` is
+    # ``None`` for pre-migration rows; ``byte_size`` defaults to 0.
+    byte_size: int = 0
+    content_hash: Optional[str] = None
 
 
 class ArtifactInfo(BaseModel):

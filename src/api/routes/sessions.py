@@ -70,7 +70,10 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             raise http_error(request_id, 400, str(exc)) from exc
         except Exception as exc:
             log.exception("[unhandled-exception] chat endpoint")
-            raise http_error(request_id, 500, str(exc)) from exc
+            # Never surface upstream provider errors (429 quote msgs, 402 plan
+            # limits, internal error text) to clients.  Log the real cause
+            # server-side; return a generic message on the wire.
+            raise http_error(request_id, 500, "Service temporarily unavailable. Please retry.") from exc
         return to_chat_response(result)
 
     @app.post(

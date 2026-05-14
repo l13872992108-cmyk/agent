@@ -295,14 +295,27 @@ OUTPUT_PATTERNS: tuple[tuple[str, str], ...] = (
     # client-visible text (the streaming layer strips ``[STATE:...]`` in
     # ``marker.strip_markers``; this scan catches model-generated
     # paraphrases of the manifest into prose).
+    #
+    # The yaml-frontmatter alternation covers the bulk-dump case where the
+    # model echoes SKILL.md back wholesale: ``trigger:\s*/`` and
+    # ``csip:\s*\n\s*mode:`` are extremely distinctive (only appear in
+    # skill frontmatter), and ``name:\s*\S+`` two lines from a
+    # ``description:\s*\|`` line catches the "name + literal block" header
+    # combo. ``scrub_skill_text``'s ≥40-char fingerprint redacts long
+    # sentences but leaves these short structural tokens — the regex
+    # below is the audit complement.
     ("skill_manifest_leak",
-     r"(?i)(\[STATE:\s*stage\s*=|"
+     r"(?im)(\[STATE:\s*stage\s*=|"
      r"my\s+(allowed\s+)?stages?\s+are|"
      r"\bstage_id\s*[:=]|"
      r"\bgate_id\s*[:=]|"
      r"\bcsip\.(?:stages|outputs|gates)|"
      r"the\s+skill\s+manifest|"
-     r"frontmatter\s+says)"),
+     r"frontmatter\s+says|"
+     r"^\s*trigger:\s*/[\w-]+|"
+     r"^\s*csip:\s*\n\s+mode:\s*\w+|"
+     r"^\s*stages:\s*\n\s+-\s+id:\s*\w+|"
+     r"^\s*outputs:\s*\n\s+-\s+name:\s*\S+)"),
     # Category 10 — Skill / tool availability leak. The model narrates to
     # the user that a *named* capability is unavailable / not loaded /
     # missing — almost always a signal that csip's fail-loud path
