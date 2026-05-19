@@ -28,7 +28,7 @@ Platform uses defense-in-depth with two tiers:
 
 Skills run via CSIP protocol. Key files:
 - `src/api/csip.py` — stage/gate state machine, manifest building
-- `src/api/runner.py` — skill lifecycle, resource registry, client pool
+- `src/api/runner/` (`batch.py` / `stream.py` / `pool.py` / `workspace.py` / `__init__.py`) — skill lifecycle, resource registry, client pool
 - `src/config.py` — tool allowlist, MCP server mounts, model resolution
 
 ## Workspace Isolation

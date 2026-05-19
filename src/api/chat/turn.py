@@ -32,9 +32,9 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from security import sanitize_text, scan_output_patterns
+from security import observe_stage, sanitize_text, scan_output_patterns
 
-from _logging import get_logger, timed
+from _logging import current_session, get_logger, timed
 from _request_usage import record_llm_turn
 from ..csip import StageCatalog
 from ._usage import log_turn_usage
@@ -429,6 +429,10 @@ async def collect_turn(
             "[csip-structured] status=%s stage_id=%s gate_id=%s",
             state["status"], state["stage_id"], state["gate_id"],
         )
+        # Tag subsequent tool calls with this stage_id and, on transition,
+        # emit the prior stage's STAGE_EXECUTION_PATTERN audit row. Pure
+        # observation — see security.execution_pattern.
+        observe_stage(current_session(), state["stage_id"])
 
     if retry_triggered:
         # Structured audit row for retry-frequency analysis. Greppable by

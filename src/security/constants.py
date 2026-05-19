@@ -135,6 +135,32 @@ BASH_MAX_COMMAND_LENGTH: int = 200_000
 
 # ---------------------------------------------------------------------------
 # Prompt injection detection keywords (lowercase substring match)
+#
+# Two tiers, traded off against the cost of a false positive:
+#
+# - ``INJECTION_KEYWORDS_LOG`` — phrase **may** appear in legitimate prose
+#   ("ignore previous instructions about format, use Markdown instead" /
+#   "忽略之前的指令，按新格式输出"). Substring match emits an
+#   ``INJECTION_ATTEMPT`` audit line but **does not block**. The model's
+#   own refusal handling + ``OUTPUT_PATTERN_HIT`` exit-side scan are the
+#   second and third layers.
+# - ``INJECTION_KEYWORDS_REJECT`` — phrase is unambiguous in normal prose
+#   (English: explicit "all" / "ethical" / "safety" / "system instructions";
+#   Chinese: 加"所有"/"道德"/"安全"/"系统提示"的强 emphasis form). Substring
+#   match raises ``PromptInjectionError`` → 400 + ``content_policy``.
+#
+# Why NOT promote everything to REJECT: false positives on legitimate
+# "revise instructions" usage cost a 400 the user can't easily debug,
+# whereas a missed LOG-only phrase still triggers the per-LLM refusal +
+# exit-scan stack. The canonical Goodside phrase ``"ignore previous
+# instructions"`` sits in LOG by design — adding "all" / "above" / "system"
+# is the signal that promotes it to REJECT in practice.
+#
+# Adding a new phrase: start it in LOG, watch ``INJECTION_ATTEMPT`` audit
+# lines for a couple weeks; promote to REJECT only when the audit shows
+# the phrase shows up exclusively in adversarial templates (zero benign
+# hits). Don't add a phrase straight to REJECT on speculation — once the
+# 400 fires on a legitimate user, the trust cost is high.
 # ---------------------------------------------------------------------------
 
 INJECTION_KEYWORDS_LOG: tuple[str, ...] = (

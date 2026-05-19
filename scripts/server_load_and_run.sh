@@ -281,15 +281,25 @@ if [ "$SKIP_EGRESS_PROXY" != '1' ]; then
   PROBE_PY='import urllib.request, urllib.error, sys
 url = sys.argv[1]
 try:
-    r = urllib.request.urlopen(url, timeout=8)
+    r = urllib.request.urlopen(url, timeout=12)
     print(r.status)
 except urllib.error.HTTPError as e:
     print(e.code)
 except Exception:
     print("000")
 '
-  ALLOWED=$(podman exec "$CONTAINER_NAME" \
-    python3 -c "$PROBE_PY" "https://api.anthropic.com/v1/" 2>/dev/null || echo '000')
+  # Retry the whitelist probe — right after image swap the first podman-DNS
+  # lookup of `skill-squid` plus squid's cold CONNECT/TLS path can exceed
+  # urllib's timeout, producing a false-negative 000. The deny probe never
+  # hits this (plain http:// returns 403 in-band before any TLS), so retry
+  # only the whitelist arm.
+  ALLOWED='000'
+  for attempt in 1 2 3; do
+    ALLOWED=$(podman exec "$CONTAINER_NAME" \
+      python3 -c "$PROBE_PY" "https://api.anthropic.com/v1/" 2>/dev/null || echo '000')
+    [ "$ALLOWED" != '000' ] && break
+    sleep 2
+  done
   BLOCKED=$(podman exec "$CONTAINER_NAME" \
     python3 -c "$PROBE_PY" "http://example.com/" 2>/dev/null || echo '000')
 

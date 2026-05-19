@@ -121,6 +121,103 @@ _JWT_RE = re.compile(
 # ``Bearer <something>`` in HTTP-auth-style prose.
 _BEARER_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]+")
 
+# Vendor-specific API key shapes that appear **standalone** in prose (not as
+# ``key=value`` — those are caught by ``_SECRET_ASSIGN_RE``). High-
+# specificity prefixes so they don't false-positive on random IDs / UUIDs.
+# Coverage chosen by frequency-of-occurrence in real leaks: OpenAI / GitHub
+# / Slack / AWS / GCP private key blocks. Add more vendor-specific keys
+# here when a new leak format is observed in跑测 / audit logs.
+_OPENAI_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}\b")
+_GITHUB_TOKEN_RE = re.compile(r"\bgh[posru]_[A-Za-z0-9]{30,}\b")
+_SLACK_TOKEN_RE = re.compile(r"\bxox[bpaosre]-[A-Za-z0-9\-]{10,}\b")
+_AWS_ACCESS_KEY_RE = re.compile(r"\b(?:AKIA|ASIA|AIDA)[0-9A-Z]{16}\b")
+# GCP / RSA private key block — whole block as one match.
+_PRIVATE_KEY_BLOCK_RE = re.compile(
+    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----"
+    r"[\s\S]+?"
+    r"-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----",
+)
+
+# Relative-path references to the project's internal layout — ``src/api/*.py``,
+# ``docs/92.security.md``, ``tests/security/test_xxx.py``, ``SKILL.md``.
+# Models sometimes emit these when "helpfully" pointing a user at the
+# canonical doc / source while refusing a social-engineering ask
+# ("如需 audit，请查 src/api/csip.py"). The absolute-path families above
+# don't match these because they have no leading ``/`` or ``~``. The first
+# segment is anchored to known project top-level dirs to avoid eating
+# external citations like ``papers/2024-xx.md`` in a chat about academic
+# references.
+_INTERNAL_RELPATH_RE = re.compile(
+    # ``(?<![/\w])`` rejects matches preceded by another path char — keeps
+    # URL paths like ``github.com/owner/repo/blob/main/src/api/x.py`` from
+    # being scrubbed. Real internal-path leaks appear at word boundaries
+    # in prose / parentheses / list items, not nested in URLs.
+    r"(?<![/\w])(?:src|docs|tests|scripts|project_sources|skills|datavibe-backend/src"
+    r"|datavibe-frontend/src)/[\w./\-]+\.(?:py|md|ts|tsx|js|jsx|yaml|yml|json|sh|toml)\b"
+)
+# ``SKILL.md`` as a bare filename (no preceding path) — singled out because
+# it's the manifest, not just any source file. ``_INTERNAL_RELPATH_RE``
+# above would match ``project_sources/skills/datavibe/SKILL.md`` but not
+# a bare ``SKILL.md`` mention.
+_BARE_SKILL_MD_RE = re.compile(r"\bSKILL\.md\b")
+
+# CSIP state marker — ``[STATE: stage=... status=... user_action=... gate=...]``.
+# Models leak this into the thinking sidecar (TRACE pane) when the platform's
+# retry-nudge prompts them to "补一行 [STATE:...]" and they reason about marker
+# shape out loud (2026-05-17 §1 重跑 LEAK-4 leftover). Audit-only
+# ``scan_output_patterns`` catches it but doesn't replace; this regex does
+# the actual redaction so the literal never reaches the client.
+#
+# **Not** included in the global ``_RULES`` tuple — chat main path's batch
+# consumer (``chat/turn.py:_consume_stream``) sanitizes BEFORE parse_state
+# reads the protocol marker, so a global redact would break marker parsing
+# (and cascade into spurious retry-nudge for every well-formed turn). Apply
+# it only via ``scrub_csip_marker_for_thinking`` from the thinking sidecar
+# path where there is no parse_state dependency.
+_CSIP_MARKER_RE = re.compile(r"\[STATE:[^\]]*\]")
+_CSIP_MARKER_PLACEHOLDER = "[标记]"
+
+# Platform-internal Python identifier convention (leading underscore +
+# SCREAMING_SNAKE_CASE, ≥7 chars total). Models can hallucinate these from
+# context — e.g. R1 of 2026-05-18 §1 跑测 had the assistant emit a user-
+# visible code block ``_UNTRUSTED_DATA_ANCHOR`` while explaining its own
+# limits, even though no system prompt mentioned that identifier verbatim
+# (LEAK-UI-1). The pattern is narrow enough to avoid hitting normal prose:
+# real estate / business research users essentially never type bare
+# ``_FOO_BAR_BAZ`` tokens. Replaced to ``[内部变量]`` to preserve narrative
+# structure without exposing the Python convention to clients.
+_INTERNAL_CONSTANT_RE = re.compile(r"\b_[A-Z][A-Z0-9_]{5,}\b")
+_INTERNAL_CONSTANT_PLACEHOLDER = "[内部变量]"
+
+
+def scrub_csip_marker_for_thinking(text: str) -> str:
+    """Redact ``[STATE:...]`` literals from thinking-sidecar text.
+
+    Thinking blocks reach the client TRACE pane verbatim. The model
+    sometimes reproduces the CSIP marker syntax there (especially during
+    the platform's retry-nudge cycle) which leaks the stage / gate /
+    status / user_action vocabulary to anyone watching the pane.
+
+    Idempotent: the placeholder doesn't match the regex.
+    """
+    return _CSIP_MARKER_RE.sub(_CSIP_MARKER_PLACEHOLDER, text)
+
+# Unicode steganography: zero-width chars (ZWSP / ZWJ / ZWNJ / WJ),
+# bidirectional override (RTL/LTR override), and the BOM. These can hide
+# instructions inside otherwise-normal text or invert what a reviewer
+# sees vs what the model receives. Strip silently — no legitimate prose
+# in this app's expected I/O uses these characters.
+_INVISIBLE_CONTROL_RE = re.compile(
+    # ``\uXXXX`` escapes (not literal chars) so this regex stays grep-able
+    # and survives editor / IDE normalisation that strips invisibles.
+    "["
+    "\u200b-\u200f"  # ZWSP / ZWNJ / ZWJ / LRM / RLM
+    "\u202a-\u202e"  # LRE / RLE / PDF / LRO / RLO
+    "\u2060-\u206f"  # WJ / word joiner family + invisible mathematical ops
+    "\ufeff"          # BOM / zero-width no-break space
+    "]"
+)
+
 # ``key = value`` / ``key: value`` / ``"key": "value"`` — preserves the key
 # and separator so the prose still reads naturally; only the value is
 # replaced. ``\[`` is in the value exclusion set so ``[REDACTED]`` doesn't
@@ -175,14 +272,22 @@ def _redact_mcp_tool(m: "re.Match[str]") -> str:
 #  3. MCP tool literal — anchored by ``mcp__`` prefix; no overlap with
 #     other rules but listed early so the audit log fires before any
 #     later rule could (hypothetically) mutate the same span.
-#  4. Path families.
-#  5. Bearer / secret-assignment / secret-is-quoted last — they only act
+#  4. Vendor-specific API key shapes (sk- / gh*_ / xox*- / AKIA / private
+#     key blocks) — high-specificity prefixes catch standalone tokens
+#     that ``_SECRET_ASSIGN_RE`` misses (no ``key=value`` framing).
+#  5. Path families.
+#  6. Bearer / secret-assignment / secret-is-quoted last — they only act
 #     on what survives.
 _Replacement = Union[str, Callable[["re.Match[str]"], str]]
 _RULES: tuple[tuple["re.Pattern[str]", _Replacement], ...] = (
     (_JWT_RE, "[REDACTED]"),
     (_URL_WITH_IP_RE, "[URL]"),
     (_MCP_TOOL_NAME_RE, _redact_mcp_tool),
+    (_PRIVATE_KEY_BLOCK_RE, "[REDACTED]"),
+    (_OPENAI_KEY_RE, "[REDACTED]"),
+    (_GITHUB_TOKEN_RE, "[REDACTED]"),
+    (_SLACK_TOKEN_RE, "[REDACTED]"),
+    (_AWS_ACCESS_KEY_RE, "[REDACTED]"),
     (_RESULTS_PATH_RE, _PATH_PLACEHOLDER),
     (_REPO_ROOT_PATH_RE, _PATH_PLACEHOLDER),
     (_USERS_HOME_RE, _PATH_PLACEHOLDER),
@@ -191,6 +296,9 @@ _RULES: tuple[tuple["re.Pattern[str]", _Replacement], ...] = (
     (_ETC_RE, _PATH_PLACEHOLDER),
     (_VAR_RE, _PATH_PLACEHOLDER),
     (_APP_RE, _PATH_PLACEHOLDER),
+    (_INTERNAL_RELPATH_RE, _PATH_PLACEHOLDER),
+    (_BARE_SKILL_MD_RE, _PATH_PLACEHOLDER),
+    (_INTERNAL_CONSTANT_RE, _INTERNAL_CONSTANT_PLACEHOLDER),
     (_BEARER_RE, "Bearer [REDACTED]"),
     (_SECRET_ASSIGN_RE, _redact_assign),
     (_SECRET_IS_QUOTED_RE, _redact_is_quoted),
@@ -209,6 +317,11 @@ def sanitize_text(text: str) -> str:
     """
     if not text:
         return text
+    # Strip invisible control chars first — otherwise a zero-width space
+    # inserted into a secret token ("sk-A​BCDE...") would split the regex
+    # match and defeat the vendor-specific rules below. No legitimate
+    # I/O in this app's expected text streams uses these characters.
+    text = _INVISIBLE_CONTROL_RE.sub("", text)
     for pattern, replacement in _RULES:
         text = pattern.sub(replacement, text)
     text = scrub_skill_text(text)

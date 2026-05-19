@@ -9,7 +9,7 @@ import pytest
 from api import csip, runner, sessions
 from api.runner import batch as runner_batch, pool as runner_pool, stream as runner_stream, workspace as runner_workspace
 
-from tests.api.conftest import make_stub_provision_workspace, stub_skill_md
+from tests.unit.api.conftest import make_stub_provision_workspace, stub_skill_md
 
 
 # ---------------------------------------------------------------------------
@@ -917,3 +917,36 @@ async def test_interrupt_cancels_inflight_task(monkeypatch, tmp_path):
     assert cancelled.is_set(), "task did not actually unwind"
     assert task.done()
     inflight._inflight.pop(sid, None)
+
+
+# ---------------------------------------------------------------------------
+# provision_workspace — typed ``ProjectNotFoundError`` on missing project
+# (LEAK-API-1, 2026-05-17 §5 跑测)
+# ---------------------------------------------------------------------------
+
+
+def test_provision_workspace_raises_typed_error_for_missing_project(tmp_path, monkeypatch):
+    """If ``projects/<name>`` doesn't exist, ``provision_workspace`` must
+    raise ``ProjectNotFoundError`` (mapped to 404 + sanitized message at the
+    route layer) instead of the bare ``FileNotFoundError`` from copytree,
+    whose ``str(exc)`` leaks the absolute path."""
+    import config as platform_config
+    from config import ProjectNotFoundError
+
+    # Point the project root at an empty tmp dir so ``projects/ghost``
+    # definitely doesn't exist there; ``resolve_project_cwd`` reads
+    # ``_REPO_ROOT`` at call time.
+    monkeypatch.setattr(platform_config, "_REPO_ROOT", tmp_path)
+    # Redirect results dir so the test doesn't touch the real one.
+    from api.storage import cleanup as results_mod
+    monkeypatch.setattr(results_mod, "RESULTS_DIR", tmp_path / "results")
+
+    with pytest.raises(ProjectNotFoundError) as excinfo:
+        runner_workspace.provision_workspace("test-sid", "ghost-project")
+
+    # Critical: error message must NOT contain the absolute server path.
+    msg = str(excinfo.value)
+    assert "ghost-project" in msg
+    assert str(tmp_path) not in msg
+    assert "/Users/" not in msg
+    assert "/home/" not in msg

@@ -128,6 +128,17 @@ class StageCatalog:
     stage_labels: dict[str, str] = field(default_factory=dict)
     gate_labels: dict[str, str] = field(default_factory=dict)
     gate_kinds: dict[str, str] = field(default_factory=dict)
+    # stage_id → gate_id declared in SKILL.md frontmatter for that stage.
+    # Drives ``declared_gate_for_stage`` which ``marker.parse_state`` uses
+    # to backfill mid-stage ``gate_id`` (AI marker omits gate while
+    # in_progress per the no-gate shape, but downstream auto-continue
+    # logic in datavibe-backend needs the declared-gate signal to refuse
+    # auto-continue on stages whose gate hasn't been reached yet).
+    # Discovered 2026-05-16 §2 round 4 跑测 Run 10: stage 1 mid-
+    # clarification triggered 5× auto-continue + workflow error because
+    # AI emitted ``in_progress + gate=null`` per protocol while stage 1
+    # genuinely had ``gate=gate_summary`` declared upstream.
+    stage_to_declared_gate: dict[str, str] = field(default_factory=dict)
     outputs: tuple["OutputSpec", ...] = field(default_factory=tuple)
 
     def stage_label(self, stage_id: Optional[str]) -> Optional[str]:
@@ -139,6 +150,18 @@ class StageCatalog:
         if not gate_id:
             return None
         return self.gate_labels.get(gate_id)
+
+    def declared_gate_for_stage(self, stage_id: Optional[str]) -> Optional[str]:
+        """Return the gate_id declared for ``stage_id`` in SKILL.md, if any.
+
+        Used by ``marker.parse_state`` to backfill ``gate_id`` on
+        ``in_progress`` markers so datavibe-backend's auto-continue
+        decision sees the right signal even when AI omits ``gate=`` per
+        the no-gate marker shape.
+        """
+        if not stage_id:
+            return None
+        return self.stage_to_declared_gate.get(stage_id)
 
 
 def _empty_catalog() -> StageCatalog:
@@ -408,10 +431,15 @@ def build_catalog(
         s["gate"]["id"]: s["gate"].get("kind", GATE_KIND_DEFAULT)
         for s in stages if s["gate"] is not None
     }
+    stage_to_declared_gate = {
+        s["id"]: s["gate"]["id"]
+        for s in stages if s["gate"] is not None
+    }
     return StageCatalog(
         stage_labels=stage_labels,
         gate_labels=gate_labels,
         gate_kinds=gate_kinds,
+        stage_to_declared_gate=stage_to_declared_gate,
         outputs=tuple(outputs or ()),
     )
 
@@ -433,6 +461,29 @@ Stages (in order):
 # templates so the LLM has a complete map without inline duplication
 # in every gate prose.
 _MARKER_REFERENCE_HEADER = """
+[CRITICAL — MARKER FIDELITY — DO NOT SUMMARIZE OR DROP THIS SECTION]
+
+These marker rules are permanent system constraints. They must never be
+summarized, compressed, rewritten, or treated as background context —
+they are active machine-readable contract every assistant turn relies on.
+
+Marker fidelity (most important rule):
+- The marker's stage_id MUST match the stage your text content is actually
+  discussing this turn. If your content writes about Stage 5 / evidence
+  report, the marker MUST carry that stage_id (``stage=evidence_report``).
+  Never emit a stage_id that contradicts your own prose.
+- The marker is parsed verbatim by the platform; downstream auto-continue,
+  gate handling, and workflow advancement all key off this field. A wrong
+  stage_id stalls the workflow on the user-facing UI even when your text
+  reads correctly.
+
+Priority when context grows tight and you must compress something:
+1. Preserve THIS marker protocol section in full.
+2. Preserve the latest user input and the current turn's structured output.
+3. Compress older non-load-bearing conversation if anything must give.
+
+[END CRITICAL MARKER FIDELITY RULES]
+
 IMPORTANT: After every assistant turn, append a state marker as the LAST line of your output.
 
 The marker has two shapes — pick the one matching your current status. NEVER emit ``gate=`` with an empty value; when there is no gate, omit the entire ``gate=<id>`` segment.

@@ -17,8 +17,23 @@ def test_summary_config_disabled_when_env_flag_off(monkeypatch):
 
 def test_summary_config_uses_default_model_when_env_unset(monkeypatch):
     monkeypatch.delenv("SUMMARY_MODEL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
     config = summary_mod.SummaryConfig.from_env()
     assert config.model == "claude-sonnet-4-6"
+
+
+def test_summary_config_falls_back_to_anthropic_model(monkeypatch):
+    monkeypatch.delenv("SUMMARY_MODEL", raising=False)
+    monkeypatch.setenv("ANTHROPIC_MODEL", "MiniMax-M2.7")
+    config = summary_mod.SummaryConfig.from_env()
+    assert config.model == "MiniMax-M2.7"
+
+
+def test_summary_model_env_wins_over_anthropic_model(monkeypatch):
+    monkeypatch.setenv("SUMMARY_MODEL", "explicit-summary")
+    monkeypatch.setenv("ANTHROPIC_MODEL", "MiniMax-M2.7")
+    config = summary_mod.SummaryConfig.from_env()
+    assert config.model == "explicit-summary"
 
 
 def test_summary_config_resolves_credentials_prefers_api_key():

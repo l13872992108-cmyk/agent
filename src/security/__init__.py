@@ -12,6 +12,11 @@ from .audit import (
     hook_session_stop,
     init_audit_logging,
 )
+from .execution_pattern import (
+    finalize_session_execution,
+    hook_track_execution,
+    observe_stage,
+)
 from .guard import (
     PromptInjectionError,
     check_prompt_injection,
@@ -23,7 +28,7 @@ from .guard import (
     make_hook_protect_writes,
 )
 from .grounding import find_missing_kb_files
-from .sanitize import sanitize_text, scan_output_patterns
+from .sanitize import sanitize_text, scan_output_patterns, scrub_csip_marker_for_thinking
 from .skill_registry import (
     register_skill_content,
     scrub_skill_text,
@@ -34,6 +39,7 @@ from .streaming_sanitizer import StreamingSanitizer
 __all__ = [
     "PromptInjectionError",
     "check_prompt_injection",
+    "finalize_session_execution",
     "find_missing_kb_files",
     "get_audit_logger",
     "hook_audit_post_tool",
@@ -43,13 +49,16 @@ __all__ = [
     "hook_log_tool_failure",
     "hook_scan_tool_response",
     "hook_session_stop",
+    "hook_track_execution",
     "init_audit_logging",
     "make_hook_bash_policy",
     "make_hook_protect_sensitive_files",
     "make_hook_protect_writes",
+    "observe_stage",
     "register_skill_content",
     "sanitize_text",
     "scan_output_patterns",
+    "scrub_csip_marker_for_thinking",
     "scrub_skill_text",
     "StreamingSanitizer",
     "unregister_skill_content",

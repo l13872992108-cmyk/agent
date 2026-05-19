@@ -485,7 +485,9 @@ def _full_synthetic_registry(**overrides: list[HookMatcher]) -> dict[str, list[H
             HookMatcher(hooks=[_make_named("hook_block_ssrf"), _make_named("hook_audit_pre_tool")]),
         ],
         "PostToolUse": [HookMatcher(hooks=[
-            _make_named("hook_scan_tool_response"), _make_named("hook_audit_post_tool"),
+            _make_named("hook_scan_tool_response"),
+            _make_named("hook_audit_post_tool"),
+            _make_named("hook_track_execution"),
         ])],
         "PostToolUseFailure": [HookMatcher(hooks=[_make_named("hook_log_tool_failure")])],
         "UserPromptSubmit": [HookMatcher(hooks=[_make_named("hook_detect_injection")])],

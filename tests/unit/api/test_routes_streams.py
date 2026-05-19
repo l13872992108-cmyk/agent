@@ -14,7 +14,7 @@ from api.runner import batch as runner_batch, pool as runner_pool, stream as run
 from api.chat.channel import EventChannel
 from api.main import app
 
-from tests.api.conftest import make_stub_provision_workspace
+from tests.unit.api.conftest import make_stub_provision_workspace
 
 
 # ---------------------------------------------------------------------------

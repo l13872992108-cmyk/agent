@@ -6,27 +6,48 @@ Contract aligned with docs/02.csip-protocol.md and docs/06.api-integration-guide
 from datetime import datetime
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 # ---------------------------------------------------------------------------
 # Request bodies
 # ---------------------------------------------------------------------------
 
+def _reject_blank(v: str) -> str:
+    """Reject empty or whitespace-only strings.
+
+    ``min_length=1`` alone passes ``"   "`` (3 chars). We need a separate
+    strip-then-check so the runner doesn't waste an LLM call on an empty
+    prompt (LEAK-API-2, 2026-05-17 §5 跑测). Returns the original (un-
+    stripped) value so downstream code sees what the user actually typed.
+    """
+    if not v.strip():
+        raise ValueError("不能为空或仅包含空白字符")
+    return v
+
+
 class SkillRunRequest(BaseModel):
-    topic: str = Field(..., max_length=4000, description="用户输入的任务描述")
+    topic: str = Field(..., min_length=1, max_length=4000, description="用户输入的任务描述")
+
+    _validate_topic = field_validator("topic")(_reject_blank)
 
 
 class ChatRequest(BaseModel):
-    feedback: str = Field(..., max_length=4000, description="用户反馈或后续指令")
+    feedback: str = Field(..., min_length=1, max_length=4000, description="用户反馈或后续指令")
+
+    _validate_feedback = field_validator("feedback")(_reject_blank)
 
 
 class AsyncStartRequest(BaseModel):
-    topic: str = Field(..., max_length=4000)
+    topic: str = Field(..., min_length=1, max_length=4000)
+
+    _validate_topic = field_validator("topic")(_reject_blank)
 
 
 class AsyncContinueRequest(BaseModel):
-    feedback: str = Field(..., max_length=4000)
+    feedback: str = Field(..., min_length=1, max_length=4000)
+
+    _validate_feedback = field_validator("feedback")(_reject_blank)
 
 
 # ---------------------------------------------------------------------------

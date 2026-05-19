@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from config import get_project_root
+from config import resolve_project_cwd
 
 from _logging import get_logger
 from _request_timing import record_stage
@@ -46,7 +46,11 @@ def provision_workspace(session_id: str, project_name: str) -> Path:
     """
     workspace = workspace_for(session_id)
     workspace.mkdir(parents=True, exist_ok=True)
-    source = get_project_root() / "projects" / project_name
+    # Resolve via the shared helper so unknown projects surface as the typed
+    # ``ProjectNotFoundError`` with sanitized message (→ 404 at the routes
+    # layer), instead of leaking the absolute path through copytree's bare
+    # ``FileNotFoundError`` (LEAK-API-1, 2026-05-17 §5 跑测).
+    source = resolve_project_cwd(project_name)
     start = time.monotonic()
     shutil.copytree(source, workspace, symlinks=False, dirs_exist_ok=True)
     duration_ms = (time.monotonic() - start) * 1000

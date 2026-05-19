@@ -12,7 +12,7 @@ from api.runner import batch as runner_batch, pool as runner_pool, stream as run
 from api.chat import stream_events
 from api.chat.channel import EventChannel
 
-from tests.api.conftest import make_stub_provision_workspace
+from tests.unit.api.conftest import make_stub_provision_workspace
 
 
 # ---------------------------------------------------------------------------

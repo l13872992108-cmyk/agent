@@ -27,3 +27,4 @@ docs/superpowers/*
 /*.yml
 /logs/
 .scratch/
+post-log.json

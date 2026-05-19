@@ -25,9 +25,15 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 markers = [
     "integration: hits real external services (network / credentials required)",
+    "eval: end-to-end evaluation task (see docs/98.eval-plan.md); skipped by default",
+    "smoke: post-deploy main-path liveness check; skipped by default",
 ]
+
+[tool.pyright]
+extraPaths = ["src", "."]
+

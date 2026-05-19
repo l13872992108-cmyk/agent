@@ -110,6 +110,13 @@ async def hook_log_tool_failure(input_data, tool_use_id, context):
 async def hook_session_stop(input_data, tool_use_id, context):
     try:
         _audit.info("STOP reason=%s", input_data.get("stop_reason", "unknown"))
+        # Flush any pending per-stage execution counters so a session that
+        # ends mid-stage still emits its final STAGE_EXECUTION_PATTERN row.
+        # Lazy import: ``execution_pattern`` imports ``get_audit_logger``
+        # from this module, so a top-level import would loop.
+        from _logging import current_session
+        from .execution_pattern import finalize_session_execution
+        finalize_session_execution(current_session())
     except Exception as exc:
         _audit.error("HOOK_OBS_FAILED hook=hook_session_stop error=%s", exc)
     return {}

@@ -190,10 +190,17 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # it's registered synchronously before the producer task is scheduled.
         channel = inflight.get_thinking_channel(session_id)
         if channel is None:
+            # Expected race: frontend pre-emptively subscribes to /thinking
+            # right after firing /chat/stream — the channel registers
+            # synchronously in the producer task, but FastAPI may dispatch
+            # this GET first. datavibe-backend retries up to 20 times at
+            # 0.5s intervals; the user never sees this. Demote to INFO
+            # to keep agent.log signal-to-noise high.
             raise http_error(
                 request_id, 404,
                 "No in-flight turn for this session — sidecar has nothing to "
                 "stream. Start a /chat/stream first.",
+                expected=True,
             )
 
         sub = await channel.subscribe()

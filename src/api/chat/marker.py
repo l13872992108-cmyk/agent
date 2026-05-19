@@ -54,6 +54,17 @@ def parse_state(text: str, catalog: StageCatalog) -> Optional[dict]:
     # the dict contract is a single shape regardless of whether the model
     # wrote ``... user_action=none`` or ``... user_action=none gate=``.
     gate_id = gate_id or None
+    # Backfill ``gate_id`` only on the entry-clarification stage. A wider
+    # backfill (all stages with a declared gate) stalls legitimate
+    # gateless segments mid-turn in stages 3.5/6 (``in_progress + gate``
+    # limbo) since datavibe-backend's ``_should_auto_continue`` then
+    # refuses to advance. The narrow form still catches the runaway
+    # ``继续`` loop on stage 1 mid-clarification turns that motivated the
+    # safety net originally. ``requirement_clarification`` is currently
+    # datavibe-specific; lift into SKILL.md frontmatter when a second
+    # skill needs it.
+    if gate_id is None and stage_id == "requirement_clarification":
+        gate_id = catalog.declared_gate_for_stage(stage_id)
     if status not in ALLOWED_STATUSES:
         logger.warning("[csip-marker] invalid status=%s", status)
         return None

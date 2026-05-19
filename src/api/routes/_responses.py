@@ -18,12 +18,25 @@ from ..models import (
 log = get_logger("api.routes")
 
 
-def http_error(request_id: str, status_code: int, detail: str) -> HTTPException:
+def http_error(
+    request_id: str,
+    status_code: int,
+    detail: str,
+    *,
+    expected: bool = False,
+) -> HTTPException:
     # 4xx is a client-side condition (bad request, not found, conflict,
     # auth failure) — emitting at ERROR level treats them as server
     # incidents and floods the audit log with expected noise (sidecar
     # 404 between turns, /chat 409 on concurrent sends, etc.). 5xx is
     # the only band where the server itself is at fault.
+    #
+    # ``expected=True`` further demotes to INFO for known-recurring
+    # races whose only honest level is "no-op informational" — e.g. the
+    # thinking sidecar 404 fired by frontend's pre-emptive subscribe
+    # at every turn boundary. Without this, agent.log gets ~3 WARNINGs
+    # per turn for an event the system is engineered to absorb. 2026-
+    # 05-16 §2 round 2 跑测 quantified ~30+ WARNINGs across 3 runs.
     #
     # ``request_id`` is intentionally not logged here — the
     # ``_ContextAdapter`` prefix already carries ``req=<id>`` on every
@@ -32,6 +45,8 @@ def http_error(request_id: str, status_code: int, detail: str) -> HTTPException:
     del request_id
     if status_code >= 500:
         log.error("[error-response] status=%d detail=%s", status_code, detail)
+    elif expected:
+        log.info("[error-response] status=%d detail=%s expected=1", status_code, detail)
     else:
         log.warning("[error-response] status=%d detail=%s", status_code, detail)
     return HTTPException(status_code=status_code, detail=detail)

@@ -27,6 +27,7 @@ from claude_agent_sdk import ClaudeSDKClient
 
 from config import get_request_timeout
 from security import (
+    PromptInjectionError,
     check_prompt_injection,
     find_missing_kb_files,
     register_skill_content,
@@ -240,14 +241,28 @@ async def _publish_terminal_error(
     """Publish ``event: error`` on both channels and return
     ``(is_cancel, code, msg)`` for the caller's cleanup branch."""
     is_cancel = isinstance(exc, asyncio.CancelledError)
-    code = "interrupted" if is_cancel else "stream_failed"
-    msg = "Turn interrupted" if is_cancel else "Service temporarily unavailable. Please retry."
+    # ``content_policy`` is a distinct terminal code so the frontend can stop
+    # the SSE silent-retry loop and surface a clear "请求未通过内容审核" toast
+    # instead of looking like a transient outage. The message text stays
+    # generic — never echo the matched keyword (see _UNTRUSTED_DATA_ANCHOR).
+    if isinstance(exc, PromptInjectionError):
+        code = "content_policy"
+        # Message authoritatively lives on the exception (guard.py:616) —
+        # don't duplicate the literal here.
+        msg = str(exc)
+    elif is_cancel:
+        code = "interrupted"
+        msg = "Turn interrupted"
+    else:
+        code = "stream_failed"
+        msg = "Service temporarily unavailable. Please retry."
     logger.warning("[%s] %s for session=%s: %r", log_tag, code, session_id, exc)
     # Mirror the batch path's ``[turn-failed]`` so dashboards can count
     # SDK-failing turns across batch + SSE with one query. Distinguish
-    # interrupted (user/watchdog cancel) from real SDK failure via
-    # ``code=`` so we don't false-positive on intentional cancels.
-    if not is_cancel:
+    # interrupted (user/watchdog cancel) and content-policy rejection
+    # (audited separately via INJECTION_REJECTED) from real SDK failure
+    # so we don't false-positive on intentional cancels.
+    if not is_cancel and not isinstance(exc, PromptInjectionError):
         logger.warning(
             "[turn-failed] stream path type=%s exc=%r",
             type(exc).__name__, exc,

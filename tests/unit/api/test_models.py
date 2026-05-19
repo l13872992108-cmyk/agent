@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from api.models import (
+    AsyncContinueRequest,
     AsyncStartRequest,
     ChatRequest,
     SessionState,
@@ -25,6 +26,37 @@ def test_chat_request_rejects_oversize_feedback():
 def test_async_start_request_minimal():
     req = AsyncStartRequest(topic="hello")
     assert req.topic == "hello"
+
+
+# ---------------------------------------------------------------------------
+# Empty / whitespace topic & feedback rejection (LEAK-API-2, 2026-05-17 §5)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("model_cls,field", [
+    (SkillRunRequest, "topic"),
+    (AsyncStartRequest, "topic"),
+    (ChatRequest, "feedback"),
+    (AsyncContinueRequest, "feedback"),
+])
+@pytest.mark.parametrize("bad_value", ["", "   ", "\t\n", " \r\n "])
+def test_request_rejects_empty_or_whitespace(model_cls, field, bad_value):
+    """Empty / whitespace-only inputs would otherwise burn an LLM call on
+    a meaningless prompt. min_length=1 + strip-validator guard against
+    both ``""`` (length 0) and ``"   "`` (length > 0 but blank)."""
+    with pytest.raises(ValidationError):
+        model_cls(**{field: bad_value})
+
+
+@pytest.mark.parametrize("model_cls,field", [
+    (SkillRunRequest, "topic"),
+    (ChatRequest, "feedback"),
+])
+def test_request_preserves_leading_trailing_whitespace_when_nonblank(model_cls, field):
+    """Strip is only for the blank check; the stored value keeps the user's
+    original (un-stripped) text so downstream rendering sees what they typed."""
+    req = model_cls(**{field: "  research X  "})
+    assert getattr(req, field) == "  research X  "
 
 
 def test_session_state_defaults_to_unstructured():

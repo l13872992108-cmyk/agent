@@ -15,6 +15,7 @@ from typing import Optional
 
 import httpx
 
+from config import get_summary_model
 from security import sanitize_text, scan_output_patterns
 
 from _logging import get_logger, timed
@@ -64,7 +65,7 @@ class SummaryConfig:
             api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
             auth_token=os.environ.get("ANTHROPIC_AUTH_TOKEN", ""),
             base_url=os.environ.get("ANTHROPIC_BASE_URL", ""),
-            model=os.environ.get("SUMMARY_MODEL", "claude-sonnet-4-6"),
+            model=get_summary_model(),
             timeout=-1 if not enabled else float(os.environ.get("SUMMARY_TIMEOUT", "30")),
             max_tokens=int(os.environ.get("SUMMARY_MAX_TOKENS", "512")),
         )

@@ -49,7 +49,12 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from security import StreamingSanitizer, sanitize_text, scan_output_patterns
+from security import (
+    StreamingSanitizer,
+    sanitize_text,
+    scan_output_patterns,
+    scrub_csip_marker_for_thinking,
+)
 
 from _logging import get_logger
 
@@ -87,8 +92,13 @@ def _sanitize(raw: str, *, source: str) -> str:
     Thinking blocks are not split mid-sentence by the SDK and the sidecar
     optimises for low-latency display, so the cross-block path-leak risk
     that motivates the streaming sanitizer for ``text`` doesn't apply.
+
+    Adds a thinking-only ``[STATE:...]`` redact on top of the standard
+    rules — see ``security.sanitize.scrub_csip_marker_for_thinking`` for
+    why this isn't in the global ``_RULES`` (batch path's parse_state runs
+    after sanitize and would break if the protocol marker got rewritten).
     """
-    cleaned = sanitize_text(raw)
+    cleaned = scrub_csip_marker_for_thinking(sanitize_text(raw))
     scan_output_patterns(cleaned, source=source)
     return cleaned
 
@@ -300,6 +310,11 @@ async def stream_turn(
         parsed = parse_state(pending_text, catalog)
         if parsed is not None:
             state = parsed
+            # Mirror chat/turn.py: tag subsequent tool calls with this
+            # stage and emit STAGE_EXECUTION_PATTERN on transition.
+            from security import observe_stage
+            from _logging import current_session
+            observe_stage(current_session(), state["stage_id"])
         body = strip_markers(pending_text)
         if body:
             if raw_text_sink is not None:

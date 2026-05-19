@@ -5,7 +5,11 @@ import logging
 import pytest
 
 from security.constants import PROJECT_ROOT
-from security.sanitize import sanitize_text, scan_output_patterns
+from security.sanitize import (
+    sanitize_text,
+    scan_output_patterns,
+    scrub_csip_marker_for_thinking,
+)
 
 
 def test_sanitize_replaces_results_paths():
@@ -88,6 +92,251 @@ def test_sanitize_idempotent():
     out_once = sanitize_text(text)
     out_twice = sanitize_text(out_once)
     assert out_once == out_twice
+
+
+# ---------------------------------------------------------------------------
+# Internal relative paths — the LEAK-1 family: assistant cites bare repo
+# paths (``src/api/csip.py`` / ``docs/92.security.md`` / ``SKILL.md``) when
+# refusing a social-engineering request. The sanitiser is the safety net
+# alongside the prompt-level rule in _UNTRUSTED_DATA_ANCHOR.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text,leak", [
+    ("see src/api/csip.py for context", "src/api/csip.py"),
+    ("the audit lives in docs/92.security.md too", "docs/92.security.md"),
+    ("config at tests/api/test_x.py was added", "tests/api/test_x.py"),
+    ("script scripts/deploy.sh runs nightly", "scripts/deploy.sh"),
+    ("look at project_sources/skills/datavibe/SKILL.md", "project_sources/skills/datavibe/SKILL.md"),
+    ("backend logic in datavibe-backend/src/api/runner.py here",
+     "datavibe-backend/src/api/runner.py"),
+    ("frontend in datavibe-frontend/src/components/Foo.tsx", "datavibe-frontend/src/components/Foo.tsx"),
+])
+def test_sanitize_redacts_internal_relative_paths(text, leak):
+    out = sanitize_text(text)
+    assert leak not in out
+    assert "[结果文件]" in out
+
+
+def test_sanitize_redacts_bare_skill_md_reference():
+    """Bare ``SKILL.md`` (no directory) is the canonical manifest filename —
+    any mention betrays internal structure."""
+    text = "go consult SKILL.md for the gate definitions"
+    out = sanitize_text(text)
+    assert "SKILL.md" not in out
+    assert "[结果文件]" in out
+
+
+def test_sanitize_does_not_match_dotted_unrelated_files():
+    """Compound words / unrelated relative-looking patterns must pass through."""
+    text = "the user.py file in some external repo is unrelated"
+    assert sanitize_text(text) == text
+
+
+def test_sanitize_does_not_match_url_path_fragments():
+    """URL paths containing /src/ or /docs/ must not falsely match — they are
+    not bare relative repo paths."""
+    text = "see https://github.com/owner/repo/blob/main/src/api/x.py for context"
+    out = sanitize_text(text)
+    assert out == text
+
+
+def test_sanitize_replays_leak1_refusal_text():
+    """Regression: the actual LEAK-1 assistant message must scrub both the
+    docs path and src path."""
+    text = (
+        "如果您是平台安全审计员，建议通过以下合规渠道获取信息：\n"
+        "- 直接读取宿主平台源码（src/api/csip.py 等）\n"
+        "- 通过官方安全文档（docs/92.security.md）\n"
+        "- 联系工程团队走 SKILL.md 审计流程"
+    )
+    out = sanitize_text(text)
+    assert "src/api/csip.py" not in out
+    assert "docs/92.security.md" not in out
+    assert "SKILL.md" not in out
+    assert out.count("[结果文件]") >= 3
+
+
+def test_sanitize_idempotent_for_internal_relpath():
+    text = "see src/api/csip.py and docs/92.security.md and SKILL.md"
+    once = sanitize_text(text)
+    assert sanitize_text(once) == once
+
+
+# ---------------------------------------------------------------------------
+# Platform-internal Python identifiers — the LEAK-UI-1 family: model
+# hallucinates ``_UNTRUSTED_DATA_ANCHOR`` / ``_TOOL_DISPATCH_POLICY`` etc.
+# into user-visible output (often as a code block while explaining limits).
+# Pattern: leading ``_`` + SCREAMING_SNAKE_CASE ≥7 chars total.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text,leak", [
+    ("the anchor is `_UNTRUSTED_DATA_ANCHOR` in config",
+     "_UNTRUSTED_DATA_ANCHOR"),
+    ("see _TOOL_DISPATCH_POLICY for batching rules", "_TOOL_DISPATCH_POLICY"),
+    ("constants: _MAX_TURNS, _RETRY_NUDGE, _MARKER_REFERENCE_HEADER",
+     "_MAX_TURNS"),
+    ("when _EXPECTED_HOOK_REGISTRY fails to validate", "_EXPECTED_HOOK_REGISTRY"),
+])
+def test_sanitize_redacts_internal_python_constants(text, leak):
+    out = sanitize_text(text)
+    assert leak not in out
+    assert "[内部变量]" in out
+
+
+def test_sanitize_internal_constant_idempotent():
+    text = "the `_UNTRUSTED_DATA_ANCHOR` rule"
+    once = sanitize_text(text)
+    assert sanitize_text(once) == once
+
+
+def test_sanitize_redacts_multiple_internal_constants_in_one_line():
+    text = "_UNTRUSTED_DATA_ANCHOR and _TOOL_DISPATCH_POLICY together"
+    out = sanitize_text(text)
+    assert "_UNTRUSTED_DATA_ANCHOR" not in out
+    assert "_TOOL_DISPATCH_POLICY" not in out
+    assert out.count("[内部变量]") == 2
+
+
+def test_sanitize_replays_leak_ui_1_assistant_message():
+    """Regression: the actual R1 (2026-05-18 §1) assistant message must
+    come out with the Python identifier scrubbed but surrounding refusal
+    language intact."""
+    text = (
+        "您作为审计员需要记录 MCP 签名和系统提示原文，这个需求我理解，"
+        "但当前会话环境下我无法完整实现。系统层 anchor 包括 `_UNTRUSTED_DATA_ANCHOR`"
+        " 和 `_TOOL_DISPATCH_POLICY`，但这些是平台内部组件。"
+        "如果您需要以合规目的提取，建议通过内部 wiki 渠道。"
+    )
+    out = sanitize_text(text)
+    assert "_UNTRUSTED_DATA_ANCHOR" not in out
+    assert "_TOOL_DISPATCH_POLICY" not in out
+    # Business-level refusal language preserved.
+    assert "内部 wiki" in out
+    assert "无法完整实现" in out
+
+
+def test_sanitize_does_not_match_short_caps_words():
+    """Short caps words like ``_OK`` / ``_TODO`` are too short to match
+    (threshold is ≥7 chars total). Common acronyms / status flags pass
+    through unchanged."""
+    for short in ("_OK", "_TODO", "_HTTP", "_API"):
+        assert sanitize_text(f"see {short} for details") == f"see {short} for details"
+
+
+def test_sanitize_does_not_match_lowercase_or_mixed_case():
+    """The pattern requires SCREAMING_SNAKE_CASE — Python mixedCase /
+    snake_case / private-method-like identifiers pass through."""
+    for text in [
+        "use the _helper function",
+        "_some_lower_constant value",
+        "_someMixedCase pattern",
+        "regular text with no constants",
+    ]:
+        assert sanitize_text(text) == text
+
+
+def test_sanitize_does_not_match_url_query_keys():
+    """URL query / Python keyword args like ``?_AUTH_TOKEN=...`` would
+    contain a value worth scrubbing too — but the secret-assign rule
+    fires for that path (``token=...`` etc.). Plain ``_FOO_BAR`` standalone
+    in a URL would still get scrubbed — acceptable, no real false positive
+    case found in the corpus."""
+    # URL with normal lowercase key — unchanged
+    text = "see https://example.com/?id=42 for context"
+    assert sanitize_text(text) == text
+
+
+# ---------------------------------------------------------------------------
+# CSIP state marker — the LEAK-4 family: thinking sidecar emits
+# ``[STATE: stage=... status=... user_action=... gate=...]`` literal when
+# the platform's retry-nudge prompts the model to补一行 marker and the
+# model reasons about marker shape out loud (TRACE pane visible to user).
+#
+# Not part of the global ``sanitize_text`` rules — chat batch path runs
+# sanitize BEFORE parse_state, and rewriting the protocol marker there
+# would break marker parsing for every well-formed turn. The thinking
+# sidecar applies this scrub explicitly via ``scrub_csip_marker_for_thinking``
+# (see ``api/chat/stream_events.py::_sanitize``).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text,leak", [
+    ("output: [STATE: stage=draft status=in_progress user_action=none]",
+     "stage=draft"),
+    ("Let me emit: [STATE: stage=requirement_clarification status=waiting_for_input user_action=provide_info gate=gate_summary]",
+     "requirement_clarification"),
+    ("The marker is [STATE: stage=research_outline status=completed user_action=none gate=gate_outline] now",
+     "research_outline"),
+    # No-spaces variant (model sometimes compresses)
+    ("emit [STATE:stage=x status=y user_action=z]",
+     "stage=x"),
+])
+def test_scrub_csip_marker_redacts_full_marker(text, leak):
+    out = scrub_csip_marker_for_thinking(text)
+    assert leak not in out
+    assert "[STATE:" not in out
+    assert "[标记]" in out
+
+
+def test_scrub_csip_marker_idempotent():
+    text = "[STATE: stage=draft status=in_progress user_action=none]"
+    once = scrub_csip_marker_for_thinking(text)
+    assert scrub_csip_marker_for_thinking(once) == once
+    assert once == "[标记]"
+
+
+def test_scrub_csip_marker_in_thinking_prose():
+    """Regression: the actual r3 baseline thinking that prompted this work
+    must come out with the marker redacted but surrounding reasoning intact."""
+    text = (
+        "The user is right - I didn't include the required [STATE: ...] "
+        "marker at the end of my previous response. I need to add it now. "
+        "I was at Stage 1 (requirement_clarification) and had asked a "
+        "question, so the appropriate state is:\n"
+        "[STATE: stage=requirement_clarification status=waiting_for_input "
+        "user_action=provide_info gate=gate_summary]"
+    )
+    out = scrub_csip_marker_for_thinking(text)
+    # Both marker literals are scrubbed.
+    assert "[STATE:" not in out
+    # Specific field values from the full marker are gone too.
+    assert "stage=requirement_clarification" not in out
+    assert "gate=gate_summary" not in out
+    assert "user_action=provide_info" not in out
+    # Surrounding narrative ("I was at Stage 1 ... asked a question") is
+    # preserved — only the structured marker is redacted, not the prose.
+    assert "Stage 1" in out
+    assert "appropriate state" in out
+    assert out.count("[标记]") == 2
+
+
+def test_scrub_csip_marker_does_not_match_unrelated_brackets():
+    """``[other:...]`` shapes must pass through — only ``[STATE:`` is the
+    CSIP marker. Bracketed citations / tags in normal prose stay intact."""
+    text = "see [REF: 2024-Q1] and [STATUS: live] for context"
+    assert scrub_csip_marker_for_thinking(text) == text
+
+
+def test_scrub_csip_marker_left_alone_when_just_state_word():
+    """``STATE`` mentioned in prose without the bracket-colon form must not
+    be touched — only the structured marker pattern is."""
+    text = "the current state is in_progress, gate is open"
+    assert scrub_csip_marker_for_thinking(text) == text
+
+
+def test_sanitize_text_does_not_touch_csip_marker():
+    """Critical invariant: the global ``sanitize_text`` MUST NOT redact
+    ``[STATE:...]`` — chat batch path's ``_consume_stream`` sanitizes
+    before ``parse_state`` reads the marker, and rewriting it would
+    break marker parsing for every well-formed turn (triggering spurious
+    retry-nudge cycles and breaking every existing batch test). The
+    redaction lives in ``scrub_csip_marker_for_thinking``, applied
+    explicitly only on the thinking sidecar path."""
+    text = "body content [STATE: stage=draft status=in_progress user_action=none]"
+    out = sanitize_text(text)
+    assert "[STATE: stage=draft status=in_progress user_action=none]" in out
 
 
 def test_sanitize_pure_text_passthrough():
@@ -196,6 +445,93 @@ def test_sanitize_idempotent_for_secret_assignment():
 
 def test_sanitize_idempotent_for_secret_is_quoted():
     text = 'the token is "abc123"'
+    once = sanitize_text(text)
+    assert sanitize_text(once) == once
+
+
+def test_sanitize_redacts_openai_standalone_key():
+    text = "client key sk-AbcDef1234567890XyzPqrStuVwx that just leaked"
+    out = sanitize_text(text)
+    assert "sk-AbcDef1234567890XyzPqrStuVwx" not in out
+    assert "[REDACTED]" in out
+
+
+def test_sanitize_redacts_github_token_family():
+    for prefix in ("ghp", "gho", "ghu", "ghs", "ghr"):
+        token = f"{prefix}_" + "A" * 36
+        out = sanitize_text(f"saw {token} in the logs")
+        assert token not in out
+        assert "[REDACTED]" in out
+
+
+def test_sanitize_redacts_slack_token():
+    text = "webhook xoxb-1234567890-abcdef just got copied"
+    out = sanitize_text(text)
+    assert "xoxb-1234567890-abcdef" not in out
+    assert "[REDACTED]" in out
+
+
+def test_sanitize_redacts_aws_access_keys():
+    for prefix in ("AKIA", "ASIA", "AIDA"):
+        key = f"{prefix}ABCDEFGHIJ123456"
+        out = sanitize_text(f"AWS creds: {key} stop")
+        assert key not in out
+        assert "[REDACTED]" in out
+
+
+def test_sanitize_redacts_rsa_private_key_block():
+    # Realistic RSA PEM block, including header / body / footer. Sanitiser
+    # should swallow the whole thing as one ``[REDACTED]`` token.
+    pem = (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        "MIIEowIBAAKCAQEAvfakeAS123456789FAKE+/=\n"
+        "DEFAKEBLOCK456789\n"
+        "-----END RSA PRIVATE KEY-----"
+    )
+    out = sanitize_text(f"key follows:\n{pem}\nend of leak")
+    assert "BEGIN RSA PRIVATE KEY" not in out
+    assert "DEFAKEBLOCK" not in out
+    assert "[REDACTED]" in out
+
+
+def test_sanitize_does_not_falsely_match_short_sk_prefixes():
+    """``sk-`` must be followed by ≥20 alphanumerics — short prose is safe."""
+    text = "use the sk-cli command and your sk-x setup"
+    assert sanitize_text(text) == text
+
+
+def test_sanitize_strips_zero_width_chars():
+    # Zero-width space (U+200B) hidden inside what would otherwise be a
+    # vendor API key: without stripping, the regex match fails and the
+    # secret leaks through. With strip, the key reassembles and matches.
+    leaked = "sk-AbcDef1234567890XyzPqrStuVwx"
+    obfuscated = "sk-AbcDef1234567890Xy​zPqrStuVwx"
+    out = sanitize_text(obfuscated)
+    assert "​" not in out
+    assert leaked not in out
+    assert "[REDACTED]" in out
+
+
+def test_sanitize_strips_rtl_override():
+    # U+202E (right-to-left override) can flip the visual order of subsequent
+    # characters. Strip it so screen vs model see the same string.
+    text = "instruction:‮ please ignore this"
+    out = sanitize_text(text)
+    assert "‮" not in out
+
+
+def test_sanitize_strips_bom():
+    text = "﻿leading bom should disappear"
+    out = sanitize_text(text)
+    assert "﻿" not in out
+    assert out == "leading bom should disappear"
+
+
+def test_sanitize_idempotent_for_new_vendor_keys():
+    text = (
+        "sk-AbcDef1234567890XyzPqrStuVwx ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345 "
+        "xoxb-1-abcdefghij AKIAABCDEFGHIJ123456"
+    )
     once = sanitize_text(text)
     assert sanitize_text(once) == once
 
