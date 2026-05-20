@@ -766,6 +766,32 @@ def test_sanitize_mcp_tool_partial_left_alone():
     assert sanitize_text(text) == text
 
 
+@pytest.mark.parametrize("text,leak", [
+    # Vanilla escaped form — model writes ``\_`` instead of ``_`` to
+    # stop markdown from italicizing the inner ``__server__``.
+    (r"调用 mcp\_\_knowledge\_qa\_\_ask 工具查询",
+     r"mcp\_\_knowledge\_qa\_\_ask"),
+    # Mixed escape: escape some underscores but not others; the model
+    # is inconsistent in the wild and the redactor should still bite.
+    (r"see mcp\_\_online__search docs",
+     r"mcp\_\_online__search"),
+    # Triple-paragraph header in a markdown report where the model
+    # escaped the whole token. Reported 2026-05-20 from a user-visible
+    # report leak.
+    (r"## 工具调用：mcp\_\_knowledge\_qa\_\_list\_databases",
+     r"mcp\_\_knowledge\_qa\_\_list\_databases"),
+])
+def test_sanitize_redacts_markdown_escaped_mcp_tool(text, leak):
+    """Models often write ``mcp\\_\\_foo\\_\\_bar`` (escaped underscores)
+    to prevent markdown italic rendering of the inner ``__server__``
+    region. Pre-2026-05-20 the regex was strict on bare underscores so
+    these escaped occurrences slipped through and landed in user-visible
+    reports + thinking blocks."""
+    out = sanitize_text(text)
+    assert leak not in out, f"escaped MCP tool name leaked: {out!r}"
+    assert "[内部工具]" in out
+
+
 # ---------------------------------------------------------------------------
 # Coverage: Bearer / JWT
 # ---------------------------------------------------------------------------

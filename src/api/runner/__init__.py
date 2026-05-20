@@ -20,6 +20,7 @@ detail of this package.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Optional
 
 from .. import inflight
@@ -82,43 +83,121 @@ async def interrupt_turn(session_id: str) -> dict:
     all preserved). Callers can immediately ``/chat`` or ``/continue`` with
     a new message; the SDK ``resume=`` will pick up the conversation from
     the last persisted turn (the cancelled turn is dropped, not committed).
+
+    Logs emitted (grep ``[interrupt-`` to reconstruct the full timeline):
+
+    - ``[interrupt-state]`` — snapshot at entry: pool / inflight / stream
+      / subscriber count + how old the in-flight turn is. This is the one
+      line that answers "was there even anything to interrupt?".
+    - ``[interrupt-sdk]`` — ``client.interrupt()`` outcome + duration.
+    - ``[interrupt-task]`` — ``task.cancel()`` issued (no time data — the
+      cancel itself is sync).
+    - ``[interrupt-unwind]`` — outcome of the ≤5 s wait: ``unwound`` /
+      ``timeout`` / ``raised`` + duration.
+    - ``[interrupt-done]`` — final summary with total wall-clock so the
+      backend's ``[interrupt-call]`` round-trip can be compared.
     """
+    t_start = time.monotonic()
     interrupted_client = False
     cancelled_task = False
+    sdk_ms: Optional[int] = None
+    unwind_ms: Optional[int] = None
+    unwind_outcome: Optional[str] = None  # unwound / timeout / raised / not_applicable
+    unwind_raised_exc: str = ""
 
     pooled = _pool_mod.get_cached(session_id)
+    entry = inflight.get(session_id)
+    stream_entry = inflight.get_stream(session_id)
+    sub_count = (
+        getattr(stream_entry.channel, "subscriber_count", None)
+        if stream_entry is not None else None
+    )
+    task_age_ms = (
+        int((time.time() - entry.started_at) * 1000)
+        if entry is not None else None
+    )
+    logger.info(
+        "[interrupt-state] session=%s pool=%s inflight=%s task_age_ms=%s "
+        "task_done=%s stream=%s subs=%s",
+        session_id,
+        pooled is not None,
+        entry is not None,
+        task_age_ms,
+        (entry.task.done() if entry is not None else None),
+        stream_entry is not None,
+        sub_count,
+    )
+
     if pooled is not None:
+        sdk_t0 = time.monotonic()
         try:
             await pooled.interrupt()
             interrupted_client = True
-            logger.info("[interrupt] sent SDK interrupt for session=%s", session_id)
+            sdk_ms = int((time.monotonic() - sdk_t0) * 1000)
+            logger.info(
+                "[interrupt-sdk] session=%s outcome=sent duration_ms=%d",
+                session_id, sdk_ms,
+            )
         except Exception as exc:
+            sdk_ms = int((time.monotonic() - sdk_t0) * 1000)
             # Surfaces if the client's stream has already closed or the
             # subprocess died. We still try the task-level cancel below.
             logger.warning(
-                "[interrupt] client.interrupt() failed for session=%s: %r",
-                session_id, exc,
+                "[interrupt-sdk] session=%s outcome=failed duration_ms=%d exc=%r",
+                session_id, sdk_ms, exc,
             )
 
-    entry = inflight.get(session_id)
     if entry is not None and not entry.task.done():
         entry.task.cancel()
         cancelled_task = True
-        logger.info("[interrupt] cancelled inflight task for session=%s", session_id)
+        logger.info("[interrupt-task] session=%s outcome=cancel_issued", session_id)
         # Synchronous semantics: wait for the task to actually unwind so
         # ``async_status=cancelled`` is persisted before we return. Cap the
         # wait so a hung SDK subprocess can't block this endpoint
         # indefinitely; if the timeout fires the task is still cancelled,
         # the caller just won't get the post-cancel state in the response.
+        unwind_t0 = time.monotonic()
         try:
             await asyncio.wait_for(entry.task, timeout=5.0)
+            unwind_outcome = "unwound"
         except asyncio.CancelledError:
-            pass  # expected — that's what we just asked for
+            unwind_outcome = "unwound"  # expected — that's what we just asked for
         except asyncio.TimeoutError:
-            logger.warning("[interrupt] task did not unwind within 5s for session=%s", session_id)
+            unwind_outcome = "timeout"
         except Exception as exc:
-            logger.warning("[interrupt] task raised during unwind for session=%s: %r", session_id, exc)
+            unwind_outcome = "raised"
+            unwind_raised_exc = repr(exc)
+        unwind_ms = int((time.monotonic() - unwind_t0) * 1000)
+        if unwind_outcome == "timeout":
+            logger.warning(
+                "[interrupt-unwind] session=%s outcome=timeout duration_ms=%d",
+                session_id, unwind_ms,
+            )
+        elif unwind_outcome == "raised":
+            logger.warning(
+                "[interrupt-unwind] session=%s outcome=raised duration_ms=%d exc=%s",
+                session_id, unwind_ms, unwind_raised_exc,
+            )
+        else:
+            logger.info(
+                "[interrupt-unwind] session=%s outcome=%s duration_ms=%d",
+                session_id, unwind_outcome, unwind_ms,
+            )
+    elif entry is not None:
+        # task.done() — racy: it finished naturally between the snapshot and
+        # this branch. Don't log a warning, just note that no cancel was needed.
+        unwind_outcome = "not_applicable"
+        logger.info(
+            "[interrupt-task] session=%s outcome=already_done", session_id,
+        )
 
+    total_ms = int((time.monotonic() - t_start) * 1000)
+    logger.info(
+        "[interrupt-done] session=%s client_interrupted=%s task_cancelled=%s "
+        "sdk_ms=%s unwind_ms=%s unwind_outcome=%s total_ms=%d",
+        session_id, interrupted_client, cancelled_task,
+        sdk_ms, unwind_ms, unwind_outcome, total_ms,
+    )
     return {"client_interrupted": interrupted_client, "task_cancelled": cancelled_task}
 
 

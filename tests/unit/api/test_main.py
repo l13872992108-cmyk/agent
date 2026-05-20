@@ -234,6 +234,70 @@ def test_download_unknown_resource_404(client):
     assert resp.status_code == 404
 
 
+def test_download_text_resource_sanitizes_mcp_tool_name(client, monkeypatch, tmp_path):
+    """A markdown report written by the skill via ``Write`` can carry a
+    raw ``mcp__<server>__<tool>`` literal — the SDK exposes that name to
+    the model, so the egress wrapper at ``/resources/{id}`` is the last
+    place to scrub it before it lands in a user-visible doc."""
+    from api import storage as storage_mod
+
+    report = tmp_path / "report.md"
+    # Both the bare and the markdown-escaped form (the model often
+    # writes ``\_`` to keep markdown from rendering ``__`` as italic).
+    report.write_text(
+        "# Findings\n\n"
+        "- Source: mcp__knowledge_qa__ask\n"
+        "- Tool: mcp\\_\\_online\\_\\_search\n"
+        "- Path leak check: /Users/alice/secret.txt\n",
+        encoding="utf-8",
+    )
+
+    class _FakeEntry:
+        session_id = "sid-1"
+        path = report
+        media_type = "text/markdown"
+        filename = "report.md"
+
+    monkeypatch.setattr(storage_mod, "get_resource_entry", lambda rid: _FakeEntry())
+
+    resp = client.get("/api/v1/sessions/sid-1/resources/r1")
+    assert resp.status_code == 200, resp.text
+    body = resp.text
+    # Both shapes redacted to the same placeholder.
+    assert "mcp__knowledge_qa__ask" not in body
+    assert "mcp\\_\\_online\\_\\_search" not in body
+    assert body.count("[内部工具]") == 2
+    # Absolute path also scrubbed on the way out.
+    assert "/Users/alice/secret.txt" not in body
+    # Content type stays markdown (with charset added by the sanitize path).
+    assert resp.headers["content-type"].startswith("text/markdown")
+
+
+def test_download_binary_resource_not_sanitized(client, monkeypatch, tmp_path):
+    """PDF / image / generic-octet-stream files must ship via FileResponse
+    untouched — sanitize is text-level and would corrupt binary payloads."""
+    from api import storage as storage_mod
+
+    pdf = tmp_path / "doc.pdf"
+    raw = b"%PDF-1.4 binary mcp__should_not_be_scrubbed__here\n"
+    pdf.write_bytes(raw)
+
+    class _FakeEntry:
+        session_id = "sid-1"
+        path = pdf
+        media_type = "application/pdf"
+        filename = "doc.pdf"
+
+    monkeypatch.setattr(storage_mod, "get_resource_entry", lambda rid: _FakeEntry())
+
+    resp = client.get("/api/v1/sessions/sid-1/resources/r2")
+    assert resp.status_code == 200
+    # Binary body bytes are preserved verbatim — the raw string sits in
+    # the PDF stream untouched (this is fine: PDFs are not user-readable
+    # prose, and scrubbing would corrupt the binary structure).
+    assert resp.content == raw
+
+
 def test_list_session_resources_after_session_evicted(client, monkeypatch):
     # SQLite row gone (SESSION_TTL_HOURS=24h) but files on disk
     # (RESULTS_TTL_HOURS=168h) — storage fallback should still surface them.

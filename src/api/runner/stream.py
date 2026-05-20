@@ -507,6 +507,13 @@ async def _stream_producer(
     request_usage = start_request_usage()
     start_request_timing("stream-chat")
     done_flag = False  # captured in outer finally for session-level emit
+    # ``[stream-close]`` reason — answers "did the frontend's thinking
+    # state turn off because the turn completed, the user interrupted,
+    # or something errored?". Updated to ``completed`` only after the
+    # final ``done`` event is published; updated to ``interrupted`` /
+    # ``errored`` in the except handler.
+    t_stream_start = time.monotonic()
+    close_reason: str = "unknown"
     try:
         check_prompt_injection(feedback)
         meta = sessions.get(session_id)
@@ -572,6 +579,7 @@ async def _stream_producer(
                 "data": {"total_tokens": request_usage.to_dict()},
             })
             await main_channel.publish({"event": "done", "data": {}})
+            close_reason = "completed"
 
             # Cache the client for the next turn (mirrors batch path
             # behaviour). On failure paths below we drop it.
@@ -586,6 +594,7 @@ async def _stream_producer(
             exc=exc, session_id=session_id, log_tag="stream",
             main_channel=main_channel, thinking_channel=thinking_channel,
         )
+        close_reason = "interrupted" if is_cancel else "errored"
         # If a fresh (non-pooled) client was created, disconnect it; pooled
         # clients stay where they are unless the failure suggests they're
         # broken — for simplicity v1 keeps them.
@@ -604,6 +613,22 @@ async def _stream_producer(
                 await t
             except (asyncio.CancelledError, Exception):
                 pass
+        # ``[stream-close]`` is emitted **before** channel.close() so the
+        # subscriber-count snapshot reflects whether the frontend was
+        # still attached at termination. After ``main_channel.close()``
+        # subscribers detach immediately and ``subscriber_count`` is
+        # always 0. This is the line a debugger wants when investigating
+        # "stop button returned 204 but UI still thinking" — the time
+        # between ``[interrupt-recv]`` and this log is exactly the gap
+        # between user click and frontend state-update.
+        sub_count = getattr(main_channel, "subscriber_count", None)
+        logger.info(
+            "[stream-close] session=%s reason=%s total_ms=%d subs_at_close=%s "
+            "done=%s",
+            session_id, close_reason,
+            int((time.monotonic() - t_stream_start) * 1000),
+            sub_count, done_flag,
+        )
         inflight.unregister_thinking_channel(session_id)
         await main_channel.close()
         await thinking_channel.close()
@@ -658,6 +683,9 @@ async def _run_skill_stream_producer(
     request_usage = start_request_usage()
     start_request_timing("stream-skill")
     done_flag = False
+    # See ``_stream_producer`` for the [stream-close] reason contract.
+    t_stream_start = time.monotonic()
+    close_reason: str = "unknown"
     try:
         check_prompt_injection(topic)
 
@@ -724,6 +752,7 @@ async def _run_skill_stream_producer(
                 "data": {"total_tokens": request_usage.to_dict()},
             })
             await main_channel.publish({"event": "done", "data": {}})
+            close_reason = "completed"
 
             if not used_pool:
                 pool.cache_client(session_id, client)
@@ -736,6 +765,7 @@ async def _run_skill_stream_producer(
             exc=exc, session_id=session_id, log_tag="stream-start",
             main_channel=main_channel, thinking_channel=thinking_channel,
         )
+        close_reason = "interrupted" if is_cancel else "errored"
         if client is not None and not used_pool:
             try:
                 await client.disconnect()
@@ -751,6 +781,14 @@ async def _run_skill_stream_producer(
                 await t
             except (asyncio.CancelledError, Exception):
                 pass
+        sub_count = getattr(main_channel, "subscriber_count", None)
+        logger.info(
+            "[stream-close] session=%s reason=%s total_ms=%d subs_at_close=%s "
+            "done=%s entry=run_skill",
+            session_id, close_reason,
+            int((time.monotonic() - t_stream_start) * 1000),
+            sub_count, done_flag,
+        )
         inflight.unregister_thinking_channel(session_id)
         await main_channel.close()
         await thinking_channel.close()

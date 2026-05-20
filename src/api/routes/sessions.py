@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from fastapi import FastAPI, Request
 from slowapi import Limiter
@@ -161,12 +162,20 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         """
         request_id = request.state.request_id
         set_session(session_id)
+        log.info("[interrupt-recv] session=%s", session_id)
+        t0 = time.monotonic()
         if sessions_mod.get(session_id) is None:
+            log.info(
+                "[interrupt-reject] session=%s reason=not_found duration_ms=%d",
+                session_id, int((time.monotonic() - t0) * 1000),
+            )
             raise http_error(request_id, 404, f"Session not found: {session_id}")
         result = await runner.interrupt_turn(session_id)
         log.info(
-            "session interrupted client=%s task=%s",
-            result["client_interrupted"], result["task_cancelled"],
+            "[interrupt-reply] session=%s client_interrupted=%s task_cancelled=%s "
+            "total_ms=%d",
+            session_id, result["client_interrupted"], result["task_cancelled"],
+            int((time.monotonic() - t0) * 1000),
         )
         return InterruptResponse(session_id=session_id, **result)
 

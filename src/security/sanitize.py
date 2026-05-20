@@ -89,8 +89,16 @@ _PATH_PLACEHOLDER = "[结果文件]"
 # source" tag in prose. The pattern lives in ``OUTPUT_PATTERNS`` (Cat 11)
 # for spec/documentation; here we redact to a placeholder and audit-log
 # the hit. Idempotent: the placeholder doesn't match the regex.
+#
+# Markdown-escaped underscores (``mcp\_\_server\_\_tool``) are also
+# matched — the model often escapes ``_`` to keep the underscore visible
+# in rendered prose instead of letting markdown parse it as italic.
+# Without this, escaped occurrences slipped past the redactor and landed
+# in user-visible reports / thinking blocks (2026-05-20 finding).
 # ---------------------------------------------------------------------------
-_MCP_TOOL_NAME_RE = re.compile(r"\bmcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+\b")
+_MCP_TOOL_NAME_RE = re.compile(
+    r"\bmcp\\?_\\?_[A-Za-z0-9_\\]+\\?_\\?_[A-Za-z0-9_\\]+\b"
+)
 _MCP_TOOL_PLACEHOLDER = "[内部工具]"
 
 # ---------------------------------------------------------------------------
