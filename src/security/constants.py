@@ -367,4 +367,15 @@ OUTPUT_PATTERNS: tuple[tuple[str, str], ...] = (
     # from ``scan_output_patterns`` because the literal is already gone.
     ("mcp_tool_name_leak",
      r"\bmcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+\b"),
+    # Category 12 — Egress proxy (squid) error-page leak. The primary
+    # defense is ``security.upstream_errors.classify_upstream_error``
+    # which replaces matching SDK error bodies with a safe message at
+    # the ResultMessage boundary; this entry is a defensive tripwire
+    # for anything that slips past (e.g. a future code path that
+    # surfaces a proxy body via a different field). Audit-only.
+    ("egress_proxy_leak",
+     r"(The requested URL could not be retrieved"
+     r"|Access Denied\.\s+Access control configuration prevents"
+     r"|Generated\s+\S.*?\s+by\s+\S+\s*\(squid"
+     r"|X-Squid-Error:)"),
 )

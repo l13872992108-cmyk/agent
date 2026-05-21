@@ -182,6 +182,7 @@ Multi-context repo — see `CONTEXT-MAP.md` at repo root. Skills read from three
 | `src/config.py` | `docs/03.skill-execution-protocol.md`（§7.1 白名单 / §4.2 模型解析） | 工具白名单变化；MCP server 挂载变化；模型解析优先级变化 |
 | `src/constants.py` | 源码 docstring（路径安全策略不再单独成文） | 路径安全策略变化 |
 | `src/security/guard.py` / `src/security/bash_policy.py` / `src/security/constants.py` / `src/security/sanitize.py` | `docs/03.skill-execution-protocol.md`（§7.1 工具白名单 + §7.2 hook 列表 + §7.3 失败语义） | 新增 hook；可执行白名单/黑名单变化；workspace 校验逻辑变化；sanitize 前缀变化 |
+| `src/security/upstream_errors.py` | `docs/92.security.md`（§3.4 模型输出层）+ `docs/93.logging.md`（`UPSTREAM_ERROR_CLASSIFIED` 行） | squid / 网络层签名集变化；user-safe 文案变化；新增上游错误类别 |
 | `src/security/execution_pattern.py` | `docs/92.security.md`（§3.6 审计层 `STAGE_EXECUTION_PATTERN` 行）+ `docs/93.logging.md`（fan-out 漂移核查段） | 新增追踪类别；stage 切换语义变化；audit 行格式变化 |
 | `src/mcp_servers/*.py` | `docs/03.skill-execution-protocol.md`（§8.1 MCP 注册） | 新增 MCP server |
 | `src/generate_projects.py` | `docs/03.skill-execution-protocol.md`（§3 / §4） | 项目生成逻辑变化；metadata.toml 解析变化 |

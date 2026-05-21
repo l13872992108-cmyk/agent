@@ -51,6 +51,8 @@ from claude_agent_sdk import (
 
 from security import (
     StreamingSanitizer,
+    classify_upstream_error,
+    get_audit_logger,
     sanitize_text,
     scan_output_patterns,
     scrub_csip_marker_for_thinking,
@@ -308,14 +310,31 @@ async def stream_turn(
             if msg.is_error:
                 # Mirrors the warning in chat/turn.py::_consume_stream so the
                 # streaming path also classifies upstream HTTP failures
-                # (claude-agent-sdk 0.1.76 ResultMessage.api_error_status).
+                # (claude-agent-sdk 0.1.76 ResultMessage.api_error_status —
+                # not yet in pyright's stubs).
+                api_error_status = msg.api_error_status  # pyright: ignore[reportAttributeAccessIssue]
                 logger.warning(
                     "[stream-result-error] subtype=%s api_status=%s stop_reason=%s",
-                    msg.subtype, msg.api_error_status, msg.stop_reason,
+                    msg.subtype, api_error_status, msg.stop_reason,
                 )
-                api_error_status = msg.api_error_status
             if msg.result and pending_text is None:
                 pending_text = msg.result
+                # Egress/network failures (squid block, DNS, TCP reset) carry
+                # the proxy's error body in ``msg.result``. Replace with a
+                # safe message before it flows into marker parsing /
+                # ``text_chunk`` emission. Clean upstream API errors pass
+                # through unchanged. Mirror of the batch path in turn.py.
+                if msg.is_error:
+                    classified = classify_upstream_error(pending_text)
+                    if classified is not None:
+                        safe_msg, category = classified
+                        get_audit_logger().warning(
+                            "UPSTREAM_ERROR_CLASSIFIED category=%s api_status=%s "
+                            "subtype=%s original_len=%d source=stream",
+                            category, api_error_status, msg.subtype,
+                            len(pending_text),
+                        )
+                        pending_text = safe_msg
 
     # End of stream — resolve marker on the held last text block.
     state = default_state()

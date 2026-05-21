@@ -33,6 +33,10 @@
 
 > **注**：`online_search.py` 还实现了 `www.bing.com` 作为 dashscope 失败时的 fallback；当前 `deploy/squid.conf` 中已注释（attack surface trade-off）。需要恢复 fallback resilience → 取消那行注释 + 在本表追加一行。
 
+> **切换 model provider**（改 `ANTHROPIC_BASE_URL` 指向新 host，如 anthropic → kimi / minimax / 自建 gateway）**必须**同步把新 host 加进 `public_whitelist`，否则 SDK 调用会被 squid 静默拒绝，返回的 HTML 错误体会通过 `ResultMessage.result` 走到 client（已有 `security.upstream_errors.classify_upstream_error` 做出口保护，把 squid 签名替换成安全文案 + 进 audit，但**不是修复手段**——根因仍是 squid 没放行）。流程同 §1.2。
+>
+> `scripts/server_load_and_run.sh` 的 egress 自检会读 `.env` 里 `ANTHROPIC_BASE_URL` 决定探什么 host，所以**忘加白名单 → 部署脚本直接 `exit 1`**，不需要手动再跑别的命令。失败时输出会带 `${URL} unreachable — check deploy/squid.conf` 提示。
+
 ### 1.2 加一个新域名
 
 1. 编辑 `deploy/squid.conf`，在 `public_whitelist` 段追加：

@@ -47,6 +47,80 @@ def test_health_endpoint(client):
 
 
 # ---------------------------------------------------------------------------
+# /health/llm — on-demand upstream reachability check
+# ---------------------------------------------------------------------------
+
+
+def _llm_response(status_code: int, body: str):
+    """Minimal stand-in for an httpx.Response that ``/health/llm`` consumes."""
+    from unittest.mock import MagicMock
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.text = body
+    return resp
+
+
+def test_health_llm_reachable_with_clean_body(client, monkeypatch):
+    """Any non-proxy body — even a 401 — means we reached the upstream."""
+    import httpx
+    from unittest.mock import AsyncMock, MagicMock
+
+    mock_client = MagicMock()
+    mock_async_ctx = MagicMock()
+    mock_async_ctx.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_async_ctx.__aexit__ = AsyncMock(return_value=None)
+    mock_client.post = AsyncMock(
+        return_value=_llm_response(401, '{"error": {"type": "authentication_error"}}')
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: mock_async_ctx)
+
+    resp = client.get("/health/llm")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "reachable"
+    assert body["upstream_http_status"] == 401
+
+
+def test_health_llm_returns_503_on_squid_block(client, monkeypatch):
+    """Squid error-page body → 503 + actionable hint pointing at squid.conf."""
+    import httpx
+    from unittest.mock import AsyncMock, MagicMock
+
+    mock_client = MagicMock()
+    mock_async_ctx = MagicMock()
+    mock_async_ctx.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_async_ctx.__aexit__ = AsyncMock(return_value=None)
+    mock_client.post = AsyncMock(
+        return_value=_llm_response(
+            403, "ERROR: The requested URL could not be retrieved\n..."
+        )
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: mock_async_ctx)
+
+    resp = client.get("/health/llm")
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["status"] == "egress_blocked"
+    assert "squid.conf" in body["hint"]
+
+
+def test_health_llm_returns_503_on_connect_error(client, monkeypatch):
+    import httpx
+    from unittest.mock import AsyncMock, MagicMock
+
+    mock_client = MagicMock()
+    mock_async_ctx = MagicMock()
+    mock_async_ctx.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_async_ctx.__aexit__ = AsyncMock(return_value=None)
+    mock_client.post = AsyncMock(side_effect=httpx.ConnectError("Cannot connect"))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: mock_async_ctx)
+
+    resp = client.get("/health/llm")
+    assert resp.status_code == 503
+    assert resp.json()["status"] == "unreachable"
+
+
+# ---------------------------------------------------------------------------
 # Sync /start
 # ---------------------------------------------------------------------------
 

@@ -105,6 +105,66 @@ def _verify_production_config() -> None:
         )
 
 
+def _probe_llm_endpoint() -> None:
+    """Smoke test for LLM upstream reachability through the deploy egress.
+
+    Opt-in via ``LLM_STARTUP_PROBE=1`` — defaults off so local dev / CI
+    doesn't pay startup latency or external dependency. Recommended for
+    prod deploys: catches "switched ``ANTHROPIC_BASE_URL`` host but forgot
+    to update ``deploy/squid.conf`` whitelist" at boot rather than on the
+    first user request, with a clear actionable error message.
+
+    Detection strategy: any response body (regardless of HTTP status) that
+    matches ``classify_upstream_error`` indicates the egress proxy
+    intercepted the call — squid serves its own error page through
+    whatever status it picks. A clean response (200 / 401 / 4xx / 5xx
+    with JSON-shape body) means the LLM endpoint is reachable; auth /
+    quota issues are out of scope for this probe.
+
+    Respects ``HTTP_PROXY`` / ``HTTPS_PROXY`` (httpx default) so we test
+    the actual deployment topology, not a direct connection that bypasses
+    the proxy chain.
+    """
+    if os.getenv("LLM_STARTUP_PROBE", "").strip() not in ("1", "true", "yes"):
+        return
+
+    base_url = os.environ.get("ANTHROPIC_BASE_URL", "").strip() or "https://api.anthropic.com"
+
+    # Local imports: keep the probe path off the cold-start critical path
+    # when disabled, and avoid pulling httpx into modules that don't need
+    # it. ``classify_upstream_error`` is the same regex set we use at the
+    # ResultMessage boundary, so probe vs. runtime classify identically.
+    import httpx
+
+    from security import classify_upstream_error
+
+    try:
+        with httpx.Client(timeout=10.0) as http:
+            # Minimal POST: missing/bogus body lets the upstream reject
+            # at the auth/validation layer before any token spend. What
+            # matters is that the response body comes from the *upstream*,
+            # not from squid's error template.
+            resp = http.post(
+                f"{base_url.rstrip('/')}/v1/messages",
+                headers={"anthropic-version": "2023-06-01"},
+                json={"model": "probe", "max_tokens": 1, "messages": []},
+            )
+    except (httpx.ConnectError, httpx.TimeoutException) as exc:
+        raise RuntimeError(
+            f"LLM endpoint probe failed: cannot reach {base_url} ({exc.__class__.__name__}: {exc}). "
+            f"Check HTTP_PROXY / DNS / firewall."
+        ) from exc
+
+    if classify_upstream_error(resp.text) is not None:
+        raise RuntimeError(
+            f"LLM endpoint probe failed: egress proxy intercepted the call to {base_url}. "
+            f"Check deploy/squid.conf — is this host in public_whitelist? "
+            f"(HTTP {resp.status_code} returned with proxy-signature body)"
+        )
+
+    log.info("[startup] LLM probe OK base_url=%s status=%s", base_url, resp.status_code)
+
+
 # ---------------------------------------------------------------------------
 # Lifespan
 # ---------------------------------------------------------------------------
@@ -205,6 +265,7 @@ def create_app() -> FastAPI:
     # logging, or any other side effects — a misconfigured prod boot should
     # crash immediately, not partially come up and then explode.
     _verify_production_config()
+    _probe_llm_endpoint()
 
     # Application logging: stdout always; file rotation when LOG_DIR is set.
     # See ``_logging.configure_logging_from_env`` for env-driven config.
@@ -220,7 +281,10 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    # slowapi's handler signature uses ``RateLimitExceeded`` but starlette's
+    # ``ExceptionHandler`` protocol types its 2nd arg as the base ``Exception``
+    # class — a stub-vs-runtime mismatch in slowapi. Correct at runtime.
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # pyright: ignore[reportArgumentType]
 
     # Middleware run-order on each request (Starlette stacks them in
     # reverse — the *last* added is the outermost / first to run).

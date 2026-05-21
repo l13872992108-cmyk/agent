@@ -9,18 +9,27 @@ coming up unauthenticated.
 
 from __future__ import annotations
 
+from unittest.mock import patch, MagicMock
+
+import httpx
 import pytest
 
-from api.app import _verify_production_config
+from api.app import _probe_llm_endpoint, _verify_production_config
 
 
-_VARS = ("STRICT_PRODUCTION_CHECK", "API_AUTH_TOKEN", "CORS_ALLOWED_ORIGINS")
+_VARS = (
+    "STRICT_PRODUCTION_CHECK",
+    "API_AUTH_TOKEN",
+    "CORS_ALLOWED_ORIGINS",
+    "LLM_STARTUP_PROBE",
+    "ANTHROPIC_BASE_URL",
+)
 
 
 @pytest.fixture(autouse=True)
 def clear_env(monkeypatch):
-    """Wipe the three vars before every test so prior shell state can't leak
-    in — tests that need a value setenv it explicitly."""
+    """Wipe the relevant vars before every test so prior shell state can't
+    leak in — tests that need a value setenv it explicitly."""
     for name in _VARS:
         monkeypatch.delenv(name, raising=False)
 
@@ -80,3 +89,86 @@ def test_strict_check_blank_token_is_treated_as_missing(monkeypatch):
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
     with pytest.raises(RuntimeError, match="API_AUTH_TOKEN"):
         _verify_production_config()
+
+
+# ---------------------------------------------------------------------------
+# LLM endpoint probe — opt-in pre-bind reachability smoke test.
+# ---------------------------------------------------------------------------
+
+
+def _mock_response(status_code: int, body: str) -> MagicMock:
+    resp = MagicMock(spec=httpx.Response)
+    resp.status_code = status_code
+    resp.text = body
+    return resp
+
+
+def test_probe_disabled_by_default():
+    """Without ``LLM_STARTUP_PROBE`` set, the function is a no-op even if
+    no network would be reachable."""
+    _probe_llm_endpoint()  # no raise
+
+
+def test_probe_passes_on_clean_upstream_response(monkeypatch):
+    """Any non-proxy-signature body means we reached the upstream — even a
+    401/403 from the LLM API itself is fine (creds are out of scope)."""
+    monkeypatch.setenv("LLM_STARTUP_PROBE", "1")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.example.com")
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value.post.return_value = _mock_response(
+        401, '{"error": {"type": "authentication_error"}}'
+    )
+    with patch("httpx.Client", return_value=mock_client):
+        _probe_llm_endpoint()  # no raise
+
+
+def test_probe_raises_on_squid_block(monkeypatch):
+    """Squid's error page in the body must trigger an actionable RuntimeError
+    naming the host + pointing at ``deploy/squid.conf``."""
+    monkeypatch.setenv("LLM_STARTUP_PROBE", "1")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.new-provider.example")
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value.post.return_value = _mock_response(
+        403, "ERROR: The requested URL could not be retrieved\n..."
+    )
+    with patch("httpx.Client", return_value=mock_client):
+        with pytest.raises(RuntimeError, match="squid.conf"):
+            _probe_llm_endpoint()
+
+
+def test_probe_raises_on_connect_error(monkeypatch):
+    monkeypatch.setenv("LLM_STARTUP_PROBE", "1")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.example.com")
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value.post.side_effect = httpx.ConnectError(
+        "Cannot connect to host"
+    )
+    with patch("httpx.Client", return_value=mock_client):
+        with pytest.raises(RuntimeError, match="cannot reach"):
+            _probe_llm_endpoint()
+
+
+def test_probe_raises_on_timeout(monkeypatch):
+    monkeypatch.setenv("LLM_STARTUP_PROBE", "1")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.example.com")
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value.post.side_effect = httpx.ConnectTimeout(
+        "timeout"
+    )
+    with patch("httpx.Client", return_value=mock_client):
+        with pytest.raises(RuntimeError, match="cannot reach"):
+            _probe_llm_endpoint()
+
+
+def test_probe_defaults_to_anthropic_when_base_url_unset(monkeypatch):
+    """No ``ANTHROPIC_BASE_URL`` → probe still runs against the public
+    Anthropic endpoint; this matches the SDK's own default."""
+    monkeypatch.setenv("LLM_STARTUP_PROBE", "1")
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value.post.return_value = _mock_response(
+        200, '{"id": "ok"}'
+    )
+    with patch("httpx.Client", return_value=mock_client):
+        _probe_llm_endpoint()
+    posted_url = mock_client.__enter__.return_value.post.call_args.args[0]
+    assert posted_url.startswith("https://api.anthropic.com")

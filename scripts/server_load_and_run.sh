@@ -256,7 +256,12 @@ fi
 
 # --- Egress proxy self-check (skip when proxy bypass is opted in) -----------
 # Confirms two invariants on every deploy:
-#   1. Whitelisted domains are reachable through squid (non-000 response).
+#   1. The *actually configured* LLM upstream is reachable through squid
+#      (non-000 response).  Reads ANTHROPIC_BASE_URL from .env so when the
+#      operator switches model providers (e.g. anthropic → kimi → minimax)
+#      this probe automatically follows — earlier versions hardcoded
+#      ``api.anthropic.com`` and gave a false PASS when the new host was
+#      missing from deploy/squid.conf.
 #   2. Non-whitelisted public domains are denied (squid returns 403).
 # Catches the silent-bypass class of bugs where HTTPS_PROXY isn't honored
 # by some HTTP client in the stack — without this probe a regression would
@@ -264,6 +269,15 @@ fi
 if [ "$SKIP_EGRESS_PROXY" != '1' ]; then
   echo ''
   echo '=== Egress proxy self-check ==='
+
+  # Pull the configured LLM upstream from .env. Falls back to the public
+  # Anthropic endpoint when unset — matches the SDK's own default and
+  # preserves behavior for deploys that don't override ANTHROPIC_BASE_URL.
+  # Strip surrounding quotes and trailing slash so URL composition below
+  # stays consistent regardless of how the operator wrote the .env line.
+  CONFIGURED_BASE_URL=$(grep -E '^[[:space:]]*ANTHROPIC_BASE_URL=' "$REMOTE_DIR/.env" 2>/dev/null \
+    | tail -1 | cut -d'=' -f2- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^["'\'']//' -e 's/["'\'']$//' -e 's:/*$::')
+  WHITELIST_PROBE_URL="${CONFIGURED_BASE_URL:-https://api.anthropic.com}/v1/"
 
   # HTTPS via proxy uses CONNECT — when squid denies CONNECT, the probe
   # reports 000 (no HTTP transaction completed) even though squid returned
@@ -296,18 +310,22 @@ except Exception:
   ALLOWED='000'
   for attempt in 1 2 3; do
     ALLOWED=$(podman exec "$CONTAINER_NAME" \
-      python3 -c "$PROBE_PY" "https://api.anthropic.com/v1/" 2>/dev/null || echo '000')
+      python3 -c "$PROBE_PY" "$WHITELIST_PROBE_URL" 2>/dev/null || echo '000')
     [ "$ALLOWED" != '000' ] && break
     sleep 2
   done
   BLOCKED=$(podman exec "$CONTAINER_NAME" \
     python3 -c "$PROBE_PY" "http://example.com/" 2>/dev/null || echo '000')
 
-  echo "  whitelist (https://api.anthropic.com): HTTP ${ALLOWED}  (expect non-000)"
+  echo "  whitelist (${WHITELIST_PROBE_URL}): HTTP ${ALLOWED}  (expect non-000)"
   echo "  blocked   (http://example.com):        HTTP ${BLOCKED}  (expect 403)"
 
   if [ "$ALLOWED" = '000' ] || [ "$BLOCKED" != '403' ]; then
     echo 'FAIL: egress proxy not enforcing expected policy'
+    if [ "$ALLOWED" = '000' ]; then
+      echo "       ${WHITELIST_PROBE_URL} unreachable — check deploy/squid.conf"
+      echo "       public_whitelist for the host derived from ANTHROPIC_BASE_URL."
+    fi
     echo '--- squid logs (tail) ---'
     podman logs --tail 30 "$SQUID_NAME" 2>/dev/null || true
     exit 1

@@ -35,10 +35,13 @@ from .skill_registry import (
     unregister_skill_content,
 )
 from .streaming_sanitizer import StreamingSanitizer
+from .upstream_errors import EGRESS_BLOCKED, classify_upstream_error
 
 __all__ = [
     "PromptInjectionError",
     "check_prompt_injection",
+    "classify_upstream_error",
+    "EGRESS_BLOCKED",
     "finalize_session_execution",
     "find_missing_kb_files",
     "get_audit_logger",

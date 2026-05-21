@@ -32,7 +32,13 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from security import observe_stage, sanitize_text, scan_output_patterns
+from security import (
+    classify_upstream_error,
+    get_audit_logger,
+    observe_stage,
+    sanitize_text,
+    scan_output_patterns,
+)
 
 from _logging import current_session, get_logger, timed
 from _request_usage import record_llm_turn
@@ -253,7 +259,29 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                         getattr(block, "tool_use_id", "?"), len(text), snippet,
                     )
         elif isinstance(msg, ResultMessage):
-            _append_chunk(chunks, msg.result or "")
+            result_text = msg.result or ""
+            # When the SDK reports an error, ``result`` carries whatever body
+            # the upstream returned — including squid's HTML error page if
+            # the egress proxy blocked the host. Classify against known
+            # egress/network signatures and replace with a generic safe
+            # message so internal infrastructure detail never reaches the
+            # client. Clean upstream API errors (real 401/429/5xx) don't
+            # match a signature and pass through unchanged.
+            if msg.is_error and result_text:
+                classified = classify_upstream_error(result_text)
+                if classified is not None:
+                    safe_msg, category = classified
+                    # ``api_error_status`` is a claude-agent-sdk 0.1.76+
+                    # field not yet present in pyright's stubs.
+                    api_status = msg.api_error_status  # pyright: ignore[reportAttributeAccessIssue]
+                    get_audit_logger().warning(
+                        "UPSTREAM_ERROR_CLASSIFIED category=%s api_status=%s "
+                        "subtype=%s original_len=%d",
+                        category, api_status, msg.subtype,
+                        len(result_text),
+                    )
+                    result_text = safe_msg
+            _append_chunk(chunks, result_text)
             sdk_session_id = msg.session_id
             duration_ms = msg.duration_ms
             cost_usd = msg.total_cost_usd
@@ -272,9 +300,12 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
             # instead of fishing in the audit trail. Safe to log — it's a
             # status code, no secrets or model output.
             if msg.is_error:
+                # ``api_error_status`` is a claude-agent-sdk 0.1.76+ field
+                # not yet present in pyright's stubs.
+                api_status = msg.api_error_status  # pyright: ignore[reportAttributeAccessIssue]
                 logger.warning(
                     "[turn-result-error] subtype=%s api_status=%s stop_reason=%s",
-                    msg.subtype, msg.api_error_status, msg.stop_reason,
+                    msg.subtype, api_status, msg.stop_reason,
                 )
         elif isinstance(msg, RateLimitEvent):
             # SDK rate-limit notifications interleaved with the response
