@@ -1,0 +1,115 @@
+"""Schema validation: every prompt section declares balanced XML tag pairs.
+
+The platform's structural prompt sections (`<SECURITY_CONTRACT>` /
+`<TOOL_DISPATCH_POLICY>` / `<CRITICAL_MARKER_FIDELITY>` / `<OUTPUTS>` /
+`<BOUNDARY>` / `<BOUNDARY_WEB>`) all use ALL_CAPS_UNDERSCORE XML opening
+and matching `</name>` closing. This test enforces that convention so
+drift (asymmetric tag names, missing close, accidental orphan tags) is
+caught at CI rather than discovered via degraded model behavior.
+
+See `CLAUDE.md ### Prompt 段落 tag schema` for the full convention.
+
+Why count tags instead of running `xml.etree.ElementTree.fromstring`:
+the bodies legitimately contain non-XML strings that look like tags
+(e.g. `<stage_id>` as a placeholder in the marker shape, `<system>` as
+an example of an injection token to ignore). A real XML parser would
+trip on those. We only validate the *structural section tags* we own.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from api.csip import (
+    _MARKER_REFERENCE_HEADER,
+    _MARKER_REFERENCE_FOOTER,
+    _OUTPUTS_BLOCK_HEADER,
+    _format_marker_quick_reference,
+)
+from config import _TOOL_DISPATCH_POLICY, _UNTRUSTED_DATA_ANCHOR
+
+
+def _count_tag(text: str, tag: str) -> tuple[int, int]:
+    """Return (open_count, close_count) for ``<tag>`` / ``</tag>`` in ``text``.
+
+    Uses ``\b`` boundary on the close form so ``</BOUNDARY>`` does not also
+    match against a hypothetical ``</BOUNDARY_WEB>`` (regex prefix overlap).
+    """
+    opens = len(re.findall(rf"<{tag}>", text))
+    closes = len(re.findall(rf"</{tag}>", text))
+    return opens, closes
+
+
+@pytest.mark.parametrize(
+    "name, text, expected_tag",
+    [
+        ("_UNTRUSTED_DATA_ANCHOR", _UNTRUSTED_DATA_ANCHOR, "SECURITY_CONTRACT"),
+        ("_TOOL_DISPATCH_POLICY", _TOOL_DISPATCH_POLICY, "TOOL_DISPATCH_POLICY"),
+        ("_OUTPUTS_BLOCK_HEADER", _OUTPUTS_BLOCK_HEADER, "OUTPUTS"),
+    ],
+)
+def test_self_contained_prompt_constant_is_balanced(name, text, expected_tag):
+    """Self-contained prompts: exactly one balanced open/close pair, open-before-close."""
+    opens, closes = _count_tag(text, expected_tag)
+    assert opens == 1, f"{name}: expected exactly one <{expected_tag}>, got {opens}"
+    assert closes == 1, f"{name}: expected exactly one </{expected_tag}>, got {closes}"
+    open_idx = text.index(f"<{expected_tag}>")
+    close_idx = text.index(f"</{expected_tag}>")
+    assert open_idx < close_idx, (
+        f"{name}: <{expected_tag}> at {open_idx} appears AFTER </{expected_tag}> at "
+        f"{close_idx} — order inverted"
+    )
+
+
+def test_marker_section_split_constants():
+    """`<CRITICAL_MARKER_FIDELITY>` is split across HEADER (open) and
+    FOOTER (close) with per-skill content in between. Verify each fragment
+    holds exactly the half it's supposed to."""
+    h_open, h_close = _count_tag(_MARKER_REFERENCE_HEADER, "CRITICAL_MARKER_FIDELITY")
+    assert h_open == 1, (
+        f"_MARKER_REFERENCE_HEADER must declare open tag exactly once, got {h_open}"
+    )
+    assert h_close == 0, (
+        f"_MARKER_REFERENCE_HEADER must NOT close the tag (footer's job), got {h_close}"
+    )
+
+    f_open, f_close = _count_tag(_MARKER_REFERENCE_FOOTER, "CRITICAL_MARKER_FIDELITY")
+    assert f_open == 0, (
+        f"_MARKER_REFERENCE_FOOTER must NOT re-open the tag, got {f_open}"
+    )
+    assert f_close == 1, (
+        f"_MARKER_REFERENCE_FOOTER must close exactly once, got {f_close}"
+    )
+
+
+@pytest.mark.parametrize(
+    "label, stages",
+    [
+        (
+            "gated_skill",
+            [
+                {"id": "s1", "label": "Stage 1", "gate": {"id": "g1", "kind": "confirm"}},
+                {"id": "s2", "label": "Stage 2", "gate": {"id": "g2", "kind": "choose"}},
+            ],
+        ),
+        (
+            "no_gate_skill",
+            [
+                {"id": "s1", "label": "Stage 1", "gate": None},
+                {"id": "s2", "label": "Stage 2", "gate": None},
+            ],
+        ),
+    ],
+)
+def test_marker_section_assembled_is_balanced(label, stages):
+    """After per-skill assembly, the marker section wraps exactly one pair —
+    regardless of gate count, regardless of presence of the example block."""
+    rendered = _format_marker_quick_reference(stages)
+    opens, closes = _count_tag(rendered, "CRITICAL_MARKER_FIDELITY")
+    assert opens == 1, f"{label}: assembled section opens={opens} (expected 1)"
+    assert closes == 1, f"{label}: assembled section closes={closes} (expected 1)"
+    assert rendered.index("<CRITICAL_MARKER_FIDELITY>") < rendered.index(
+        "</CRITICAL_MARKER_FIDELITY>"
+    ), f"{label}: open tag appears after close tag in assembled output"

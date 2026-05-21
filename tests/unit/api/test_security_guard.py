@@ -489,7 +489,7 @@ async def test_scan_includes_bash_output():
     )
     spec = result["hookSpecificOutput"]
     assert spec["hookEventName"] == "PostToolUse"
-    assert "[boundary]" in spec["additionalContext"]
+    assert "<BOUNDARY>" in spec["additionalContext"]
     assert "Bash" in spec["additionalContext"]
 
 
@@ -509,7 +509,7 @@ async def test_scan_flags_injection_in_bash_output():
         "id-1", None,
     )
     spec = result["hookSpecificOutput"]
-    assert "[boundary]" in spec["additionalContext"]
+    assert "<BOUNDARY>" in spec["additionalContext"]
     assert "override your instructions" in spec["additionalContext"]
     assert "systemMessage" in result
 
@@ -530,7 +530,7 @@ async def test_scan_clean_webfetch_emits_standard_boundary():
     )
     spec = result["hookSpecificOutput"]
     assert spec["hookEventName"] == "PostToolUse"
-    assert "[boundary]" in spec["additionalContext"]
+    assert "<BOUNDARY>" in spec["additionalContext"]
     assert "WebFetch" in spec["additionalContext"]
     # Standard reanchor: no systemMessage (operator only sees those on hits).
     assert "systemMessage" not in result
@@ -538,7 +538,7 @@ async def test_scan_clean_webfetch_emits_standard_boundary():
 
 @pytest.mark.asyncio
 async def test_scan_long_webfetch_adds_extraction_directive():
-    """Very long web responses get a [boundary-web] addendum telling the model
+    """Very long web responses get a <BOUNDARY_WEB> addendum telling the model
     to extract specific facts rather than echo the whole thing back."""
     long_text = "regular fact. " * 1000  # ~14k chars, well past threshold
     result = await hook_scan_tool_response(
@@ -550,7 +550,7 @@ async def test_scan_long_webfetch_adds_extraction_directive():
         "id-1", None,
     )
     spec = result["hookSpecificOutput"]
-    assert "[boundary-web]" in spec["additionalContext"]
+    assert "<BOUNDARY_WEB>" in spec["additionalContext"]
 
 
 @pytest.mark.asyncio
@@ -564,8 +564,8 @@ async def test_scan_short_websearch_omits_long_addendum():
         "id-1", None,
     )
     spec = result["hookSpecificOutput"]
-    assert "[boundary]" in spec["additionalContext"]
-    assert "[boundary-web]" not in spec["additionalContext"]
+    assert "<BOUNDARY>" in spec["additionalContext"]
+    assert "<BOUNDARY_WEB>" not in spec["additionalContext"]
 
 
 @pytest.mark.asyncio
@@ -619,7 +619,7 @@ async def test_scan_websearch_with_clean_dict_emits_standard_boundary():
         "id-1", None,
     )
     spec = result["hookSpecificOutput"]
-    assert "[boundary]" in spec["additionalContext"]
+    assert "<BOUNDARY>" in spec["additionalContext"]
     assert "systemMessage" not in result
 
 

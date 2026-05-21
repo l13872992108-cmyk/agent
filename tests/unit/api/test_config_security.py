@@ -393,9 +393,10 @@ def test_system_prompt_appends_untrusted_data_anchor(force_offline):
     assert sp.get("preset") == "claude_code"
     # Spot-check the contract — full text in config._UNTRUSTED_DATA_ANCHOR.
     appended = sp.get("append", "")
-    assert "安全契约" in appended
+    assert "<SECURITY_CONTRACT>" in appended
+    assert "</SECURITY_CONTRACT>" in appended
     assert "ignore previous instructions" in appended
-    assert "boundary" in appended
+    assert "<BOUNDARY>" in appended
 
 
 def test_system_prompt_excludes_dynamic_sections_for_caching(force_offline):

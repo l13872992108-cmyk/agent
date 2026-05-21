@@ -160,8 +160,9 @@ def test_marker_quick_reference_pins_completion_to_last_gate(tmp_path):
     assert (
         "[STATE: stage=final_report status=completed user_action=none]" in p
     )
-    # The reminder is part of the auto-injection.
-    assert "NEVER emit status=completed before the last gate has passed" in p
+    # The reminder is part of the auto-injection. `status=completed` is now
+    # wrapped in single backticks per the verbatim-token convention.
+    assert "NEVER emit `status=completed` before the last gate has passed" in p
 
 
 def test_marker_quick_reference_handles_no_gates(tmp_path):
