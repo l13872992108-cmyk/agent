@@ -80,6 +80,14 @@ def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
+def _now_ms() -> int:
+    """Wall-clock epoch milliseconds — matches JS ``Date.now()`` shape so
+    the frontend can use the value verbatim. Emitted on ``tool_progress``
+    so the timer survives page refresh + SSE replay: the client uses the
+    server's original start instant instead of the receive instant."""
+    return int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+
+
 def _chunks(text: str, n: int) -> list[str]:
     if not text:
         return []
@@ -213,7 +221,11 @@ async def stream_turn(
                     if summary is not None:
                         yield _MAIN, {
                             "event": "tool_progress",
-                            "data": {**summary, "tool_use_id": block.id},
+                            "data": {
+                                **summary,
+                                "tool_use_id": block.id,
+                                "started_at": _now_ms(),
+                            },
                         }
                 elif isinstance(block, ToolResultBlock):
                     # Tool results carry the same leakage risk as inputs,
@@ -242,6 +254,7 @@ async def stream_turn(
                         "data": {
                             "tool": f"server:{block.name}",
                             "tool_use_id": block.id,
+                            "started_at": _now_ms(),
                         },
                     }
                 elif isinstance(block, ServerToolResultBlock):
