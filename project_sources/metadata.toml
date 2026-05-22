@@ -18,3 +18,17 @@ skills = [
     "skills/workflow/datavibe",
 ]
 mcp_servers = ["online", "knowledge_qa"]
+
+[project.datavibe_v2]
+name = "datavibe_v2"
+claude = "claude/conversation.md"
+skills = [
+    "skills/workflow/datavibe-research-orchestrator",
+    "skills/workflow/datavibe-opportunity-monitor",
+    "skills/workflow/datavibe-workshop-brand",
+    "skills/workflow/datavibe-workshop-channel",
+    "skills/workflow/datavibe-workshop-marketing",
+    "skills/workflow/datavibe-workshop-pricing",
+    "skills/workflow/datavibe-workshop-product",
+]
+mcp_servers = ["online", "knowledge_qa"]
