@@ -97,6 +97,16 @@ _DEFAULT_REQUEST_TIMEOUT_SECONDS = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "300
 _DATAVIBE_REQUEST_TIMEOUT_SECONDS = int(
     os.getenv("DATAVIBE_REQUEST_TIMEOUT_SECONDS", "1800")
 )
+# Projects whose desk-research workflow can legitimately keep a single
+# SDK message blocked (typically on a long-running MCP KB call) past the
+# 5-min default. Membership is explicit rather than a prefix match so a
+# future ``datavibe-something-experimental`` project doesn't silently
+# inherit the long timeout — it has to be added here on purpose, with
+# review. 2026-05-23: ``datavibe_v2`` joined when the v2 orchestrator
+# moved to its own project key; the literal ``== "datavibe"`` check that
+# preceded this set collapsed v2 to the 300s default and surfaced as
+# ``stream_failed`` after KB queries of ~5 min.
+_LONG_TIMEOUT_PROJECTS: frozenset[str] = frozenset({"datavibe", "datavibe_v2"})
 # SDK turn cap per session — accumulates across /chat and /continue (resume
 # does NOT reset the counter). 50 is generous for most skills; bump via env
 # if a long workflow trips the SDK's max_turns stop_reason. See
@@ -444,7 +454,7 @@ def _build_system_prompt() -> SystemPromptPreset:
 
 
 def get_request_timeout(project_name: Optional[str] = None) -> int:
-    if project_name == "datavibe":
+    if project_name in _LONG_TIMEOUT_PROJECTS:
         return _DATAVIBE_REQUEST_TIMEOUT_SECONDS
     return _DEFAULT_REQUEST_TIMEOUT_SECONDS
 
