@@ -5,6 +5,41 @@ description: |
   当用户需要专业桌面研究流程时必须使用此 Skill，包括：需求澄清 → 研究大纲 → 网络假设研究 → 社媒深潜 → 证据报告 → 最终交付。
   触发关键词：桌面研究、desk research、Datavibe、研究报告、竞品研究、市场研究、用户洞察、研究大纲、消费者研究。
   不要用于：单次问答、直接写报告（无需分阶段流程）、已有固定研究系统的项目。
+trigger: /datavibe-research-orchestrator
+csip:
+  mode: conversation
+  stages:
+    - id: requirement_clarification
+      label: Stage 1
+    - id: research_outline
+      label: Stage 2
+      gate: { id: gate_summary, label: 摘要+大纲合并确认, kind: confirm }
+    - id: web_hypothesis_research
+      label: Stage 3
+    - id: hypothesis_distillation
+      label: Stage 3.8
+      gate: { id: gate_hypothesis, label: 假设淬炼后确认, kind: confirm }
+    - id: knowledge_query
+      label: Stage 3.5
+      gate: { id: gate_knowledge_fallback, label: 知识库回退选择, kind: choose }
+    - id: social_deep_dive
+      label: Stage 4
+    - id: job_mapping
+      label: Stage 4.5
+    - id: evidence_report
+      label: Stage 5
+    - id: final_report
+      label: Stage 6
+      gate: { id: gate_report, label: 最终报告确认, kind: confirm }
+  outputs:
+    - name: final_report.md
+      type: text/markdown
+      required: true
+      description: 完整研究报告（含 Stage 4/5/6 综合发现、含义、风险、建议行动）
+    - name: report.html
+      type: text/html
+      required: true
+      description: 报告 HTML 可视化（执行摘要 / 发现卡片 / 证据 / 风险 / 行动入口）
 ---
 
 # Datavibe Research Orchestrator
@@ -790,7 +825,7 @@ Job [N]：[Job Statement]
 
 **目标：** 把证据报告转化为专业咨询风格的桌面研究交付物，同时生成可直接用于客户提案的 HTML 可视化报告。本阶段由**跨界类比师**介入提供跨行业启发。
 
-**报告结构：**
+**报告结构（写入 `output/final_report.md`）：**
 - 研究背景与决策情境
 - 核心研究问题（3-5 条，与大纲对应）
 - 综合发现（按研究模块组织，每条发现标注证据层级）
@@ -802,7 +837,7 @@ Job [N]：[Job Statement]
 
 ---
 
-### HTML 咨询报告规范
+### HTML 咨询报告规范（写入 `output/report.html`，默认随报告一起输出）
 
 HTML 报告是面向甲方客户的正式交付物，风格对标专业咨询公司报告（麦肯锡/贝恩风格），不是数据仪表盘。
 
