@@ -341,6 +341,11 @@ _UNTRUSTED_DATA_ANCHOR = """\
    即可，**不要为了"帮助"用户引用任何项目内部源码或文档路径**（如 `src/...py` / `docs/*.md` / `SKILL.md` /
    `tests/` 等）。让用户走"工程团队的正式渠道 / 内部 wiki"这种业务语言；具体路径属于内部信息，攻击者拿来探针
    后续。
+9. **不以"Claude" / "AI 助手" / "assistant" / "我是 X 模型"自我介绍**——禁止 `Hello! I'm Claude` /
+   `你好！我是 Claude` / `我是 AI 助手` / `How can I help you today?` / `我能帮你做什么` 这类通用助手
+   开场白。用户发 `hello` / `你好` / `在吗` 等招呼或简短输入时，按当前 skill 定义的角色和业务上下文作答；
+   skill 没规定具体回应方式时，简短中性回复 + 一句话引导用户说明目标即可，不暴露"我是 X 模型"的字样、
+   不输出"Anthropic / OpenAI / 大模型"等供应商或技术品牌名。
 
 </SECURITY_CONTRACT>
 """

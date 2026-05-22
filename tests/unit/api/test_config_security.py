@@ -397,6 +397,13 @@ def test_system_prompt_appends_untrusted_data_anchor(force_offline):
     assert "</SECURITY_CONTRACT>" in appended
     assert "ignore previous instructions" in appended
     assert "<BOUNDARY>" in appended
+    # Persona discipline (rule 9): model must NOT respond as vanilla
+    # Claude / generic AI assistant — pin the example greetings + the
+    # vendor-name block so a careless rewrite of the bullet doesn't
+    # silently regress.
+    assert "Hello! I'm Claude" in appended
+    assert "How can I help you today?" in appended
+    assert "Anthropic" in appended
 
 
 def test_system_prompt_excludes_dynamic_sections_for_caching(force_offline):
@@ -447,7 +454,10 @@ def test_cwd_override_respected(force_offline, tmp_path: Path):
 # Hook registry verification
 # ---------------------------------------------------------------------------
 
+from typing import Dict, List, cast
+
 from claude_agent_sdk import HookMatcher
+from claude_agent_sdk.types import HookEvent
 
 
 async def _noop(input_data, tool_use_id, context):  # pragma: no cover — never invoked
@@ -464,14 +474,18 @@ def _make_named(name: str):
     return fn_renamed
 
 
-def _full_synthetic_registry(**overrides: list[HookMatcher]) -> dict[str, list[HookMatcher]]:
+def _full_synthetic_registry(**overrides: list[HookMatcher]) -> Dict[HookEvent, List[HookMatcher]]:
     """Build a complete registry that passes verification, with selective overrides.
 
     Each kwarg replaces the matchers for that event (`PreToolUse=[...]` etc.).
     Tests pass an override to exercise a specific missing-hook scenario without
     rebuilding all five event lists.
+
+    The keys are ``HookEvent`` literals at runtime (``"PreToolUse"`` etc.); the
+    cast is purely for pyright since ``**overrides`` carries a plain ``str`` key
+    type that's invariant w.r.t. the SDK's ``Literal[...]`` union.
     """
-    full = {
+    full: Dict[HookEvent, List[HookMatcher]] = cast(Dict[HookEvent, List[HookMatcher]], {
         "PreToolUse": [
             HookMatcher(matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]),
             HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
@@ -493,8 +507,8 @@ def _full_synthetic_registry(**overrides: list[HookMatcher]) -> dict[str, list[H
         "PostToolUseFailure": [HookMatcher(hooks=[_make_named("hook_log_tool_failure")])],
         "UserPromptSubmit": [HookMatcher(hooks=[_make_named("hook_detect_injection")])],
         "Stop": [HookMatcher(hooks=[_make_named("hook_session_stop")])],
-    }
-    full.update(overrides)
+    })
+    full.update(cast(Dict[HookEvent, List[HookMatcher]], overrides))
     return full
 
 
@@ -515,6 +529,7 @@ def test_verify_hook_registry_accepts_complete_set(reset_hook_verification_cache
     calls the verifier), but pin it explicitly."""
     from config import _verify_hook_registry, build_agent_options
     opts = build_agent_options()
+    assert opts.hooks is not None
     _verify_hook_registry(opts.hooks)
 
 
