@@ -424,8 +424,153 @@ async def test_timeout_raises_when_stream_hangs():
         def receive_response(self): return _HangingStream()
 
     with pytest.raises(asyncio.TimeoutError):
-        async for _ in se.stream_turn(_HangingClient(), StageCatalog(), timeout=1):
+        async for _ in se.stream_turn(_HangingClient(), StageCatalog(), timeout=1):  # type: ignore[arg-type]
             pass
+
+
+# ---------------------------------------------------------------------------
+# In-flight-aware per-message timeout — pinned 2026-05-23 after a 5+ min
+# KB query exceeded the project's idle ceiling and surfaced as
+# ``stream_failed``. The fix decouples "idle wait" from "tool runtime"
+# so a legitimate MCP call doesn't trip the safety net.
+# ---------------------------------------------------------------------------
+
+
+async def test_tool_in_flight_stretches_per_message_timeout(monkeypatch):
+    """A msg gap that exceeds the idle ceiling MUST NOT trip while a tool
+    is in flight: the wait stretches to ``_TOOL_RUNTIME_CEILING_SECONDS``.
+
+    Scenario: model emits a ToolUseBlock, then the SDK is silent for a
+    full 0.2s (3x the idle ceiling) while the imaginary MCP server runs,
+    then the ToolResultBlock + final text arrive. Pre-fix the 0.2s gap
+    would have raised TimeoutError; post-fix it's well under the
+    stretched ceiling (set to 5s here) and the turn completes cleanly.
+    """
+    # Stretch ceiling well above the gap (5s) but keep idle tight (0.05s)
+    # so the test pins the contract: gap > idle → would fire if no tool;
+    # gap < ceiling → does NOT fire while tool is in flight.
+    monkeypatch.setattr(se, "_TOOL_RUNTIME_CEILING_SECONDS", 5)
+
+    class _SlowToolStream:
+        """Yields tool_use, sleeps past the idle ceiling, then yields the
+        tool result + completion."""
+
+        def __init__(self):
+            self._step = 0
+
+        def __aiter__(self): return self
+
+        async def __anext__(self):
+            self._step += 1
+            if self._step == 1:
+                return _FakeAssistantMessage([
+                    _FakeToolUseBlock(name="knowledge_qa", id="kb-1"),
+                ])
+            if self._step == 2:
+                # 3x the idle ceiling — would fire pre-fix
+                await asyncio.sleep(0.2)
+                return _FakeAssistantMessage([
+                    _FakeToolResultBlock(tool_use_id="kb-1", content="result", is_error=False),
+                    _FakeTextBlock("done\n[STATE: stage=s1 status=completed user_action=none]"),
+                ])
+            if self._step == 3:
+                return _FakeResultMessage()
+            raise StopAsyncIteration
+
+    class _SlowToolClient:
+        async def query(self, prompt: str): ...
+        def receive_response(self): return _SlowToolStream()
+
+    # idle ceiling = 0.05s, tool-runtime ceiling = 5s, gap = 0.2s.
+    events = []
+    async for ch, evt in se.stream_turn(_SlowToolClient(), StageCatalog(), timeout=0.05):  # type: ignore[arg-type]
+        events.append((ch, evt))
+
+    # Turn completed past the in-flight wait without raising TimeoutError;
+    # ``tool_progress_done`` proves the ToolUseBlock → sleep → ToolResultBlock
+    # round-trip actually happened (so the long-wait branch was the one
+    # exercised, not a coincidental fast path). ``tool_progress`` itself is
+    # gated on ``summarize_tool``'s whitelist — orthogonal to the in-flight
+    # counter, which increments on ANY ToolUseBlock regardless of summary.
+    assert events[-1][1]["event"] == "turn_end"
+    kinds = [e["event"] for ch, e in events if ch == "main"]
+    assert "tool_progress_done" in kinds
+
+
+async def test_idle_timeout_still_fires_when_no_tool_in_flight(monkeypatch):
+    """Counterpoint to the stretch test: with NO tool in flight, the
+    original ``timeout`` is the ceiling — wedged SDKs are still detected.
+
+    Without this guard, raising ``_TOOL_RUNTIME_CEILING_SECONDS`` would
+    have silently softened the safety net for the no-tool case too.
+    """
+    monkeypatch.setattr(se, "_TOOL_RUNTIME_CEILING_SECONDS", 5)
+
+    class _IdleStream:
+        def __aiter__(self): return self
+        async def __anext__(self):
+            await asyncio.sleep(5)  # well past idle ceiling
+            raise StopAsyncIteration
+
+    class _IdleClient:
+        async def query(self, prompt: str): ...
+        def receive_response(self): return _IdleStream()
+
+    with pytest.raises(asyncio.TimeoutError):
+        async for _ in se.stream_turn(_IdleClient(), StageCatalog(), timeout=0.05):  # type: ignore[arg-type]
+            pass
+
+
+async def test_tool_counter_clamps_at_zero_on_stray_result(monkeypatch):
+    """A ToolResultBlock without a matching ToolUseBlock (defensive: SDK
+    shape may surface tail-only exchanges on continuation turns) must
+    NOT push the counter negative — otherwise the next genuine tool_use
+    would leave the counter at 0 instead of 1 and the long-tool ceiling
+    would be silently disabled.
+    """
+    monkeypatch.setattr(se, "_TOOL_RUNTIME_CEILING_SECONDS", 5)
+
+    class _StrayResultThenSlowToolStream:
+        def __init__(self): self._step = 0
+
+        def __aiter__(self): return self
+
+        async def __anext__(self):
+            self._step += 1
+            if self._step == 1:
+                # Stray ToolResultBlock — would drive counter to -1
+                # if we didn't clamp at 0.
+                return _FakeAssistantMessage([
+                    _FakeToolResultBlock(tool_use_id="orphan", content="x", is_error=False),
+                ])
+            if self._step == 2:
+                # Genuine tool_use — counter must reach 1, not 0.
+                return _FakeAssistantMessage([
+                    _FakeToolUseBlock(name="knowledge_qa", id="kb-1"),
+                ])
+            if self._step == 3:
+                # Long gap — should be tolerated because counter == 1.
+                await asyncio.sleep(0.2)
+                return _FakeAssistantMessage([
+                    _FakeToolResultBlock(tool_use_id="kb-1", content="ok", is_error=False),
+                    _FakeTextBlock("done\n[STATE: stage=s1 status=completed user_action=none]"),
+                ])
+            if self._step == 4:
+                return _FakeResultMessage()
+            raise StopAsyncIteration
+
+    class _Client:
+        async def query(self, prompt: str): ...
+        def receive_response(self): return _StrayResultThenSlowToolStream()
+
+    events = []
+    async for ch, evt in se.stream_turn(_Client(), StageCatalog(), timeout=0.05):  # type: ignore[arg-type]
+        events.append((ch, evt))
+    # If the counter went to -1 and stayed there, step-3's gap would have
+    # tripped the 0.05s idle timeout. Reaching turn_end proves the
+    # clamp held the counter at 0, then the genuine tool_use moved it
+    # to 1 in time for the wait.
+    assert events[-1][1]["event"] == "turn_end"
 
 
 # ---------------------------------------------------------------------------

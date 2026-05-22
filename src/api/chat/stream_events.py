@@ -78,6 +78,27 @@ _THINKING = "thinking"
 _TEXT_SANITIZER_WINDOW = 1024
 
 
+# Wall-clock ceiling for a single SDK message when at least one tool call is
+# in flight. The per-msg ``wait_for`` in ``stream_turn`` is the deepest
+# safety net against a wedged SDK / wedged tool — never disabled, just
+# stretched to a value large enough that a legitimate MCP query (KB
+# semantic search, long-haul web_fetch) has room to finish.
+#
+# Decoupled from the project-level ``get_request_timeout`` (which is the
+# *idle* ceiling — applied when nothing is running). Tools take longer
+# than idle by definition, so collapsing both into one number forced a
+# bad tradeoff: small ⇒ truncates legitimate tools, large ⇒ wedged SDK
+# takes forever to detect. With a separate constant we get tight idle
+# detection (60s–1800s) AND roomy tool ceilings (default 1h).
+#
+# Override via env ``TOOL_RUNTIME_CEILING_SECONDS`` for skills that
+# legitimately run a single MCP call >1h (rare; today's worst-case
+# datavibe KB call is ~5–10 min).
+_TOOL_RUNTIME_CEILING_SECONDS = int(
+    os.environ.get("TOOL_RUNTIME_CEILING_SECONDS", "3600")
+)
+
+
 def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -109,7 +130,7 @@ async def stream_turn(
     client: ClaudeSDKClient,
     catalog: StageCatalog,
     *,
-    timeout: int,
+    timeout: float,
     lang: str = "zh",
     raw_text_sink: list[str] | None = None,
 ) -> AsyncIterator[tuple[str, dict]]:
@@ -151,9 +172,38 @@ async def stream_turn(
             yield msg
 
     drain = _drain()
+    # Count of tool_use blocks the model has emitted without a matching
+    # tool_result. While > 0 an MCP / server tool is mid-call and the SDK
+    # iterator is legitimately silent waiting on the tool result — we
+    # stretch the per-message timeout to ``_TOOL_RUNTIME_CEILING_SECONDS``
+    # in that window so a long-running KB query doesn't trip ``timeout``,
+    # which is the *idle* ceiling (applied only when nothing is running).
+    # Pre-change a single value did double duty and forced a bad tradeoff
+    # between "tight idle detection" and "roomy tool runtime"; symptom
+    # was a ~5 min KB query surfacing as ``stream_failed`` even though
+    # the SDK was healthy.
+    in_flight_tools = 0
     while True:
+        wait_timeout = (
+            max(timeout, _TOOL_RUNTIME_CEILING_SECONDS)
+            if in_flight_tools > 0
+            else timeout
+        )
         try:
-            msg = await asyncio.wait_for(drain.__anext__(), timeout=timeout)
+            msg = await asyncio.wait_for(drain.__anext__(), timeout=wait_timeout)
+        except asyncio.TimeoutError:
+            # Annotate the exception with the in-flight context so the
+            # outer ``_publish_terminal_error`` log line distinguishes
+            # "SDK truly hung" (in_flight=0) from "tool exceeded the
+            # 1h ceiling" (in_flight>0) without a second exception
+            # type. ``logger.warning`` here surfaces the cause at the
+            # site that detected it; the terminal handler re-logs at
+            # ``[turn-failed]`` with the exc repr.
+            logger.warning(
+                "[stream-timeout] no SDK message for %ds in_flight_tools=%d",
+                wait_timeout, in_flight_tools,
+            )
+            raise
         except StopAsyncIteration:
             break
 
@@ -206,6 +256,7 @@ async def stream_turn(
                     # specific instead of the generic "调用工具" rotator
                     # for the 1-5 minutes the tool is blocking. See
                     # ``tool_progress.summarize_tool``.
+                    in_flight_tools += 1
                     if block.name == "Skill":
                         skill_loaded = True
                     pe = _phase_evt("tool_use")
@@ -230,6 +281,13 @@ async def stream_turn(
                     # but the wire benefits from a "this tool finished"
                     # signal so the frontend timer can stop. Emit just
                     # the id + an ok flag — never the result body.
+                    # Clamp the decrement so a stray ToolResultBlock
+                    # without a matching ToolUseBlock (defensive against
+                    # SDK shape surprises — e.g. continuation turns that
+                    # surface only the tail of a tool exchange) can't
+                    # drive ``in_flight_tools`` negative and accidentally
+                    # disable the long-tool ceiling on the next wait.
+                    in_flight_tools = max(0, in_flight_tools - 1)
                     yield _MAIN, {
                         "event": "tool_progress_done",
                         "data": {
@@ -244,6 +302,7 @@ async def stream_turn(
                     # local tool calls: emit a generic ``tool_progress``
                     # event so the frontend can render a spinner; the raw
                     # input never goes to the wire.
+                    in_flight_tools += 1
                     pe = _phase_evt("tool_use")
                     if pe:
                         yield pe
@@ -255,6 +314,7 @@ async def stream_turn(
                         },
                     }
                 elif isinstance(block, ServerToolResultBlock):
+                    in_flight_tools = max(0, in_flight_tools - 1)
                     yield _MAIN, {
                         "event": "tool_progress_done",
                         "data": {
