@@ -172,8 +172,16 @@ done
 # results/ holds session DB + per-session workspaces + artifact registry;
 # losing it drops all in-flight session state. logs/ holds the rotated
 # app log + audit log (365d retention) — keep across restarts for
-# compliance / forensics.
-mkdir -p "$REMOTE_DIR/results" "$REMOTE_DIR/logs"
+# compliance / forensics. claude-projects/ holds Claude Code CLI's
+# per-conversation jsonl files (mounted at /root/.claude/projects) — without
+# this the SDK's stored ``sdk_session_id`` in our SQLite outlives the jsonl
+# file it points at across container replacement, causing ``claude --resume``
+# to exit 1 with "No conversation found with session ID: ...". Only mount
+# the ``projects/`` subdir, NOT the whole ``.claude/`` — settings.json,
+# todos/, shell-snapshots/, and any future credentials file should stay
+# inside the container so a redeploy doesn't carry over operator-local
+# state or sensitive artifacts.
+mkdir -p "$REMOTE_DIR/results" "$REMOTE_DIR/logs" "$REMOTE_DIR/claude-projects"
 
 # Build podman run args based on egress-proxy mode:
 #   - default (SKIP_EGRESS_PROXY!=1) : only --internal network, all egress
@@ -201,6 +209,7 @@ podman run -d \
   -p "$PORT:8000" \
   -v "$REMOTE_DIR/results:/app/results" \
   -v "$REMOTE_DIR/logs:/app/logs" \
+  -v "$REMOTE_DIR/claude-projects:/root/.claude/projects" \
   --env-file "$REMOTE_DIR/.env" \
   --restart unless-stopped \
   "localhost/$IMAGE_TAG"
