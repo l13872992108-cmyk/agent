@@ -7,16 +7,47 @@ so that CLI runner and API adapter share the same security policy.
 import logging
 import os
 import tomllib
+from collections import deque
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional, cast
 
 from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
-from claude_agent_sdk.types import SystemPromptPreset
+from claude_agent_sdk.types import HookCallback, HookEvent, SystemPromptPreset
 
 # Cap each captured stderr line so a runaway subprocess can't blow up
 # ``agent.log``. 4 KiB fits any realistic CLI message; longer payloads (stack
 # traces) become consecutive log entries naturally.
 _SDK_STDERR_LINE_CAP = 4096
+
+# Per-session ring buffer of recent stderr lines. Sized to comfortably hold
+# a multi-line panic dump (50 × 4 KiB ≈ 200 KiB worst case per session).
+# Read by ``runner/stream.py`` to classify ``ProcessError`` — the SDK
+# hardcodes ``ProcessError.stderr="Check stderr output for details"`` so the
+# captured stderr is the only signal for distinguishing e.g. an orphan
+# ``--resume`` ID from an OOM or auth failure.
+_SDK_STDERR_BUFFER_MAX_LINES = 50
+_SDK_STDERR_BUFFERS: Dict[str, Deque[str]] = {}
+
+
+def recent_sdk_stderr(session_id: str) -> list[str]:
+    """Return recent SDK subprocess stderr lines captured for ``session_id``.
+
+    Empty list when no handler ran for this session (CLI / tests with
+    ``session_id=None``) or when the buffer has been cleared.
+    """
+    buf = _SDK_STDERR_BUFFERS.get(session_id)
+    return list(buf) if buf is not None else []
+
+
+def clear_sdk_stderr_buffer(session_id: str) -> None:
+    """Drop the per-session stderr ring.
+
+    Call after a fallback retry (so a second, unrelated failure isn't
+    mis-classified by stale lines) and in the stream producer's ``finally``
+    so the dict doesn't accumulate one entry per unique session over the
+    process lifetime.
+    """
+    _SDK_STDERR_BUFFERS.pop(session_id, None)
 
 
 def _make_sdk_stderr_handler(session_id: Optional[str]) -> Optional[Callable[[str], None]]:
@@ -27,6 +58,10 @@ def _make_sdk_stderr_handler(session_id: Optional[str]) -> Optional[Callable[[st
     ``[sid=None req=None]``. Bind the session id explicitly in the closure
     instead — req varies across turns within one client and would be wrong
     if frozen at client-creation time.
+
+    Each line is both logged at INFO (``[sdk-stderr]`` for grep) AND appended
+    to a per-session ring buffer (``recent_sdk_stderr`` for runtime
+    classification of ProcessError causes).
 
     Returns ``None`` when called without a session id so callers (CLI / tests)
     keep the SDK's default ``stderr=None`` behavior (subprocess stderr inherits
@@ -43,6 +78,10 @@ def _make_sdk_stderr_handler(session_id: Optional[str]) -> Optional[Callable[[st
             return
         if len(stripped) > _SDK_STDERR_LINE_CAP:
             stripped = stripped[:_SDK_STDERR_LINE_CAP] + "…[truncated]"
+        buf = _SDK_STDERR_BUFFERS.setdefault(
+            session_id, deque(maxlen=_SDK_STDERR_BUFFER_MAX_LINES),
+        )
+        buf.append(stripped)
         sdk_logger.info("[sid=%s] [sdk-stderr] %s", session_id, stripped)
 
     return _handler
@@ -167,7 +206,7 @@ from paths import REPO_ROOT as _REPO_ROOT
 # HookMatcher) — we match by position-independent membership in that list.
 # ---------------------------------------------------------------------------
 
-_EXPECTED_HOOK_REGISTRY: dict[str, dict[str | None, set[str]]] = {
+_EXPECTED_HOOK_REGISTRY: Dict[HookEvent, Dict[Optional[str], set[str]]] = {
     "PreToolUse": {
         "Read":  {"protect_sensitive"},
         "Bash":  {"bash_policy"},
@@ -215,7 +254,7 @@ def _registered_hook_names(
     return names
 
 
-def _verify_hook_registry(registry: dict[str, list[HookMatcher]]) -> None:
+def _verify_hook_registry(registry: Dict[HookEvent, List[HookMatcher]]) -> None:
     """Raise if any required hook in ``_EXPECTED_HOOK_REGISTRY`` is missing.
 
     Fails closed at session creation rather than degrading silently. Cached
@@ -617,17 +656,29 @@ def build_agent_options(
     # security hook is missing — that fails session creation fast rather
     # than booting a degraded runtime where a deletion / refactor silently
     # removed e.g. ``hook_block_ssrf``.
-    hook_registry: dict[str, list[HookMatcher]] = {
+    #
+    # Type plumbing: our hook implementations in ``security/guard.py`` are
+    # typed as the looser ``Callable[[dict, str, Any], Awaitable[dict]]``
+    # (HookFn) — runtime-equivalent to the SDK's ``HookCallback`` protocol
+    # but not statically assignable to it. The ``_hm`` helper casts at the
+    # SDK boundary so we don't have to either (a) annotate every hook's
+    # return as ``HookJSONOutput`` TypedDict (high-blast-radius edit of all
+    # ~10 hooks in guard.py) or (b) sprinkle ``cast(list[HookCallback], …)``
+    # at each of the 8 call sites below.
+    def _hm(*fns: Any, matcher: Optional[str] = None) -> HookMatcher:
+        return HookMatcher(matcher=matcher, hooks=cast(List[HookCallback], list(fns)))
+
+    hook_registry: Dict[HookEvent, List[HookMatcher]] = {
         "PreToolUse": [
-            HookMatcher(matcher="Read", hooks=[hook_protect_sensitive]),
-            HookMatcher(matcher="Bash", hooks=[hook_bash_policy]),
-            HookMatcher(matcher="Write", hooks=[hook_protect_writes, hook_protect_sensitive]),
-            HookMatcher(matcher="Edit", hooks=[hook_protect_writes, hook_protect_sensitive]),
+            _hm(hook_protect_sensitive, matcher="Read"),
+            _hm(hook_bash_policy, matcher="Bash"),
+            _hm(hook_protect_writes, hook_protect_sensitive, matcher="Write"),
+            _hm(hook_protect_writes, hook_protect_sensitive, matcher="Edit"),
             # SSRF hook is universal (no matcher) — it self-filters to
             # WebFetch + mcp__* internally so any MCP tool that accepts a
             # URL argument under any field name still gets gated.
-            HookMatcher(hooks=[hook_block_ssrf]),
-            HookMatcher(hooks=[hook_audit_pre_tool]),
+            _hm(hook_block_ssrf),
+            _hm(hook_audit_pre_tool),
         ],
         "PostToolUse": [
             # External-result tools (WebFetch/WebSearch/Bash/MCP) are scanned
@@ -638,16 +689,16 @@ def build_agent_options(
             # ``hook_track_execution`` is observation-only — increments the
             # per-stage Agent/web/KB counters that emit
             # ``STAGE_EXECUTION_PATTERN`` on stage transition / session stop.
-            HookMatcher(hooks=[hook_scan_tool_response, hook_audit_post_tool, hook_track_execution]),
+            _hm(hook_scan_tool_response, hook_audit_post_tool, hook_track_execution),
         ],
         "PostToolUseFailure": [
-            HookMatcher(hooks=[hook_log_tool_failure]),
+            _hm(hook_log_tool_failure),
         ],
         "UserPromptSubmit": [
-            HookMatcher(hooks=[hook_detect_injection]),
+            _hm(hook_detect_injection),
         ],
         "Stop": [
-            HookMatcher(hooks=[hook_session_stop]),
+            _hm(hook_session_stop),
         ],
     }
     _verify_hook_registry(hook_registry)

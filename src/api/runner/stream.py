@@ -18,13 +18,17 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from claude_agent_sdk import ClaudeSDKClient
+from claude_agent_sdk._errors import ProcessError
 
+import config
 from config import get_request_timeout
 from security import (
     PromptInjectionError,
@@ -159,6 +163,40 @@ async def _no_subscriber_watchdog(
                     session_id, exc,
                 )
             return
+
+
+# ---------------------------------------------------------------------------
+# Orphan resume-id detection
+# ---------------------------------------------------------------------------
+
+# Stderr signature emitted by the bundled ``claude`` CLI when ``--resume <id>``
+# points at a jsonl file that no longer exists. Triggered most commonly when
+# the container's overlay layer was wiped (``podman rm``) before
+# ``/root/.claude/projects`` was persisted to a host volume — the platform
+# SQLite ``sessions.sdk_session_id`` survives the wipe but its target jsonl
+# does not, so the next resume attempt exits 1. After the deploy script
+# learns to mount ``claude-projects/`` this stops happening for new sessions,
+# but pre-existing orphans + cross-machine migrations still need the
+# self-heal path here.
+_ORPHAN_RESUME_RE = re.compile(r"No conversation found with session ID:")
+
+
+def _is_orphan_resume_error(session_id: str, exc: BaseException) -> bool:
+    """True iff ``exc`` looks like ``claude --resume <stale-uuid>`` exit 1.
+
+    The SDK transport hardcodes ``ProcessError.stderr="Check stderr output
+    for details"`` (subprocess_cli.py:705), so the captured per-line stderr
+    buffer (``config.recent_sdk_stderr``) is the only reliable signal —
+    inspecting ``exc.stderr`` would always miss.
+    """
+    if not isinstance(exc, ProcessError):
+        return False
+    if getattr(exc, "exit_code", None) != 1:
+        return False
+    for line in config.recent_sdk_stderr(session_id):
+        if _ORPHAN_RESUME_RE.search(line):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -540,56 +578,106 @@ async def _stream_producer(
         )
         timeout = get_request_timeout(project_name)
 
-        client, used_pool = await _acquire_stream_client(session_id, options)
-        pool.mark_in_use(session_id)
+        # Wrap "connect + query + drive" so we can retry once when the
+        # first attempt fails with an orphan ``--resume`` ID. ``pool``
+        # bookkeeping stays bound to the attempt — unmark on every exit
+        # path so a failed attempt doesn't leave the session marked busy.
+        async def _attempt(opts):
+            cl, pooled = await _acquire_stream_client(session_id, opts)
+            pool.mark_in_use(session_id)
+            try:
+                await cl.query(feedback)
+                drive = await _drive_stream_turn(
+                    session_id=session_id,
+                    client=cl,
+                    catalog=catalog,
+                    timeout=timeout,
+                    lang=lang,
+                    main_channel=main_channel,
+                    thinking_channel=thinking_channel,
+                    phase_state=phase_state,
+                    raw_text_sink=raw_text_sink,
+                )
+                return cl, pooled, drive
+            finally:
+                pool.unmark_in_use(session_id)
+
         try:
-            await client.query(feedback)
-            (
-                done_flag, accumulated_text, _state,
-                _duration_ms, _cost_usd, _sdk_returned,
-            ) = await _drive_stream_turn(
+            client, used_pool, drive_result = await _attempt(options)
+        except ProcessError as exc:
+            if not _is_orphan_resume_error(session_id, exc):
+                raise
+            # Stale sdk_session_id — the jsonl it referenced was wiped from
+            # ``/root/.claude/projects`` (most likely by a pre-mount
+            # ``podman rm``). Self-heal by retrying without ``--resume`` so
+            # the SDK starts a fresh conversation. Caller-visible
+            # ``session_id`` stays the same; the SDK-side history is
+            # already gone, so we lose nothing additional vs. failing here.
+            logger.warning(
+                "[stream-fallback] session=%s orphan sdk_session_id=%s — "
+                "retrying without resume",
+                session_id, sdk_session_id,
+            )
+            # Pooled client (if any) is also bound to the dead conversation —
+            # evict + disconnect so the retry starts cold. Fresh clients from
+            # the failed attempt are local to ``_attempt`` and torn down by
+            # the SDK on ProcessError; we don't have a handle here.
+            evicted = pool.evict(session_id)
+            if evicted is not None:
+                with suppress(Exception):
+                    await evicted.disconnect()
+            # Drop the captured stderr lines so a second (unrelated) failure
+            # isn't mis-classified by stale "No conversation found" entries.
+            config.clear_sdk_stderr_buffer(session_id)
+            options = csip.build_options(
+                project_name,
+                model=meta.get("model"),
+                cwd_override=workspace,
                 session_id=session_id,
-                client=client,
-                catalog=catalog,
-                timeout=timeout,
-                lang=lang,
-                main_channel=main_channel,
-                thinking_channel=thinking_channel,
-                phase_state=phase_state,
+            )
+            client, used_pool, drive_result = await _attempt(options)
+
+        (
+            done_flag, accumulated_text, _state,
+            _duration_ms, _cost_usd, sdk_returned,
+        ) = drive_result
+
+        # Rebind sdk_session_id if it changed. Under normal resume this is
+        # a no-op (SDK returns the same id); after the fallback it's the
+        # critical update that prevents the NEXT turn from tripping on the
+        # same orphan UUID still cached in DB.
+        if sdk_returned and sdk_returned != sdk_session_id:
+            await sessions.bind_sdk_session(session_id, sdk_returned)
+
+        await sessions.update(session_id, {
+            "last_active_at": datetime.now(timezone.utc),
+            "status": "completed" if done_flag else "active",
+        })
+
+        if done_flag:
+            await _publish_done_trailers(
+                session_id=session_id,
+                workspace=workspace,
+                accumulated_text=accumulated_text,
                 raw_text_sink=raw_text_sink,
+                catalog=catalog,
+                main_channel=main_channel,
+                model=meta.get("model"),
             )
 
-            await sessions.update(session_id, {
-                "last_active_at": datetime.now(timezone.utc),
-                "status": "completed" if done_flag else "active",
-            })
+        await main_channel.publish({
+            "event": "request_end",
+            "data": {"total_tokens": request_usage.to_dict()},
+        })
+        await main_channel.publish({"event": "done", "data": {}})
+        close_reason = "completed"
 
-            if done_flag:
-                await _publish_done_trailers(
-                    session_id=session_id,
-                    workspace=workspace,
-                    accumulated_text=accumulated_text,
-                    raw_text_sink=raw_text_sink,
-                    catalog=catalog,
-                    main_channel=main_channel,
-                    model=meta.get("model"),
-                )
-
-            await main_channel.publish({
-                "event": "request_end",
-                "data": {"total_tokens": request_usage.to_dict()},
-            })
-            await main_channel.publish({"event": "done", "data": {}})
-            close_reason = "completed"
-
-            # Cache the client for the next turn (mirrors batch path
-            # behaviour). On failure paths below we drop it.
-            if not used_pool:
-                pool.cache_client(session_id, client)
-            else:
-                pool.touch(session_id)
-        finally:
-            pool.unmark_in_use(session_id)
+        # Cache the client for the next turn (mirrors batch path
+        # behaviour). On failure paths below we drop it.
+        if not used_pool:
+            pool.cache_client(session_id, client)
+        else:
+            pool.touch(session_id)
     except (Exception, asyncio.CancelledError) as exc:
         is_cancel, _code, _msg = await _publish_terminal_error(
             exc=exc, session_id=session_id, log_tag="stream",

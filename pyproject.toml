@@ -36,4 +36,12 @@ markers = [
 
 [tool.pyright]
 extraPaths = ["src", "."]
+# Pin pyright to the project venv interpreter so it resolves against the
+# pinned claude-agent-sdk (>=0.1.80, see [project].dependencies), not whatever
+# ``python3`` happens to be first on $PATH. Without this, the type-check hook
+# silently fell back to anaconda's Python 3.11 which had SDK 0.1.73, producing
+# false "No parameter named strict_mcp_config" errors that broke every edit
+# to src/config.py.
+venvPath = "."
+venv = ".venv"
 

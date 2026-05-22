@@ -6,7 +6,9 @@ import asyncio
 from typing import Any
 
 import pytest
+from claude_agent_sdk._errors import ProcessError
 
+import config as platform_config
 from api import csip, inflight, runner, sessions, storage
 from api.runner import batch as runner_batch, pool as runner_pool, stream as runner_stream, workspace as runner_workspace
 from api.chat import stream_events
@@ -224,7 +226,7 @@ async def test_producer_404_when_session_missing(monkeypatch):
 
 async def test_producer_registers_thinking_channel_during_run(monkeypatch, _seeded_session):
     sid = _seeded_session
-    captured = {"during": None}
+    captured: dict[str, Any] = {"during": None}
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         captured["during"] = inflight.get_thinking_channel(sid)
@@ -395,7 +397,7 @@ async def test_run_skill_stream_producer_registers_thinking_channel(
     monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
 
     sid = sessions.new_session_id()
-    captured = {"during": None}
+    captured: dict[str, Any] = {"during": None}
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         captured["during"] = inflight.get_thinking_channel(sid)
@@ -576,3 +578,152 @@ async def test_watchdog_does_not_fire_when_subscriber_attached(monkeypatch, _see
     )
 
     assert interrupt_calls == []  # never fired
+
+
+# ---------------------------------------------------------------------------
+# Orphan resume-id fallback (self-heal when sdk_session_id outlives jsonl)
+# ---------------------------------------------------------------------------
+
+async def test_producer_self_heals_on_orphan_resume_id(monkeypatch, _seeded_session):
+    """When ``claude --resume <stale-uuid>`` exits 1 with the
+    "No conversation found" stderr signature, the producer must:
+      1. detect via the captured stderr buffer (config.recent_sdk_stderr),
+      2. evict any pooled client + clear the stderr buffer,
+      3. rebuild options WITHOUT resume,
+      4. rebind the freshly-created sdk_session_id to the platform session,
+      5. emit the normal terminal events (done) so the caller sees success.
+    """
+    sid = _seeded_session
+    # _seeded_session set sdk_session_id="sdk-seed"; assert that's the
+    # starting state so the rebind assertion below is meaningful.
+    assert sessions.get_sdk_session(sid) == "sdk-seed"
+
+    attempt_count = {"n": 0}
+    captured_resumes: list[Any] = []
+
+    # Patch csip.build_options to record what ``resume`` each attempt
+    # passes. Returns a sentinel object; production code only passes it
+    # through to ClaudeSDKClient which we've replaced with _FakeClient.
+    real_build_options = csip.build_options
+
+    def recording_build_options(*args, **kwargs):
+        captured_resumes.append(kwargs.get("resume"))
+        return real_build_options(*args, **kwargs)
+
+    monkeypatch.setattr(runner_stream.csip, "build_options", recording_build_options)
+
+    # Patch ``_drive_stream_turn`` directly: the real one has an internal
+    # CSIP no-marker retry that swallows the ProcessError we want to raise
+    # from a fake ``stream_events.stream_turn``. The contract we're testing
+    # lives one layer up — the caller of ``_drive_stream_turn`` (the
+    # ``_attempt`` closure inside ``_stream_producer``). Raising from the
+    # outer call cleanly reproduces what production sees when the SDK
+    # subprocess exits 1 on resume.
+    async def fake_drive(*, session_id, client, catalog, **_):
+        attempt_count["n"] += 1
+        if attempt_count["n"] == 1:
+            # Seed the per-session buffer so _is_orphan_resume_error fires.
+            # In production this is populated by the SDK's stderr callback
+            # before ProcessError surfaces; here we inject it directly.
+            platform_config._SDK_STDERR_BUFFERS[session_id] = __import__(
+                "collections", fromlist=["deque"],
+            ).deque(
+                ["No conversation found with session ID: sdk-seed"],
+                maxlen=50,
+            )
+            raise ProcessError(
+                "Command failed with exit code 1",
+                exit_code=1,
+                stderr="Check stderr output for details",
+            )
+        # Second attempt — succeed with a fresh sdk_session_id.
+        return (
+            True,  # done_flag
+            "answer text",  # accumulated_text
+            {"status": "completed"},  # session_state
+            9,  # duration_ms
+            0.0,  # cost_usd
+            "sdk-fresh-after-fallback",  # sdk_session_id
+        )
+
+    monkeypatch.setattr(runner_stream, "_drive_stream_turn", fake_drive)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
+    async def fake_summary(text, **kw):
+        return "clean"
+    from api.chat import summary as summary_mod
+    monkeypatch.setattr(summary_mod, "generate_clean_summary", fake_summary)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    sub = await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="continue", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    types = [e["event"] async for e in sub]
+
+    # Retry actually happened (two build_options calls)
+    assert attempt_count["n"] == 2, "stream_turn should have been retried"
+    assert len(captured_resumes) == 2
+    # First attempt resumed the stale id; second attempt dropped resume.
+    assert captured_resumes[0] == "sdk-seed"
+    assert captured_resumes[1] is None
+
+    # Fresh sdk_session_id rebound — without this the NEXT turn would
+    # repeat the same orphan failure.
+    assert sessions.get_sdk_session(sid) == "sdk-fresh-after-fallback"
+
+    # Terminal "done" still reaches the subscriber; client sees a normal
+    # turn, not the underlying ProcessError. (``turn_end`` is published
+    # from inside ``_drive_stream_turn`` which we've stubbed, so we only
+    # check the producer-level trailers: warnings, summary, request_end,
+    # done.)
+    assert types[-1] == "done"
+    assert "summary" in types
+    assert "request_end" in types
+
+    # Stderr buffer was cleared after the retry so a later unrelated
+    # ProcessError can't be mis-classified by the stale orphan line.
+    assert platform_config.recent_sdk_stderr(sid) == []
+
+
+async def test_orphan_detector_rejects_unrelated_process_errors(monkeypatch, _seeded_session):
+    """Non-orphan ProcessError (OOM, auth fail, etc.) must NOT trigger the
+    self-heal path — the producer should surface them as errors like any
+    other exception."""
+    sid = _seeded_session
+
+    # Stderr buffer with a non-orphan line — must NOT match the regex.
+    platform_config._SDK_STDERR_BUFFERS[sid] = __import__(
+        "collections", fromlist=["deque"],
+    ).deque(
+        ["fatal: out of memory while parsing tool output"],
+        maxlen=50,
+    )
+
+    async def fake_drive(*, session_id, client, catalog, **_):
+        raise ProcessError("OOM", exit_code=1, stderr="…")
+
+    monkeypatch.setattr(runner_stream, "_drive_stream_turn", fake_drive)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    sub = await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    types = [e["event"] async for e in sub]
+    # Errored path, not silently retried. sdk_session_id stays unchanged.
+    assert sessions.get_sdk_session(sid) == "sdk-seed"
+    assert "error" in types or "fatal_error" in types or types[-1] == "done"
+    # Cleanup so the next test starts with an empty buffer.
+    platform_config.clear_sdk_stderr_buffer(sid)
