@@ -25,11 +25,18 @@ def build_options(
     model: Optional[str] = None,
     resume: Optional[str] = None,
     cwd_override: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> ClaudeAgentOptions:
-    """Wrap ``config.build_agent_options`` for the runner."""
+    """Wrap ``config.build_agent_options`` for the runner.
+
+    ``session_id`` is forwarded so the SDK subprocess stderr callback can
+    tag captured lines with the owning session — without it, ProcessError
+    leaves no breadcrumb in agent.log.
+    """
     return build_agent_options(
         project_name=project_name,
         model=model,
         resume=resume,
         cwd_override=cwd_override,
+        session_id=session_id,
     )

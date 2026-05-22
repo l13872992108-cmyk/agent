@@ -4,13 +4,48 @@ Centralises ClaudeAgentOptions construction and project-path resolution
 so that CLI runner and API adapter share the same security policy.
 """
 
+import logging
 import os
 import tomllib
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 from claude_agent_sdk.types import SystemPromptPreset
+
+# Cap each captured stderr line so a runaway subprocess can't blow up
+# ``agent.log``. 4 KiB fits any realistic CLI message; longer payloads (stack
+# traces) become consecutive log entries naturally.
+_SDK_STDERR_LINE_CAP = 4096
+
+
+def _make_sdk_stderr_handler(session_id: Optional[str]) -> Optional[Callable[[str], None]]:
+    """Return a per-line stderr callback bound to ``session_id``.
+
+    The SDK reads stderr in a ``spawn_detached`` task that does NOT inherit
+    the request's ContextVars, so the bare ``_ContextAdapter`` would emit
+    ``[sid=None req=None]``. Bind the session id explicitly in the closure
+    instead — req varies across turns within one client and would be wrong
+    if frozen at client-creation time.
+
+    Returns ``None`` when called without a session id so callers (CLI / tests)
+    keep the SDK's default ``stderr=None`` behavior (subprocess stderr inherits
+    the parent fd; nothing piped, nothing logged).
+    """
+    if not session_id:
+        return None
+
+    sdk_logger = logging.getLogger("sdk.subprocess")
+
+    def _handler(line: str) -> None:
+        stripped = line.rstrip()
+        if not stripped:
+            return
+        if len(stripped) > _SDK_STDERR_LINE_CAP:
+            stripped = stripped[:_SDK_STDERR_LINE_CAP] + "…[truncated]"
+        sdk_logger.info("[sid=%s] [sdk-stderr] %s", session_id, stripped)
+
+    return _handler
 
 
 class ProjectNotFoundError(ValueError):
@@ -489,6 +524,7 @@ def build_agent_options(
     extra_mcp_servers: Optional[dict[str, Any]] = None,
     extra_allowed_tools: Optional[list[str]] = None,
     cwd_override: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> ClaudeAgentOptions:
     """Build ClaudeAgentOptions with the standard security policy.
 
@@ -664,4 +700,10 @@ def build_agent_options(
         hooks=hook_registry,
         model=resolved_model,
         resume=resume,
+        # Capture subprocess stderr so the next ProcessError is debuggable.
+        # The SDK hard-codes ``ProcessError.stderr="Check stderr output for
+        # details"`` (subprocess_cli.py:676) — without this callback there's
+        # no stderr anywhere. ``None`` (no session id) keeps the default
+        # inherit-fd behavior for CLI / tests.
+        stderr=_make_sdk_stderr_handler(session_id),
     )

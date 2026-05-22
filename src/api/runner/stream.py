@@ -531,6 +531,7 @@ async def _stream_producer(
             model=meta.get("model"),
             resume=sdk_session_id,
             cwd_override=workspace,
+            session_id=session_id,
         )
         skill_name = meta.get("skill_name") or ""
         catalog = csip.load_catalog(skill_name, workspace)
@@ -690,7 +691,9 @@ async def _run_skill_stream_producer(
         check_prompt_injection(topic)
 
         workspace = ws.provision_workspace(session_id, project_name)
-        options = csip.build_options(project_name, cwd_override=str(workspace))
+        options = csip.build_options(
+            project_name, cwd_override=str(workspace), session_id=session_id,
+        )
         skill_prompt = csip.build_skill_prompt(skill_name, topic, str(workspace))
         catalog = skill_prompt.catalog
         register_skill_content(session_id, skill_prompt.raw_content)
