@@ -20,6 +20,58 @@
 
 ---
 
+## 发布镜像（GHCR）
+
+`.github/workflows/docker-release.yml` 在 workflow 内声明 `permissions: packages: write`，用 `secrets.GITHUB_TOKEN` 登录 GHCR — 不需要额外配 PAT secret。
+
+```bash
+# 1. 本地打 tag（语义化版本）
+git tag v1.2.3
+git push origin v1.2.3
+
+# 2. GitHub Actions 自动构建并推送：
+#    ghcr.io/ys-insight/agent-skill-platform:v1.2.3
+#    ghcr.io/ys-insight/agent-skill-platform:latest
+```
+
+服务器拉取需要先 `podman login ghcr.io`（一次性）—— 用一个**只读** PAT（GitHub → Settings → Developer settings → Personal access tokens → classic，勾 `read:packages`）：
+
+```bash
+echo 'ghp_xxxxxxxx' | podman login ghcr.io -u <github-username> --password-stdin
+```
+
+凭据存在 `~/.config/containers/auth.json`，PAT 过期前都有效。生产部署用 `scripts/server_deploy.sh`（GHCR pull 路径，见下 §2）；CI/GHCR 失效时退回到 `scripts/local_build_upload.sh`（buildx + scp tar 路径）。
+
+应急手动构建：
+
+```bash
+docker buildx build --platform linux/amd64 \
+  -t ghcr.io/ys-insight/agent-skill-platform:latest . --push
+```
+
+### 查看运行中容器的镜像版本
+
+镜像由 CI 注入 OCI 标准 label（`Dockerfile` 的 `ARG VERSION/REVISION/CREATED` + workflow 的 `--build-arg`），读出来即可：
+
+```bash
+# 快看：容器名 + image tag
+podman ps --format 'table {{.Names}}\t{{.Image}}'
+
+# 准：从 label 读 git tag / commit / 构建时间
+podman inspect agent-skill-platform \
+  --format '{{index .Labels "org.opencontainers.image.version"}} {{index .Labels "org.opencontainers.image.revision"}} {{index .Labels "org.opencontainers.image.created"}}'
+# 输出: v1.2.3 6ea7dd5... 2026-05-23T03:32:00Z
+
+# image 是 :latest 时，对账 GHCR 上具体哪个 tag —— 取 digest 反查
+podman inspect agent-skill-platform --format '{{.ImageDigest}}'
+# 输出: sha256:abc123...
+# 然后翻 https://github.com/orgs/YS-Insight/packages 找匹配 digest 的 tag
+```
+
+本地 dev build 没传 `--build-arg` 时 `version=dev` / `revision=unknown` —— 这就是"是 CI 镜像还是本地手搓"的判据。
+
+---
+
 ## 1. 白名单（更新频率最高）
 
 ### 1.1 当前清单
@@ -108,6 +160,24 @@ Egress proxy:        PASS
 ---
 
 ## 4. 回滚 / 逃生口
+
+两类回滚场景：**版本回滚**（新 tag 上线后行为异常，退回前一个 tag）vs **架构逃生口**（squid 路径本身崩了）。优先用前者。
+
+### 4.1 版本回滚（回上一个 GHCR tag）
+
+```bash
+ssh ${REMOTE_HOST}
+cd ${REMOTE_DIR}
+VERSION=v1.2.2 bash ./scripts/server_deploy.sh
+```
+
+`server_deploy.sh` 会 `podman pull ghcr.io/.../agent-skill-platform:v1.2.2` 替换容器，并保留 squid + 现网拓扑（白名单不动）。`.env` 也不动 —— 如果回滚那个版本需要不同 env，先改 `.env` 再跑。
+
+挑 tag 用 `git tag --sort=-creatordate | head` 看最近的版本，或者翻 GHCR Packages 页 (`https://github.com/orgs/YS-Insight/packages`) 找已发布的 tag。
+
+如果 GHCR pull 慢/不通 → fallback 到 tar 路径：本地 `git checkout v1.2.2 && ./scripts/local_build_upload.sh`，服务器 `bash ./server_load_and_run.sh`。
+
+### 4.2 紧急逃生口（绕过 squid）
 
 如果 squid 路径出问题需要紧急回滚到旧架构：
 
@@ -225,3 +295,60 @@ podman exec agent-skill-platform getent hosts skill-squid
 2. **dev / CI 不走 squid**——本地 `uvicorn` 是直连公网；只有 `server_load_and_run.sh` 链路上才有白名单。生产上线前必须在 staging 完整跑一次。
 3. **白名单按域名精确匹配**：当前 `dstdomain api.anthropic.com` 不含子域。若上游某天改走 `console.anthropic.com` 类子域，需要显式列子域，或换成 `.anthropic.com` 通配（dstdomain 是后缀匹配，前导点是安全的）。**别用 `anthropic.com` 这种无点形式**——会被 typo-squat。
 4. **`SKIP_EGRESS_PROXY=1` 切回去后立刻切回来**——别在生产留着这个 env 不管。
+
+---
+
+## 配置参考
+
+操作员关心的 env 列在这里。完整字段（含调试 / 价格 / 模型 token 等深度调优）见 `.env.example` 与 `src/config.py` / `src/api/middleware.py`。
+
+### 必填（缺会被 `STRICT_PRODUCTION_CHECK=1` 启动期拦下）
+
+| 变量 | 说明 |
+|------|------|
+| `API_AUTH_TOKEN` | `/api/v1/*` 的 Bearer token；`/health` 不要 |
+| `CORS_ALLOWED_ORIGINS` | 逗号分隔；**不接受 `*`** |
+| `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN` | LLM 凭据；后者用于自建/兼容 gateway |
+| `STRICT_PRODUCTION_CHECK` | `1` 时启动期校验上面两项；生产强烈建议开 |
+
+### LLM / 模型路由
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `ANTHROPIC_BASE_URL` | — | 改 host 必须同步加 `deploy/squid.conf` 白名单 |
+| `SUMMARY_MODEL` | — | clean summary 模型；空时复用主模型 |
+| `SUMMARY_ENABLED` | `true` | 关掉就不跑 clean summary |
+| `FALLBACK_MODEL` | — | 主模型失败时降级；空表示不降级 |
+| `ENABLE_THINKING` | `adaptive` | `off` / `always` / `adaptive` |
+| `ENABLE_THINKING_BUDGET` | `10000` | thinking token 上限 |
+
+### 工具后端
+
+| 变量 | 说明 |
+|------|------|
+| `DASHSCOPE_API_KEY` | 阿里百炼联网搜索；空则 `online_search` 不可用 |
+| `ONLINE_SEARCH_BING_FALLBACK` | `true` 时 dashscope 失败回退 Bing（需 `www.bing.com` 在白名单） |
+| `YSINSIGHT_KNOWLEDGE_QA_URL` / `_TOKEN` | YS 知识库 MCP；URL 必须在白名单 |
+| `YSINSIGHT_KNOWLEDGE_QA_TIMEOUT` | KB 单次查询超时；默认 600s |
+
+### 并发 / 限流 / 超时
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `API_GLOBAL_CONCURRENCY` | `32` | 进程内并发上限；超过 429 + `Retry-After` |
+| `API_MAX_BODY_BYTES` | `1048576` | 请求体上限；超 413 |
+| `API_QUEUE_RETRY_AFTER` | `30` | 429 返回的 `Retry-After` 秒数 |
+| `RATE_LIMIT_STORAGE_URL` | — | redis URL；空则进程内（重启清零） |
+| `MAX_TURNS` | `150` | 单 session 累计 turn 上限；resume 不重置 |
+| `REQUEST_TIMEOUT_SECONDS` | `1800` | per-message idle timeout |
+| `TOOL_RUNTIME_CEILING_SECONDS` | `3600` | 单工具调用最长执行时长 |
+| `SESSION_TTL_HOURS` | `24` | session 过期；后台清理 |
+
+### 日志 / 审计
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `LOG_LEVEL` | `INFO` | root logger 级别 |
+| `LOG_DIR` | — | `agent.log` / `agent_audit.log` 输出目录；空则只 stdout |
+| `AUDIT_LOG_BACKUP_DAYS` | `365` | audit log 保留天数 |
+| `UVICORN_RELOAD` | `false` | 生产保持 `false` |

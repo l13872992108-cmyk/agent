@@ -11,6 +11,17 @@ RUN uv sync --frozen --no-install-project --no-dev
 
 FROM python:3.12-slim-bookworm
 
+# OCI image metadata — passed from CI (.github/workflows/docker-release.yml).
+# Read with: podman inspect <img> --format '{{index .Labels "org.opencontainers.image.version"}}'
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG CREATED=
+LABEL org.opencontainers.image.title="agent-skill-platform" \
+      org.opencontainers.image.source="https://github.com/YS-Insight/agent-skill-platform" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${CREATED}"
+
 WORKDIR /app
 
 # Copy virtual environment from builder

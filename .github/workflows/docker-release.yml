@@ -36,8 +36,13 @@ jobs:
 
       - name: Build and push Docker image
         run: |
+          TAG=${GITHUB_REF#refs/tags/}
+          CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           docker buildx build \
             --platform linux/amd64 \
+            --build-arg VERSION="${TAG}" \
+            --build-arg REVISION="${GITHUB_SHA}" \
+            --build-arg CREATED="${CREATED}" \
             -t "$IMAGE" \
             --push \
             .
