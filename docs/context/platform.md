@@ -12,7 +12,7 @@ Platform uses defense-in-depth with two tiers:
 - `make_hook_protect_writes(workspace)` — realpath workspace containment
 - `make_hook_protect_sensitive_files(workspace)` — block `.env`, `SKILL.md`, `~/.ssh/`, `/etc/`
 - `hook_block_ssrf` — universal matcher for http(s) URLs with IP/hostname checks
-- `max_turns` — prevent infinite loops (default 50, env override)
+- `max_turns` — prevent infinite loops (default 150, env override)
 - `BodySizeLimitMiddleware` — 1 MiB default
 - `GlobalConcurrencyMiddleware` — 32 concurrent default, `/health` exempt
 - `_verify_production_config` — enforce auth token + CORS on `STRICT_PRODUCTION_CHECK=1`

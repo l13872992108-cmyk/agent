@@ -90,28 +90,27 @@ def _make_sdk_stderr_handler(session_id: Optional[str]) -> Optional[Callable[[st
 class ProjectNotFoundError(ValueError):
     """Raised when a project directory does not exist."""
 
-_DEFAULT_REQUEST_TIMEOUT_SECONDS = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "300"))
-# datavibe Stage 3.5 / 4 / 5 sometimes collapse into one ~19-min SDK turn
-# (observed in async runs); 1800s gives ~10 min headroom. Override via env if
-# the workflow expands further.
+_DEFAULT_REQUEST_TIMEOUT_SECONDS = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "1800"))
+# Kept alongside the default for env-level override divergence (operators
+# can set ``DATAVIBE_REQUEST_TIMEOUT_SECONDS`` separately from the global
+# default). At repo defaults both resolve to 1800s — datavibe Stage 3.5 /
+# 4 / 5 sometimes collapse into one ~19-min SDK turn, and giving the same
+# headroom to other skills costs nothing since the wait_for is an *idle*
+# ceiling (applied only when nothing is running).
 _DATAVIBE_REQUEST_TIMEOUT_SECONDS = int(
     os.getenv("DATAVIBE_REQUEST_TIMEOUT_SECONDS", "1800")
 )
-# Projects whose desk-research workflow can legitimately keep a single
-# SDK message blocked (typically on a long-running MCP KB call) past the
-# 5-min default. Membership is explicit rather than a prefix match so a
-# future ``datavibe-something-experimental`` project doesn't silently
-# inherit the long timeout — it has to be added here on purpose, with
-# review. 2026-05-23: ``datavibe_v2`` joined when the v2 orchestrator
-# moved to its own project key; the literal ``== "datavibe"`` check that
-# preceded this set collapsed v2 to the 300s default and surfaced as
-# ``stream_failed`` after KB queries of ~5 min.
+# Projects routed through ``_DATAVIBE_REQUEST_TIMEOUT_SECONDS`` instead of
+# ``_DEFAULT_REQUEST_TIMEOUT_SECONDS``. Distinction is dormant at repo
+# defaults (both 1800s) but kept so an env-side override can still
+# differentiate datavibe from everyone else without code change.
 _LONG_TIMEOUT_PROJECTS: frozenset[str] = frozenset({"datavibe", "datavibe_v2"})
 # SDK turn cap per session — accumulates across /chat and /continue (resume
-# does NOT reset the counter). 50 is generous for most skills; bump via env
-# if a long workflow trips the SDK's max_turns stop_reason. See
+# does NOT reset the counter). 150 fits long datavibe-style workflows where
+# the orchestrator fans out to multiple downstream skills; bump via env if
+# a workflow trips the SDK's max_turns stop_reason. See
 # docs/03.skill-execution-protocol.md §7 for the full resource-cap matrix.
-_MAX_TURNS = int(os.getenv("MAX_TURNS", "50"))
+_MAX_TURNS = int(os.getenv("MAX_TURNS", "150"))
 
 # USD hard cap per session — claude-agent-sdk 0.1.x ``max_budget_usd``. Hits
 # return ``ResultMessage(subtype="error_max_budget_usd", is_error=True)``. Step

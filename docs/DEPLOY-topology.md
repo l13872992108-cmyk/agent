@@ -260,7 +260,7 @@ prompt injection 一旦发生，模型可能：
 
 - 操纵 workspace 内的文件（`hook_protect_writes` 限制了**位置**，没限制**内容**——可以写虚假信息进输出）
 - 把窃取的 secrets 编码进返回给客户端的响应文本（输出层 `scan_output_patterns` 仅 audit 不阻断）
-- 串通工具调用模式做 denial-of-wallet（`max_turns=50` 上限，但 50 个 turn 也能烧出几美元）
+- 串通工具调用模式做 denial-of-wallet（`max_turns=150` 上限，但 150 个 turn 也能烧出几美元）
 
 **网络隔离对这些一概不管**——它们在网络栈之上。
 
