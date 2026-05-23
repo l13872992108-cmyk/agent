@@ -60,6 +60,54 @@ logger = get_logger("api.runner")
 
 
 # ---------------------------------------------------------------------------
+# Terminal-reason classifier
+# ---------------------------------------------------------------------------
+#
+# After ``_drive_stream_turn`` resolves a turn (incl. one CSIP retry), it
+# tags the turn with one of these reasons. Clients use this to decide what
+# UI to render at the end of the SSE stream:
+#
+# - ``workflow_complete``  marker said ``status=completed`` + ``is_final=True``
+# - ``awaiting_gate``      marker carries ``gate_id`` → user must approve the gate
+# - ``awaiting_user``      marker says ``user_action_required != "none"`` → ask user
+# - ``auto_continuing``    marker ``status=in_progress`` + no gate + no user_action
+#                          → backend will spawn the next turn automatically
+# - ``invalid_marker``     model emitted a recognisable-but-malformed marker AND
+#                          the retry also failed. The producer additionally
+#                          publishes ``event:error code=csip_invalid_marker``
+#                          so clients can short-circuit instead of waiting on
+#                          a ``done`` they cannot interpret.
+# - ``ambiguous``          no marker after retry — model never tried. Distinct
+#                          from ``invalid_marker``: the model wasn't confused
+#                          about the shape, it just didn't emit one (e.g.
+#                          mid-thinking timeout / refusal).
+#
+# Distinction matters because ``invalid_marker`` typically indicates a
+# protocol-fidelity regression (model forgot ``gate=`` field on
+# ``waiting_for_*`` states — observed pattern in 2026-05-23 final_report
+# turn), whereas ``ambiguous`` is a transient model-state issue that
+# usually self-corrects on the next user turn.
+
+
+def _classify_terminal_reason(
+    state: Optional[dict],
+    saw_invalid_marker: bool,
+) -> str:
+    if state is None or state.get("status") == "unstructured":
+        return "invalid_marker" if saw_invalid_marker else "ambiguous"
+    if state.get("is_final"):
+        return "workflow_complete"
+    if state.get("gate_id"):
+        return "awaiting_gate"
+    user_action = state.get("user_action_required")
+    if user_action not in (None, "none"):
+        return "awaiting_user"
+    if state.get("status") == "in_progress":
+        return "auto_continuing"
+    return "ambiguous"
+
+
+# ---------------------------------------------------------------------------
 # Heartbeat + no-subscriber watchdog
 # ---------------------------------------------------------------------------
 
@@ -327,12 +375,16 @@ async def _drive_stream_turn(
     thinking_channel,
     phase_state: dict,
     raw_text_sink: list[str],
-) -> tuple[bool, list[str], Optional[dict], Optional[int], Optional[float], Optional[str]]:
+) -> tuple[bool, list[str], Optional[dict], Optional[int], Optional[float], Optional[str], str]:
     """Drain ``stream_events.stream_turn`` into channels, return summary state.
 
     Returns: ``(done_flag, accumulated_text, session_state, duration_ms,
-    cost_usd, sdk_session_id)``. ``session_state`` is only populated when
-    a ``state`` event flows through (i.e. the marker parsed successfully).
+    cost_usd, sdk_session_id, terminal_reason)``. ``session_state`` is only
+    populated when a ``state`` event flows through (i.e. the marker parsed
+    successfully). ``terminal_reason`` is one of the values listed at
+    :func:`_classify_terminal_reason` and is also used by this function to
+    decide whether to publish ``event:error code=csip_invalid_marker``
+    (only when ``terminal_reason == "invalid_marker"``).
 
     Logs (parity with the batch ``@timed("turn")`` path so a single grep
     of agent.log answers "how long did each stream-mode turn take?" and
@@ -358,6 +410,12 @@ async def _drive_stream_turn(
     cost_usd: Optional[float] = None
     sdk_returned: Optional[str] = None
     csip_logged = False
+    # Track whether *any* turn (initial or retry) produced a malformed-but-
+    # recognisable marker. Distinguishes "no marker emitted" (model didn't
+    # try) from "marker shape broken" (model tried, got syntax wrong). The
+    # latter escalates to a ``csip_invalid_marker`` error event below; the
+    # former falls through to ``terminal_reason=ambiguous``.
+    saw_invalid_marker = False
 
     turn_started_at = time.monotonic()
     logger.info("[turn] start")
@@ -416,6 +474,9 @@ async def _drive_stream_turn(
                     duration_ms = data.get("duration_ms")
                     cost_usd = data.get("cost_usd")
                     sdk_returned = data.get("sdk_session_id")
+                    pr = data.get("parse_reason")
+                    if pr not in (None, "no_marker"):
+                        saw_invalid_marker = True
             else:  # thinking
                 if first_thinking_at is None and evt.get("event") == "thinking_delta":
                     first_thinking_at = time.monotonic()
@@ -467,6 +528,17 @@ async def _drive_stream_turn(
                             duration_ms = (duration_ms or 0) + int(data["duration_ms"])
                         if data.get("cost_usd"):
                             cost_usd = (cost_usd or 0.0) + float(data["cost_usd"])
+                        # Retry can ALSO produce a malformed marker
+                        # (the model often repeats the same syntax error
+                        # — see 2026-05-23 final_report turn at
+                        # 01:39:36/01:39:42 where both passes emitted
+                        # ``status=waiting_for_choice`` with no ``gate=``).
+                        # Capturing parse_reason here lets the post-retry
+                        # classifier promote the turn to ``invalid_marker``
+                        # instead of the softer ``ambiguous``.
+                        pr = data.get("parse_reason")
+                        if pr not in (None, "no_marker"):
+                            saw_invalid_marker = True
             except Exception as exc:
                 # Retry failure shouldn't break the outer ``finally`` book-
                 # keeping — keep the original turn's data and let the
@@ -506,7 +578,41 @@ async def _drive_stream_turn(
         # batch path does (which gets it for free via ``@timed("turn")``).
         _record_stage("turn", elapsed_ms)
 
-    return done_flag, accumulated_text, session_state, duration_ms, cost_usd, sdk_returned
+    terminal_reason = _classify_terminal_reason(session_state, saw_invalid_marker)
+    if terminal_reason == "invalid_marker":
+        # The model emitted a marker the regex matched but vocabulary /
+        # gate validation rejected (e.g. ``status=waiting_for_choice``
+        # with no ``gate=<id>``). Retry produced the same error. Surface
+        # to the client as a hard ``csip_invalid_marker`` error rather
+        # than the soft ``done`` path — the workflow state is genuinely
+        # unknown and any client UI that pretends otherwise (showing
+        # "still thinking" or "completed") misleads the user. Backend
+        # translator short-circuits its loop on ``error``, so the
+        # subsequent ``request_end`` / ``done`` from the producer never
+        # double-handle for this case.
+        logger.warning(
+            "[csip-invalid-marker] turn ended with malformed marker; "
+            "publishing csip_invalid_marker error event"
+        )
+        try:
+            await main_channel.publish({
+                "event": "error",
+                "data": {
+                    "code": "csip_invalid_marker",
+                    "message": (
+                        "Model emitted a CSIP marker with invalid syntax "
+                        "(missing or malformed required field); workflow "
+                        "state is ambiguous for this turn. Try again."
+                    ),
+                },
+            })
+        except Exception:  # nosec — channel may be closed mid-publish
+            pass
+
+    return (
+        done_flag, accumulated_text, session_state,
+        duration_ms, cost_usd, sdk_returned, terminal_reason,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -639,7 +745,7 @@ async def _stream_producer(
 
         (
             done_flag, accumulated_text, _state,
-            _duration_ms, _cost_usd, sdk_returned,
+            _duration_ms, _cost_usd, sdk_returned, terminal_reason,
         ) = drive_result
 
         # Rebind sdk_session_id if it changed. Under normal resume this is
@@ -669,7 +775,16 @@ async def _stream_producer(
             "event": "request_end",
             "data": {"total_tokens": request_usage.to_dict()},
         })
-        await main_channel.publish({"event": "done", "data": {}})
+        # Carry the platform's terminal classification on the ``done`` event
+        # so SSE consumers can branch UI without reconstructing the decision
+        # from the prior ``state`` event + retry logs. Values listed at
+        # ``_classify_terminal_reason``. Backwards compat: older clients
+        # treating ``done`` as a bare lifecycle frame ignore the new field.
+        await main_channel.publish({
+            "event": "done",
+            "data": {"terminal_reason": terminal_reason},
+        })
+        logger.info("[stream-terminal-reason] %s", terminal_reason)
         close_reason = "completed"
 
         # Cache the client for the next turn (mirrors batch path
@@ -793,7 +908,7 @@ async def _run_skill_stream_producer(
             await client.query(skill_prompt.prompt)
             (
                 done_flag, accumulated_text, session_state,
-                _duration_ms, _cost_usd, sdk_returned,
+                _duration_ms, _cost_usd, sdk_returned, terminal_reason,
             ) = await _drive_stream_turn(
                 session_id=session_id,
                 client=client,
@@ -842,7 +957,12 @@ async def _run_skill_stream_producer(
                 "event": "request_end",
                 "data": {"total_tokens": request_usage.to_dict()},
             })
-            await main_channel.publish({"event": "done", "data": {}})
+            # See ``_stream_producer`` for the rationale on ``terminal_reason``.
+            await main_channel.publish({
+                "event": "done",
+                "data": {"terminal_reason": terminal_reason},
+            })
+            logger.info("[stream-terminal-reason] %s", terminal_reason)
             close_reason = "completed"
 
             if not used_pool:

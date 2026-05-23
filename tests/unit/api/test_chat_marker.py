@@ -7,6 +7,7 @@ from api.chat.marker import (
     default_state,
     find_last_marker,
     parse_state,
+    parse_state_with_reason,
     strip_markers,
 )
 from api.csip import StageCatalog
@@ -190,3 +191,82 @@ def test_default_state_is_unstructured_no_op():
     assert state["is_final"] is False
     assert state["stage_id"] is None
     assert state["gate_id"] is None
+
+
+# ---------------------------------------------------------------------------
+# parse_state_with_reason — distinguishes "no marker" from "malformed"
+#
+# Streaming producer uses the reason to escalate malformed markers to a
+# hard ``csip_invalid_marker`` error event; a thin wrapper preserves the
+# old ``parse_state`` API for the batch path. These tests pin the reason
+# vocabulary so a future refactor can't silently collapse the categories
+# back together.
+# ---------------------------------------------------------------------------
+
+
+def test_parse_state_with_reason_returns_none_reason_on_success():
+    state, reason = parse_state_with_reason(
+        "[STATE: stage=s status=in_progress user_action=none]",
+        StageCatalog(),
+    )
+    assert state is not None
+    assert reason is None
+
+
+def test_parse_state_with_reason_reports_no_marker():
+    state, reason = parse_state_with_reason("plain text", StageCatalog())
+    assert state is None
+    assert reason == "no_marker"
+
+
+def test_parse_state_with_reason_reports_invalid_status():
+    state, reason = parse_state_with_reason(
+        "[STATE: stage=s status=bogus_status user_action=none]",
+        StageCatalog(),
+    )
+    assert state is None
+    assert reason == "invalid_status"
+
+
+def test_parse_state_with_reason_reports_invalid_user_action():
+    state, reason = parse_state_with_reason(
+        "[STATE: stage=s status=in_progress user_action=bogus_action]",
+        StageCatalog(),
+    )
+    assert state is None
+    assert reason == "invalid_user_action"
+
+
+@pytest.mark.parametrize("status", ["waiting_for_confirmation", "waiting_for_choice"])
+def test_parse_state_with_reason_reports_gate_status_without_id(status):
+    """The malformed-gate pattern observed in 2026-05-23 final_report
+    turn: ``status=waiting_for_*`` with no ``gate=`` field. Was silently
+    falling into ``no_marker`` before — now distinguishable so the
+    producer escalates to ``csip_invalid_marker``."""
+    state, reason = parse_state_with_reason(
+        f"[STATE: stage=s status={status} user_action=confirm]",
+        StageCatalog(),
+    )
+    assert state is None
+    assert reason == "gate_status_without_gate_id"
+
+
+def test_parse_state_with_reason_reports_gate_status_with_empty_gate():
+    state, reason = parse_state_with_reason(
+        "[STATE: stage=s status=waiting_for_confirmation user_action=confirm gate=]",
+        StageCatalog(),
+    )
+    assert state is None
+    assert reason == "gate_status_without_gate_id"
+
+
+def test_parse_state_remains_thin_wrapper():
+    """The legacy ``parse_state`` API still returns just the state — the
+    batch path depends on the None-or-dict contract."""
+    assert parse_state("plain text", StageCatalog()) is None
+    state = parse_state(
+        "[STATE: stage=s status=in_progress user_action=none]",
+        StageCatalog(),
+    )
+    assert state is not None
+    assert state["status"] == "in_progress"

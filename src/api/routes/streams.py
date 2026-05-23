@@ -188,14 +188,22 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # the sidecar must be subscribable from the first ``thinking_delta``.
         # Channel registration (below) is the authoritative liveness signal —
         # it's registered synchronously before the producer task is scheduled.
-        channel = inflight.get_thinking_channel(session_id)
+        # Bridges the common race where the caller spawns POST /chat/stream
+        # and GET /thinking/stream on the same event-loop tick — without
+        # this await, ~50% of turns 404 here on attempt 1 and the caller's
+        # 20× retry loop (datavibe-backend `_consume_thinking`) burns ~0.5s
+        # before recovering. Bound the wait (default 1.5s) so a genuinely-
+        # absent session still gets a clean 404 rather than hanging on the
+        # connection. Override via env for slow CI.
+        wait_seconds = float(os.environ.get(
+            "THINKING_CHANNEL_WAIT_SECONDS", "1.5",
+        ))
+        channel = await inflight.await_thinking_channel(
+            session_id, timeout=wait_seconds,
+        )
         if channel is None:
-            # Expected race: frontend pre-emptively subscribes to /thinking
-            # right after firing /chat/stream — the channel registers
-            # synchronously in the producer task, but FastAPI may dispatch
-            # this GET first. datavibe-backend retries up to 20 times at
-            # 0.5s intervals; the user never sees this. Demote to INFO
-            # to keep agent.log signal-to-noise high.
+            # Beyond the race window — there is genuinely no in-flight turn
+            # for this session.
             raise http_error(
                 request_id, 404,
                 "No in-flight turn for this session — sidecar has nothing to "

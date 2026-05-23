@@ -640,10 +640,11 @@ async def test_producer_self_heals_on_orphan_resume_id(monkeypatch, _seeded_sess
         return (
             True,  # done_flag
             "answer text",  # accumulated_text
-            {"status": "completed"},  # session_state
+            {"status": "completed", "is_final": True},  # session_state
             9,  # duration_ms
             0.0,  # cost_usd
             "sdk-fresh-after-fallback",  # sdk_session_id
+            "workflow_complete",  # terminal_reason
         )
 
     monkeypatch.setattr(runner_stream, "_drive_stream_turn", fake_drive)
@@ -727,3 +728,354 @@ async def test_orphan_detector_rejects_unrelated_process_errors(monkeypatch, _se
     assert "error" in types or "fatal_error" in types or types[-1] == "done"
     # Cleanup so the next test starts with an empty buffer.
     platform_config.clear_sdk_stderr_buffer(sid)
+
+
+# ---------------------------------------------------------------------------
+# Terminal-reason classification + invalid-marker error path
+#
+# These tests pin the contract that ``done`` events now carry a
+# ``terminal_reason`` field and that recognised-but-malformed markers
+# (retry-stable) escalate to ``event:error code=csip_invalid_marker``
+# before the ``done``. Discovered by 2026-05-23 final_report turn where
+# the model repeatedly emitted ``status=waiting_for_choice`` with no
+# ``gate=`` field and the client saw the same ambiguous "done with no
+# state" shape as a turn that produced no marker at all.
+# ---------------------------------------------------------------------------
+
+
+def _last_done(events: list[dict]) -> dict:
+    """Return the final ``done`` event's data payload from a collected
+    list. Tests assert against ``data["terminal_reason"]``."""
+    for evt in reversed(events):
+        if evt["event"] == "done":
+            return evt["data"]
+    raise AssertionError("no done event in stream")
+
+
+async def test_terminal_reason_workflow_complete(monkeypatch, _seeded_session):
+    sid = _seeded_session
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        # status=completed + is_final=True → terminal_reason=workflow_complete
+        yield "main", {"event": "state", "data": {
+            "status": "completed", "is_final": True, "stage_id": "s",
+            "gate_id": None, "user_action_required": "none",
+        }}
+        yield "main", {"event": "turn_end", "data": {
+            "done": True, "duration_ms": 1, "cost_usd": 0.0,
+            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
+            "parse_reason": None,
+        }}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    async def fake_summary(text, **kw):
+        return "clean"
+    from api.chat import summary as summary_mod
+    monkeypatch.setattr(summary_mod, "generate_clean_summary", fake_summary)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    sub = await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    events = [e async for e in sub]
+    assert _last_done(events)["terminal_reason"] == "workflow_complete"
+    assert not any(e["event"] == "error" for e in events)
+
+
+async def test_terminal_reason_awaiting_gate(monkeypatch, _seeded_session):
+    sid = _seeded_session
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        # status=waiting_for_confirmation + gate_id → awaiting_gate
+        yield "main", {"event": "state", "data": {
+            "status": "waiting_for_confirmation", "is_final": False,
+            "stage_id": "final_report", "gate_id": "gate_report",
+            "user_action_required": "confirm",
+        }}
+        yield "main", {"event": "turn_end", "data": {
+            "done": False, "duration_ms": 1, "cost_usd": 0.0,
+            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
+            "parse_reason": None,
+        }}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    sub = await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    events = [e async for e in sub]
+    assert _last_done(events)["terminal_reason"] == "awaiting_gate"
+    assert not any(e["event"] == "error" for e in events)
+
+
+async def test_terminal_reason_awaiting_user(monkeypatch, _seeded_session):
+    sid = _seeded_session
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        # user_action_required=provide_info, no gate → awaiting_user
+        yield "main", {"event": "state", "data": {
+            "status": "waiting_for_input", "is_final": False,
+            "stage_id": "requirement_clarification", "gate_id": None,
+            "user_action_required": "provide_info",
+        }}
+        yield "main", {"event": "turn_end", "data": {
+            "done": False, "duration_ms": 1, "cost_usd": 0.0,
+            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
+            "parse_reason": None,
+        }}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    sub = await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    events = [e async for e in sub]
+    assert _last_done(events)["terminal_reason"] == "awaiting_user"
+
+
+async def test_terminal_reason_auto_continuing(monkeypatch, _seeded_session):
+    sid = _seeded_session
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        # in_progress + no gate + user_action=none → auto_continuing
+        yield "main", {"event": "state", "data": {
+            "status": "in_progress", "is_final": False,
+            "stage_id": "social_deep_dive", "gate_id": None,
+            "user_action_required": "none",
+        }}
+        yield "main", {"event": "turn_end", "data": {
+            "done": False, "duration_ms": 1, "cost_usd": 0.0,
+            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
+            "parse_reason": None,
+        }}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    sub = await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    events = [e async for e in sub]
+    assert _last_done(events)["terminal_reason"] == "auto_continuing"
+
+
+async def test_terminal_reason_ambiguous_when_no_marker(monkeypatch, _seeded_session):
+    """When neither the initial pass nor the retry produces a marker
+    (parse_reason="no_marker" on both), the terminal classification
+    is the soft ``ambiguous`` — distinct from ``invalid_marker``,
+    no error event is published."""
+    sid = _seeded_session
+    call_count = {"n": 0}
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        call_count["n"] += 1
+        # Both passes: no state event, parse_reason=no_marker.
+        yield "main", {"event": "turn_end", "data": {
+            "done": False, "duration_ms": 1, "cost_usd": 0.0,
+            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
+            "parse_reason": "no_marker",
+        }}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    sub = await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    events = [e async for e in sub]
+    # Retry fired once.
+    assert call_count["n"] == 2
+    assert _last_done(events)["terminal_reason"] == "ambiguous"
+    assert not any(e["event"] == "error" for e in events)
+
+
+async def test_terminal_reason_invalid_marker_publishes_csip_error(
+    monkeypatch, _seeded_session,
+):
+    """Both passes produce malformed markers (e.g. gate status without
+    gate_id). Producer publishes ``event:error code=csip_invalid_marker``
+    BEFORE the ``done`` event so backend translator can short-circuit
+    cleanly. ``done.terminal_reason`` is ``invalid_marker``.
+
+    Models retry-stable malformed markers seen on 2026-05-23 final_report
+    turn req=e7c3052c — both passes emitted ``status=waiting_for_choice``
+    without ``gate=``."""
+    sid = _seeded_session
+    call_count = {"n": 0}
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        call_count["n"] += 1
+        # No state event because parse_state_with_reason returned
+        # (None, "gate_status_without_gate_id") — but parse_reason
+        # propagates via turn_end so drive can classify.
+        yield "main", {"event": "turn_end", "data": {
+            "done": False, "duration_ms": 1, "cost_usd": 0.0,
+            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
+            "parse_reason": "gate_status_without_gate_id",
+        }}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    sub = await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    events = [e async for e in sub]
+    # Retry fired.
+    assert call_count["n"] == 2
+
+    # Error event published with the expected code, BEFORE done.
+    error_events = [e for e in events if e["event"] == "error"]
+    assert len(error_events) == 1
+    assert error_events[0]["data"]["code"] == "csip_invalid_marker"
+    error_idx = events.index(error_events[0])
+    done_idx = next(i for i, e in enumerate(events) if e["event"] == "done")
+    assert error_idx < done_idx
+
+    # done.terminal_reason carries the classification too — clients that
+    # ignore the error event (e.g. raw inspection) still see the tag.
+    assert _last_done(events)["terminal_reason"] == "invalid_marker"
+
+
+async def test_terminal_reason_invalid_marker_recovers_on_retry(
+    monkeypatch, _seeded_session,
+):
+    """First pass is malformed, retry produces a clean marker. The clean
+    marker wins — terminal_reason classifies from the recovered state,
+    no error event is published. This is the recovery path that retry
+    is designed for; without it the existence of the retry would be a
+    no-op for the new error path."""
+    sid = _seeded_session
+    call_count = {"n": 0}
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            # First pass malformed.
+            yield "main", {"event": "turn_end", "data": {
+                "done": False, "duration_ms": 1, "cost_usd": 0.0,
+                "sdk_session_id": "sdk-seed", "skill_loaded": False,
+                "turn_id": "t1", "parse_reason": "invalid_status",
+            }}
+        else:
+            # Retry produces clean marker; state event tells drive
+            # ``csip_logged = True`` and the parse_reason on turn_end
+            # is None.
+            yield "main", {"event": "state", "data": {
+                "status": "in_progress", "is_final": False,
+                "stage_id": "s", "gate_id": None,
+                "user_action_required": "none",
+            }}
+            yield "main", {"event": "turn_end", "data": {
+                "done": False, "duration_ms": 1, "cost_usd": 0.0,
+                "sdk_session_id": "sdk-seed", "skill_loaded": False,
+                "turn_id": "t2", "parse_reason": None,
+            }}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    sub = await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    events = [e async for e in sub]
+    assert call_count["n"] == 2
+    # Recovery path — clean state, no csip_invalid_marker error.
+    assert not any(
+        e["event"] == "error" and e["data"].get("code") == "csip_invalid_marker"
+        for e in events
+    )
+    # Retry's state had no gate / user_action=none / in_progress → auto_continuing.
+    assert _last_done(events)["terminal_reason"] == "auto_continuing"
+
+
+def test_classify_terminal_reason_unit_cases():
+    """Direct unit coverage of the classifier — covers branches the
+    end-to-end producer tests above exercise indirectly. Keep the two
+    tiers in sync: if a branch is added here, add an end-to-end test
+    that exercises it through the producer."""
+    classify = runner_stream._classify_terminal_reason
+
+    # None state, no invalid marker seen → ambiguous (truly missing)
+    assert classify(None, False) == "ambiguous"
+    # None state, but we saw a malformed marker → invalid_marker
+    assert classify(None, True) == "invalid_marker"
+    # ``unstructured`` is the post-default_state sentinel; same as None.
+    assert classify({"status": "unstructured"}, False) == "ambiguous"
+    assert classify({"status": "unstructured"}, True) == "invalid_marker"
+    # is_final beats everything else.
+    assert classify({
+        "status": "completed", "is_final": True,
+        "gate_id": "g", "user_action_required": "confirm",
+    }, False) == "workflow_complete"
+    # gate beats user_action.
+    assert classify({
+        "status": "waiting_for_confirmation", "is_final": False,
+        "gate_id": "g", "user_action_required": "confirm",
+    }, False) == "awaiting_gate"
+    # user_action without gate.
+    assert classify({
+        "status": "waiting_for_input", "is_final": False,
+        "gate_id": None, "user_action_required": "provide_info",
+    }, False) == "awaiting_user"
+    # in_progress, clean.
+    assert classify({
+        "status": "in_progress", "is_final": False,
+        "gate_id": None, "user_action_required": "none",
+    }, False) == "auto_continuing"
+    # ``user_action_required = None`` is treated as "none" for auto-continue.
+    assert classify({
+        "status": "in_progress", "is_final": False,
+        "gate_id": None, "user_action_required": None,
+    }, False) == "auto_continuing"

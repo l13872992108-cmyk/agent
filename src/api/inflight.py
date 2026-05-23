@@ -120,6 +120,7 @@ def reset_for_tests() -> None:
     _inflight.clear()
     _inflight_streams.clear()
     _thinking_channels.clear()
+    _thinking_channel_ready.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -195,14 +196,59 @@ def get_stream(session_id: str) -> InFlightStreamTurn | None:
 
 _thinking_channels: dict[str, object] = {}
 
+# Per-session ``asyncio.Event`` set by ``register_thinking_channel``. Lets
+# ``await_thinking_channel`` block until the registration races complete
+# without spin-polling. Cleared in ``unregister_thinking_channel`` so a
+# subsequent turn starts with a fresh signal.
+_thinking_channel_ready: dict[str, asyncio.Event] = {}
+
 
 def register_thinking_channel(session_id: str, channel: object) -> None:
     _thinking_channels[session_id] = channel
+    evt = _thinking_channel_ready.get(session_id)
+    if evt is None:
+        evt = asyncio.Event()
+        _thinking_channel_ready[session_id] = evt
+    evt.set()
 
 
 def unregister_thinking_channel(session_id: str) -> None:
     _thinking_channels.pop(session_id, None)
+    _thinking_channel_ready.pop(session_id, None)
 
 
 def get_thinking_channel(session_id: str) -> object | None:
+    return _thinking_channels.get(session_id)
+
+
+async def await_thinking_channel(
+    session_id: str, *, timeout: float,
+) -> object | None:
+    """Return the registered channel, blocking up to ``timeout`` seconds.
+
+    Closes the unavoidable race between two concurrent client requests:
+    ``POST /chat/stream`` registers the channel inside its handler before
+    returning, but ``GET /thinking/stream`` from the same caller can hit
+    the platform first (the caller spawns both tasks on the same event-
+    loop tick). Without this, the GET sees ``None`` and 404s; the caller
+    then retries up to 20 times at 0.5s each — noisy log + measurable
+    first-thinking latency.
+
+    Fast path: channel already registered → return immediately. Otherwise
+    wait on the ``asyncio.Event`` set by ``register_thinking_channel`` up
+    to ``timeout``. Returns ``None`` on timeout so the caller still emits
+    a clean 404 for genuinely-absent turns (the legitimate "no in-flight"
+    case).
+    """
+    ch = _thinking_channels.get(session_id)
+    if ch is not None:
+        return ch
+    evt = _thinking_channel_ready.get(session_id)
+    if evt is None:
+        evt = asyncio.Event()
+        _thinking_channel_ready[session_id] = evt
+    try:
+        await asyncio.wait_for(evt.wait(), timeout=timeout)
+    except asyncio.TimeoutError:
+        return None
     return _thinking_channels.get(session_id)

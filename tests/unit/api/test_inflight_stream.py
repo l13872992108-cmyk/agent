@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from api import inflight
@@ -73,3 +75,73 @@ async def test_reset_for_tests_clears_streams_and_thinking_channels():
     inflight.reset_for_tests()
     assert inflight.get_stream("sess-r") is None
     assert inflight.get_thinking_channel("sess-r") is None
+
+
+# ---------------------------------------------------------------------------
+# await_thinking_channel — bridges the POST /chat/stream + GET /thinking/stream
+# race so callers don't need 20× retry loops on attempt-1 404s. Tests pin the
+# two behavioural axes: (a) fast-path when already registered, (b) wakes on
+# register before timeout, (c) returns None past timeout without registration.
+# ---------------------------------------------------------------------------
+
+
+async def test_await_thinking_channel_fast_path_when_already_registered():
+    """Channel already registered → return immediately without sleeping.
+    Pins the no-op cost on every successful caller (currently all of
+    them after the race is bridged)."""
+    ch = EventChannel()
+    inflight.register_thinking_channel("sess-fast", ch)
+    got = await inflight.await_thinking_channel("sess-fast", timeout=0.1)
+    assert got is ch
+
+
+async def test_await_thinking_channel_wakes_when_register_arrives_mid_wait():
+    """Reproduces the production race: GET hits before POST registers
+    the channel. ``await_thinking_channel`` should block on the event
+    until ``register_thinking_channel`` is called, then return the
+    channel — no 404, no retry loop."""
+    ch = EventChannel()
+
+    async def _register_late():
+        # Simulate the POST handler racing in slightly after the GET.
+        await asyncio.sleep(0.05)
+        inflight.register_thinking_channel("sess-race", ch)
+
+    asyncio.create_task(_register_late())
+    got = await inflight.await_thinking_channel("sess-race", timeout=1.0)
+    assert got is ch
+
+
+async def test_await_thinking_channel_returns_none_past_timeout():
+    """Genuinely no in-flight turn → caller times out cleanly so the
+    endpoint can still emit a 404. Don't hang forever on a session that
+    will never be registered."""
+    got = await inflight.await_thinking_channel("sess-absent", timeout=0.05)
+    assert got is None
+
+
+async def test_await_thinking_channel_resets_between_turns():
+    """Lifecycle pin: after ``unregister_thinking_channel``, a subsequent
+    ``await_thinking_channel`` for the same session id starts fresh —
+    the previous turn's event signal is not reused, and the new wait
+    blocks on a new event. Prevents "second turn auto-succeeds because
+    first turn's event is still set" bug."""
+    ch1 = EventChannel()
+    inflight.register_thinking_channel("sess-cycle", ch1)
+    assert await inflight.await_thinking_channel("sess-cycle", timeout=0.1) is ch1
+    inflight.unregister_thinking_channel("sess-cycle")
+
+    # Now: no channel, no event. await should time out cleanly.
+    got = await inflight.await_thinking_channel("sess-cycle", timeout=0.05)
+    assert got is None
+
+    # And a fresh register should still wake a fresh await.
+    ch2 = EventChannel()
+
+    async def _re_register():
+        await asyncio.sleep(0.02)
+        inflight.register_thinking_channel("sess-cycle", ch2)
+
+    asyncio.create_task(_re_register())
+    got = await inflight.await_thinking_channel("sess-cycle", timeout=0.5)
+    assert got is ch2

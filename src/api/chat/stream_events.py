@@ -33,7 +33,7 @@ import asyncio
 import datetime
 import os
 import uuid
-from typing import AsyncIterator
+from typing import AsyncIterator, Optional
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -64,7 +64,7 @@ from _request_usage import record_llm_turn
 
 from ..csip import StageCatalog
 from ._usage import log_turn_usage
-from .marker import default_state, parse_state, strip_markers
+from .marker import default_state, parse_state_with_reason, strip_markers
 from .tool_progress import summarize_tool
 
 logger = get_logger(__name__)
@@ -393,8 +393,16 @@ async def stream_turn(
 
     # End of stream — resolve marker on the held last text block.
     state = default_state()
+    # ``parse_reason`` is None on success, ``"no_marker"`` when the model
+    # emitted nothing parseable, or one of the malformed-marker tags
+    # (``invalid_status`` / ``invalid_user_action`` /
+    # ``gate_status_without_gate_id``). The producer reads this off the
+    # ``turn_end`` event to decide whether to emit a hard
+    # ``csip_invalid_marker`` error (malformed) vs the soft
+    # ``terminal_reason=ambiguous`` path (truly absent marker).
+    parse_reason: Optional[str] = "no_marker"
     if pending_text is not None:
-        parsed = parse_state(pending_text, catalog)
+        parsed, parse_reason = parse_state_with_reason(pending_text, catalog)
         if parsed is not None:
             state = parsed
             # Mirror chat/turn.py: tag subsequent tool calls with this
@@ -453,5 +461,14 @@ async def stream_turn(
             "sdk_session_id": sdk_session_id,
             "skill_loaded": skill_loaded,
             "api_error_status": api_error_status,
+            # ``parse_reason`` is the platform-internal classification of how
+            # the marker resolved this turn: ``None`` on success,
+            # ``"no_marker"`` when none was emitted, or one of the malformed
+            # tags. Consumed by ``_drive_stream_turn`` to decide whether the
+            # turn ends as a hard ``csip_invalid_marker`` error vs the soft
+            # ``terminal_reason=ambiguous`` done. Field is internal to the
+            # platform↔producer hop; the public ``done`` event carries the
+            # client-facing ``terminal_reason`` instead.
+            "parse_reason": parse_reason,
         },
     }

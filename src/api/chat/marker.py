@@ -7,13 +7,26 @@ here is deterministic and easy to unit test in isolation.
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Literal, Optional, Tuple
 
 from _logging import get_logger
 
 from ..csip import ALLOWED_STATUSES, ALLOWED_USER_ACTIONS, GATE_STATUSES, StageCatalog
 
 logger = get_logger(__name__)
+
+# Distinguishable parse outcomes. ``None`` (success) and ``"no_marker"``
+# (model emitted no marker at all) are the two states callers previously
+# could not tell apart from ``parse_state``'s ``None`` return — collapsing
+# them caused malformed markers to be reported to clients as identical to
+# "completely missing", which hides the distinct "model is confused about
+# the protocol shape" failure mode behind the generic ambiguous path.
+ParseReason = Literal[
+    "no_marker",
+    "invalid_status",
+    "invalid_user_action",
+    "gate_status_without_gate_id",
+]
 
 # ``gate`` capture uses ``\S*`` (not ``\S+``) so the regex also matches the
 # malformed-but-common shape ``gate=`` (empty value) that some models emit
@@ -39,15 +52,33 @@ def strip_markers(text: str) -> str:
     return STATE_MARKER_RE.sub("", text).strip()
 
 
-def parse_state(text: str, catalog: StageCatalog) -> Optional[dict]:
-    """Extract the trailing marker and shape it into a session_state dict.
+def parse_state_with_reason(
+    text: str, catalog: StageCatalog,
+) -> Tuple[Optional[dict], Optional[ParseReason]]:
+    """Like :func:`parse_state` but also returns the failure reason.
 
-    Returns None when the marker is absent OR fails vocabulary / gate validation
-    (caller treats both as ``unstructured``).
+    Reason vocabulary:
+
+    - ``None`` — success, ``state`` is populated.
+    - ``"no_marker"`` — regex found nothing. The model wrote no marker.
+    - ``"invalid_status"`` — marker present but ``status=`` value outside
+      ``ALLOWED_STATUSES``.
+    - ``"invalid_user_action"`` — marker present but ``user_action=`` value
+      outside ``ALLOWED_USER_ACTIONS``.
+    - ``"gate_status_without_gate_id"`` — marker present with a gate-shaped
+      ``status`` (``waiting_for_*``) but no ``gate=<id>`` (or empty value),
+      and the entry-clarification backfill didn't apply.
+
+    Callers that only need the state can use :func:`parse_state`; the
+    streaming producer uses this richer form to classify a turn's
+    terminal state — a malformed-but-recognisable marker becomes a hard
+    ``csip_invalid_marker`` error event rather than collapsing into the
+    ambiguous ``no marker`` path, so clients can distinguish "model
+    refused to emit a marker" from "model tried but got the shape wrong".
     """
     match = find_last_marker(text)
     if match is None:
-        return None
+        return None, "no_marker"
 
     stage_id, status, user_action, gate_id = match.groups()
     # Normalise empty ``gate=`` capture (see regex comment) to ``None`` so
@@ -67,13 +98,13 @@ def parse_state(text: str, catalog: StageCatalog) -> Optional[dict]:
         gate_id = catalog.declared_gate_for_stage(stage_id)
     if status not in ALLOWED_STATUSES:
         logger.warning("[csip-marker] invalid status=%s", status)
-        return None
+        return None, "invalid_status"
     if user_action not in ALLOWED_USER_ACTIONS:
         logger.warning("[csip-marker] invalid user_action=%s", user_action)
-        return None
+        return None, "invalid_user_action"
     if status in GATE_STATUSES and not gate_id:
         logger.warning("[csip-marker] gate status=%s without gate_id", status)
-        return None
+        return None, "gate_status_without_gate_id"
 
     return {
         "stage_id": stage_id,
@@ -85,7 +116,19 @@ def parse_state(text: str, catalog: StageCatalog) -> Optional[dict]:
         "blocking_reason": None,
         "summary": None,
         "is_final": status == "completed",
-    }
+    }, None
+
+
+def parse_state(text: str, catalog: StageCatalog) -> Optional[dict]:
+    """Extract the trailing marker and shape it into a session_state dict.
+
+    Returns None when the marker is absent OR fails vocabulary / gate validation
+    (caller treats both as ``unstructured``). Thin wrapper kept for the batch
+    path; streaming uses :func:`parse_state_with_reason` to distinguish
+    "no marker" from "malformed marker".
+    """
+    state, _reason = parse_state_with_reason(text, catalog)
+    return state
 
 
 def default_state() -> dict:
