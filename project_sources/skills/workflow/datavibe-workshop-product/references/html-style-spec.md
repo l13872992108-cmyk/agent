@@ -1,9 +1,9 @@
 # Datavibe HTML 风格规范（锁定 · 唯一来源）
 
-> **唯一真源：`datavibe-research-orchestrator/references/html-style-spec.md`。**
-> 本规范在每个 `datavibe-workshop-*/references/` 下都有一份**同步副本**，供各 skill 独立运行时自包含使用。
-> **修改时只改主文件（orchestrator 版），改后同步覆盖所有副本；任何副本一律以主文件为准，不单独改。**
-> 同步用 orchestrator 的 `scripts/sync-style-spec.sh`（一键把主文件覆盖到所有副本）。
+> **唯一真源（canonical）：`project_sources/skills/_shared/datavibe/html-style-spec.md`。**
+> 本规范在每个 datavibe skill 的 `references/` 下都有一份**生成副本**，供各 skill 独立运行时自包含使用（平台按整目录 symlink skill，副本必须各自物理存在）。
+> **只改 canonical；改后跑 `_shared/datavibe/sync-style-spec.sh` 把它覆盖到所有副本。任何副本一律以 canonical 为准，不单独改。**
+> `tests/unit/test_skill_shared_assets.py` 校验所有副本与 canonical 字节一致，漂移即 CI 失败。
 
 本 suite 所有 HTML 交付物**必须**套用本规范，输出才能每次一致。适用范围：
 

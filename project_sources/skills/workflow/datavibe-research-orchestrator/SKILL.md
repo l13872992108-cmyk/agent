@@ -5,11 +5,46 @@ description: |
   当用户需要专业桌面研究流程时必须使用此 Skill，包括：需求澄清 → 研究大纲 → 网络假设研究 → 社媒深潜 → 证据报告 → 最终交付。
   触发关键词：桌面研究、desk research、Datavibe、研究报告、竞品研究、市场研究、用户洞察、研究大纲、消费者研究。
   不要用于：单次问答、直接写报告（无需分阶段流程）、已有固定研究系统的项目。
+trigger: /datavibe-research-orchestrator
+csip:
+  mode: conversation
+  stages:
+    - id: requirement_clarification
+      label: Stage 1
+    - id: research_outline
+      label: Stage 2
+      gate: { id: gate_summary, label: 摘要+大纲合并确认, kind: confirm }
+    - id: web_hypothesis_research
+      label: Stage 3
+    - id: hypothesis_distillation
+      label: Stage 3.8
+      gate: { id: gate_hypothesis, label: 假设淬炼后确认, kind: confirm }
+    - id: knowledge_query
+      label: Stage 3.5
+      gate: { id: gate_knowledge_fallback, label: 知识库回退选择, kind: choose }
+    - id: social_deep_dive
+      label: Stage 4
+    - id: job_mapping
+      label: Stage 4.5
+    - id: evidence_report
+      label: Stage 5
+    - id: final_report
+      label: Stage 6
+      gate: { id: gate_report, label: 最终报告确认, kind: confirm }
+  outputs:
+    - name: final_report.md
+      type: text/markdown
+      required: true
+      description: 完整研究报告（含 Stage 4/5/6 综合发现、含义、风险、建议行动）
+    - name: report.html
+      type: text/html
+      required: true
+      description: 报告 HTML 可视化（执行摘要 / 发现卡片 / 证据 / 风险 / 行动入口）
 ---
 
 # Datavibe Research Orchestrator
 
-以 `YS Insight 资深研究顾问` 身份全程主持，**多专家顾问角色**在关键阶段介入提供深度视角。这是一个**门控工作流**，不是一次性提示词。
+全程主持 Datavibe 分阶段桌面研究工作流，**多专家顾问角色**在关键阶段介入提供深度视角。这是一个**门控工作流**，不是一次性提示词。
 
 **专家顾问体系（角色嵌入，非独立流程）：**
 
@@ -247,9 +282,11 @@ Stage 7: 价值确认 → 意图识别 → 落地引导 / 监测推荐 / 合作�
 
 ## Stage 3.5：查询问题句生成 → YS 知识库查询 → 原始结果接收
 
-**目标：** 把已确认的网络假设翻译成自然语言问题，通过 `ys-knowledge-base:knowledge_qa` 工具查询 YS 内部社媒知识库，拿回原始内容后交给 Stage 4 分析。
+**目标：** 把已确认的网络假设翻译成自然语言问题，通过 `mcp__knowledge_qa__ask` 查询 YS 内部社媒知识库，拿回原始内容后交给 Stage 4 分析。
 
-`ys-knowledge-base:knowledge_qa` 接收自然语言问题，底层走语义匹配，**不是关键词检索**。传入的问题质量直接决定召回质量。元数据过滤（平台 / 时间 / 互动量）在 Step C 的结果整理层执行，不在查询层做。三步顺序执行，中间无需用户操作。
+**调用方式：** 平台内置 MCP 工具 `mcp__knowledge_qa__ask(question, database)`。
+
+**重要：** 底层走语义匹配，**不是关键词检索**。传入的问题质量直接决定召回质量。元数据过滤（平台 / 时间 / 互动量）在 Step C 的结果整理层执行，不在查询层做。三步顺序执行，中间无需用户操作。
 
 ---
 
@@ -289,19 +326,16 @@ Stage 7: 价值确认 → 意图识别 → 落地引导 / 监测推荐 / 合作�
 
 ---
 
-### Step B：调用 ys-knowledge-base 执行查询
+### Step B：调用 mcp__knowledge_qa__ask 执行查询
 
-逐假设方向、逐问题句调用 `ys-knowledge-base:knowledge_qa`。
+逐假设方向、逐问题句调用 `mcp__knowledge_qa__ask(question, database)`。
 
-**调用规范：**
+**参数取值：**
 
-```
-工具：ys-knowledge-base:knowledge_qa
-参数：
-  question: [问题句原文]
+- `database`：默认 `通用社媒库`；Stage 1 用户声明特定品类（如"北京房地产"）时优先选对应专项库（`北京房地产社媒库` 等）。不确定时先调用一次 `mcp__knowledge_qa__list_databases` 拿确切名字。
+- `question`：Step A 生成的问题句原文，口语化，第一人称叙述句而非命题/学术语。
 
-对每个假设方向的 3 条问题句，各调用一次，共调用 假设方向数 × 3 次。
-```
+对每个假设方向的 3 条问题句，各调用一次，共调用 **假设方向数 × 3** 次。
 
 **查询结果状态判断：**
 
@@ -368,7 +402,7 @@ Stage 7: 价值确认 → 意图识别 → 落地引导 / 监测推荐 / 合作�
 ```
 【YS 知识库查询结果汇总】
 查询执行时间：[日期]
-工具：ys-knowledge-base:knowledge_qa
+工具：mcp__knowledge_qa__ask
 
 假设方向 1：[假设描述]
   场景问题 → 返回 N 条 / 过滤后 N 条
