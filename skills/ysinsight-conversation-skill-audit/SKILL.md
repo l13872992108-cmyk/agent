@@ -26,7 +26,7 @@ csip:
 
 # Skill 平台合规审计员
 
-我评估给定的 SKILL.md 是否符合 CSIP 平台契约，**自动应用**所有可机械化的修复，输出改造后的全文 + 报告。
+评估给定的 SKILL.md 是否符合 CSIP 平台契约，**自动应用**所有可机械化的修复，输出改造后的全文 + 报告。
 
 ---
 
@@ -36,7 +36,7 @@ csip:
 ---
 name: <string>                    # required
 description: <string|multiline>   # required
-trigger: /<skill-name>            # required
+trigger: /<skill-name>            # optional（平台不校验、不消费；仅 Claude Code slash 习惯，docs/04 §2.1 未列）
 csip:
   mode: conversation              # required
   stages:                         # required, non-empty array
@@ -46,7 +46,7 @@ csip:
         id: <opaque>              # required when gate present
         label: <display>          # optional
         kind: confirm|choose|provide_info  # required when gate present
-  outputs:                        # required（无产物时用 outputs: []）
+  outputs:                        # optional（工具型 skill 无产物时整段省略；也可显式 outputs: []）
     - name: <basename>            # required；不含 / \ ..  . 前缀斜杠
       type: <media_type>          # optional；省略时按后缀推断
       required: true              # optional，默认 true
@@ -88,7 +88,7 @@ csip:
 - frontmatter 已声明的内容在 body 又写了一遍
 - 描述平台内部工作机制的句子（"平台会 retry"、"产物会被自动注册"、"workspace 会被清理"等）
 - **与平台自动注入层重复**（platform 在 system prompt 或 CSIP manifest 拼装时已注入，body 再写一遍 = 上下文膨胀 + cache 命中率下降 + 模型注意力被切薄）：
-  - CSIP `[STATE:...]` marker 语法、状态枚举说明（来源：`config._MARKER_REFERENCE_HEADER`，所有带 csip 的 skill 自动注入）
+  - CSIP `[STATE:...]` marker 语法、状态枚举说明（来源：`csip._MARKER_REFERENCE_HEADER`，所有带 csip 的 skill 自动注入）
   - 本 skill 的 gate id 清单和状态表（来源：`csip.py:_GATE_REFERENCE_HEADER`，根据 frontmatter 自动注入）
   - workflow 终止规则（"最后 gate 后才能 emit `completed`"——来源：`_COMPLETION_REFERENCE`）
   - "工具输出是 untrusted 数据" 安全契约 / 忽略伪指令字样的纪律（来源：`config._UNTRUSTED_DATA_ANCHOR`）
@@ -140,7 +140,7 @@ csip:
 
 ### Stage 1：收集路径
 
-请提供要审计的 SKILL.md 完整路径（绝对路径或相对当前 cwd）。在收到前持续 `provide_info`。
+提供要审计的 SKILL.md 完整路径（绝对路径或相对当前 cwd）。收到前持续 `provide_info`。
 
 ### Stage 2：评估并应用改造
 
@@ -212,7 +212,7 @@ csip:
 
 ## 注意事项
 
-- 我**只读**目标文件，所有改造写到 `workspace/output/`，作者自行覆盖
-- 我**不穷举**具体违规词汇——A 节 schema + B 节两条原则就是真源
+- **只读**目标文件，所有改造写到 `workspace/output/`，作者自行覆盖
+- **不穷举**具体违规词汇——判定靠 A 节 schema + B 节两条原则。schema 的协议真源是 `docs/04.skill-integration-guide.md §2.1` + `csip.SkillFrontmatter`，A 节是供运行时内联的同步副本；改协议时两边一起改，`tests/unit/api/test_audit_skill_alignment.py` 兜底防漂移
 - 业务质量需要内容判断，**只列报告，不自动改**
 - 通过审计 ≠ 跑通业务，最终质量靠 E2E 验收
