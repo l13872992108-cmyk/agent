@@ -183,13 +183,16 @@ C. 直接询问是否深研：推送后立即提问「是否启动深研？」
 
 ### Step 1：执行知识库查询，生成当前快照
 
-对每条监测问题句调用 `ys-knowledge-base:knowledge_qa`，收集结果。
+对每条监测问题句调用 `mcp__knowledge_qa__ask(question, database)`，收集结果。
 
 **查询规范：**
 ```
-工具：ys-knowledge-base:knowledge_qa
-参数：question: [监测问题句原文]
-每条问题句独立查询，结果与问题句绑定存储
+工具：mcp__knowledge_qa__ask
+参数：
+  question: [监测问题句原文]
+  database: 与设定议题对应的库（不确定库名时先调用 mcp__knowledge_qa__list_databases）
+merge-over-split：同一议题的多个角度揉进一句、一次调用（`ask` 慢且单独计费）；
+只有「彼此真正不相关」的监测议题才分开调用。结果与各自议题绑定存储。
 ```
 
 **查询失败处理：**

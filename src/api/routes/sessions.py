@@ -164,7 +164,18 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         set_session(session_id)
         log.info("[interrupt-recv] session=%s", session_id)
         t0 = time.monotonic()
-        if sessions_mod.get(session_id) is None:
+        # An in-flight turn may have no persisted session row yet —
+        # ``run_skill`` upserts only at turn-done, so the FIRST turn (exactly
+        # when "click stop" matters) has nothing in the session store. Gate on
+        # the inflight registry too: 404 only when there is neither a known
+        # session NOR an in-flight turn/stream to cancel. Without this, the
+        # interrupt endpoint 404s the very case it exists for.
+        known = sessions_mod.get(session_id) is not None
+        in_flight = (
+            inflight.get(session_id) is not None
+            or inflight.get_stream(session_id) is not None
+        )
+        if not known and not in_flight:
             log.info(
                 "[interrupt-reject] session=%s reason=not_found duration_ms=%d",
                 session_id, int((time.monotonic() - t0) * 1000),

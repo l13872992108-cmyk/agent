@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from api import inflight
 from api import runner
 from api import sessions as sessions_mod
 
@@ -201,6 +202,38 @@ def test_chat_passes_session_id_through(client, monkeypatch):
     )
     assert resp.status_code == 200
     assert resp.json()["session_id"] == "abcd1234"
+
+
+def test_interrupt_allows_inflight_session_without_persisted_row(client, monkeypatch):
+    """First-turn interrupt: the session row isn't upserted until turn-done, but
+    an inflight turn IS registered — must NOT 404, must reach interrupt_turn.
+    Regression: the endpoint used to gate on the session store only."""
+    monkeypatch.setattr(sessions_mod, "get", lambda sid: None)      # not persisted yet
+    monkeypatch.setattr(inflight, "get", lambda sid: object())      # in-flight turn present
+    monkeypatch.setattr(inflight, "get_stream", lambda sid: None)
+    monkeypatch.setattr(
+        runner, "interrupt_turn",
+        AsyncMock(return_value={"client_interrupted": True, "task_cancelled": True}),
+    )
+    resp = client.post("/api/v1/sessions/run-x/interrupt")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["client_interrupted"] is True
+    assert body["task_cancelled"] is True
+
+
+def test_interrupt_404_when_neither_session_nor_inflight(client, monkeypatch):
+    """Truly unknown session with nothing in-flight → 404 (interrupt_turn not called)."""
+    monkeypatch.setattr(sessions_mod, "get", lambda sid: None)
+    monkeypatch.setattr(inflight, "get", lambda sid: None)
+    monkeypatch.setattr(inflight, "get_stream", lambda sid: None)
+
+    async def _boom(sid):
+        raise AssertionError("interrupt_turn must not run when nothing to interrupt")
+
+    monkeypatch.setattr(runner, "interrupt_turn", _boom)
+    resp = client.post("/api/v1/sessions/ghost/interrupt")
+    assert resp.status_code == 404
 
 
 # ---------------------------------------------------------------------------

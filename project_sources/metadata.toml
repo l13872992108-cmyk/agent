@@ -22,6 +22,11 @@ mcp_servers = ["online", "knowledge_qa"]
 [project.datavibe_v2]
 name = "datavibe_v2"
 claude = "claude/conversation.md"
+# Datavibe 套件（产品周期性重新交付，原始快照见 skills/_upstream/datavibe/）：
+#   入口 CSIP 工作流 = datavibe-research-orchestrator（带 csip 块）
+#   子流程（csip-less，由 orchestrator 会话内调用，不单独跑）=
+#     5 × datavibe-workshop-*（Stage 7 赋能）+ datavibe-opportunity-monitor（系统触发监测）
+# 按套件聚在 workflow/，不按 csip 与否拆目录（见 _upstream/datavibe/CHANGELOG.md 2026-05-25）。
 skills = [
     "skills/workflow/datavibe-research-orchestrator",
     "skills/workflow/datavibe-opportunity-monitor",

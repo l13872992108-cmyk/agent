@@ -33,13 +33,17 @@ load_dotenv(_SRC.parent / ".env")
 
 from security import init_audit_logging  # noqa: E402  (after sys.path setup)
 
+import _load_metrics  # noqa: E402
+from . import inflight  # noqa: E402
 from . import sessions  # noqa: E402
 from _logging import configure_logging_from_env, get_logger  # noqa: E402
 from .middleware import (  # noqa: E402
+    API_GLOBAL_CONCURRENCY,
     API_MAX_BODY_BYTES,
     BodySizeLimitMiddleware,
     GlobalConcurrencyMiddleware,
     RequestIDMiddleware,
+    inflight_count,
 )
 from .storage.cleanup import cleanup_expired_results  # noqa: E402
 from .routes import register_routes  # noqa: E402
@@ -195,6 +199,43 @@ async def _periodic_pool_evict() -> None:
             log.warning("[pool] periodic evict failed: %s", exc)
 
 
+_LOAD_SNAPSHOT_INTERVAL_S = int(os.getenv("LOAD_SNAPSHOT_INTERVAL_S", "60"))
+
+
+async def _periodic_load_snapshot() -> None:
+    """Emit one ``[load-snapshot]`` line (+ per-skill lines) every interval.
+
+    This is the capacity-planning counterpart to the per-request ``[request-
+    summary]`` lines: it samples the live gauges (HTTP in-flight, SDK client
+    pool, in-flight turns/streams, KB/search concurrency) plus the window's
+    peaks + throughput so ``grep '\\[load-snapshot\\]' agent.log`` reveals the
+    load trajectory and how close it ran to the caps.
+
+    Single-process design means these module-level counters are the whole
+    machine's load. The external gauges are read here and passed in so
+    ``_load_metrics`` stays free of a reverse import on the api package; the
+    snapshot is built without an ``await`` so no task interleaves mid-sample.
+    """
+    from .runner import pool
+    while True:
+        await asyncio.sleep(_LOAD_SNAPSHOT_INTERVAL_S)
+        try:
+            pstats = pool.pool_stats()
+            _load_metrics.build_and_log_snapshot(
+                log,
+                window_s=_LOAD_SNAPSHOT_INTERVAL_S,
+                http_current=inflight_count(),
+                http_cap=API_GLOBAL_CONCURRENCY,
+                pool_size=pstats["size"],
+                pool_in_use=pstats["in_use"],
+                pool_sessions=pstats["session_ids"],
+                turn_sessions=inflight.stats()["session_ids"],
+                stream_sessions=inflight.stream_stats()["session_ids"],
+            )
+        except Exception as exc:
+            log.warning("[load-snapshot] failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from generate_projects import LambdaConfirmator, regenerate_all
@@ -236,12 +277,13 @@ async def lifespan(app: FastAPI):
 
     cleanup_task = asyncio.create_task(_periodic_cleanup())
     pool_evict_task = asyncio.create_task(_periodic_pool_evict())
+    load_snapshot_task = asyncio.create_task(_periodic_load_snapshot())
     try:
         yield
     finally:
-        for task in (cleanup_task, pool_evict_task):
+        for task in (cleanup_task, pool_evict_task, load_snapshot_task):
             task.cancel()
-        for task in (cleanup_task, pool_evict_task):
+        for task in (cleanup_task, pool_evict_task, load_snapshot_task):
             try:
                 await task
             except asyncio.CancelledError:

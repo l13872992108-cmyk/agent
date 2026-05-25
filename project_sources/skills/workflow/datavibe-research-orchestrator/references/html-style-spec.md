@@ -1,8 +1,8 @@
 # Datavibe HTML 风格规范（锁定 · 唯一来源）
 
 > **唯一真源（canonical）：`project_sources/skills/_shared/datavibe/html-style-spec.md`。**
-> 本规范在每个 datavibe skill 的 `references/` 下都有一份**生成副本**，供各 skill 独立运行时自包含使用（平台按整目录 symlink skill，副本必须各自物理存在）。
-> **只改 canonical；改后跑 `_shared/datavibe/sync-style-spec.sh` 把它覆盖到所有副本。任何副本一律以 canonical 为准，不单独改。**
+> 本规范在每个 datavibe skill 的 `references/` 下都有一份**同步副本**，供各 skill 独立运行时自包含使用。
+> **修改时只改 canonical，改后跑 `project_sources/skills/_shared/datavibe/sync-style-spec.sh` 同步覆盖所有副本；任何副本一律以 canonical 为准，不单独改。**
 > `tests/unit/test_skill_shared_assets.py` 校验所有副本与 canonical 字节一致，漂移即 CI 失败。
 
 本 suite 所有 HTML 交付物**必须**套用本规范，输出才能每次一致。适用范围：
@@ -73,11 +73,11 @@
 *{box-sizing:border-box;}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font-sans);font-size:16px;line-height:1.75;-webkit-font-smoothing:antialiased;}
 .ds-report{max-width:var(--maxw);margin:0 auto;padding:var(--sp-5) var(--sp-3);}
-h1,h2,h3{font-family:var(--font-serif);color:var(--ink);font-weight:600;line-height:1.3;}
+h1,h2,h3{font-family:var(--font-serif);color:var(--ink);font-weight:600;line-height:1.3;text-wrap:balance;}
 h1{font-size:2.4rem;margin:0 0 var(--sp-2);}
 h2{font-size:1.6rem;margin:var(--sp-4) 0 var(--sp-2);}
 h3{font-size:1.2rem;margin:var(--sp-3) 0 var(--sp-1);}
-p{margin:0 0 var(--sp-2);}
+p{margin:0 0 var(--sp-2);text-wrap:pretty;}
 a{color:var(--primary);}
 .ds-kicker{font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint);margin-bottom:var(--sp-1);}
 /* 封面 + 执行摘要 */
@@ -91,7 +91,10 @@ a{color:var(--primary);}
 /* 卡片 */
 .ds-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:var(--sp-2);}
 .ds-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:var(--sp-3);}
-.ds-card--lead{border-left:4px solid var(--primary);}
+/* 卡片深度层级（结论先行的主次）*/
+.ds-card--hero{background:var(--primary-soft);border-left:4px solid var(--primary);}        /* 执行摘要 / 最强结论 */
+.ds-card--elevated{box-shadow:0 2px 12px rgba(46,42,36,.08);border-left:4px solid var(--primary);} /* 主结论 */
+.ds-card--recessed{background:transparent;border-style:dashed;color:var(--ink-soft);}        /* 次要 / 背景信息 */
 .ds-card__title{font-family:var(--font-serif);font-size:1.15rem;margin:0 0 var(--sp-1);}
 /* 用户原话引用块（必须与分析文字视觉区分）*/
 .ds-quote{border-left:3px solid var(--accent);background:var(--panel);padding:var(--sp-1) var(--sp-2);margin:var(--sp-2) 0;font-style:italic;color:var(--ink-soft);border-radius:0 6px 6px 0;}
@@ -106,6 +109,10 @@ a{color:var(--primary);}
 .ds-table{width:100%;border-collapse:collapse;font-size:.9rem;margin:var(--sp-2) 0;}
 .ds-table th,.ds-table td{border:1px solid var(--line);padding:8px 12px;text-align:left;vertical-align:top;}
 .ds-table th{background:var(--primary-soft);color:var(--primary);font-weight:600;}
+/* 图表：一律内联 SVG，无外部 JS / CDN */
+.ds-chart{margin:var(--sp-2) 0;}
+.ds-chart svg{max-width:100%;height:auto;display:block;}
+.ds-chart figcaption{font-size:.8rem;color:var(--ink-faint);margin-top:6px;}
 /* 风险 / 不确定性区（暖色面板 + 斜体，与主内容区分）*/
 .ds-zone--risk{background:var(--accent-soft);border:1px solid #E6C9B6;border-radius:var(--radius);padding:var(--sp-3);font-style:italic;color:var(--accent);}
 /* 专家辩论分栏（不让读者默认选一边）*/
@@ -124,6 +131,16 @@ a{color:var(--primary);}
 .ds-phase--long{border-color:var(--muted);}
 .ds-note{font-size:.8rem;color:var(--ink-faint);border-top:1px solid var(--line);margin-top:var(--sp-4);padding-top:var(--sp-2);}
 @media(max-width:600px){.ds-debate{grid-template-columns:1fr;}.ds-report{padding:var(--sp-4) var(--sp-2);}}
+/* 打印 / 导出 PDF：浏览器"打印成 PDF"即得干净提案稿 */
+@page{size:A4;margin:18mm;}
+@media print{
+  body{background:#fff;}
+  .ds-report{max-width:none;padding:0;}
+  .ds-card,.ds-zone--risk,.ds-debate__col,.ds-intent,.ds-frame,.ds-table,.ds-chart,figure{break-inside:avoid;}
+  h1,h2,h3{break-after:avoid;}
+  .ds-part{break-before:page;}
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+}
 </style>
 ```
 
@@ -136,24 +153,43 @@ a{color:var(--primary);}
 | 整页容器 | `.ds-report` |
 | 封面 / 执行摘要 | `.ds-cover` + `.ds-summary` + `.ds-meta` |
 | 第一部分洞察 / 第二部分赋能 分隔 | `.ds-part`（含 `.ds-part__no` + `.ds-part__title`）|
-| 核心洞察卡片组 | `.ds-grid` > `.ds-card`（主洞察加 `.ds-card--lead`）|
+| 核心结论卡片组 | `.ds-grid` > `.ds-card`；层级：执行摘要 `.ds-card--hero`、主结论 `.ds-card--elevated`、次要 `.ds-card--recessed` |
 | 用户原话引用 | `.ds-quote`（必须用此样式，与分析文字区分）|
 | 证据强度标注 | `.ds-badge--strong / --mid / --weak` |
 | 人群 / 维度标签 | `.ds-tag` |
 | 矩阵 / 人群×发现表 | `.ds-table` |
+| 图表 / 可视化（机会地图·证据强度·区间等）| `.ds-chart` 内含 inline `<svg>`——折线/柱/环/热力，不引外部 JS |
 | 风险与不确定性区 | `.ds-zone--risk` |
-| 专家辩论区 | `.ds-debate` > `.ds-debate__col--a / --b` |
+| 方法论附录·关键分歧（如有）| `.ds-debate` > `.ds-debate__col--a / --b`（仅在附录呈现，不进正文）|
 | 落地可视化·出图意向 | `.ds-intent` + `.ds-frame`（占位图框，框内写出图提示词）|
 | 行动路线图 | `.ds-roadmap` > `.ds-phase--now / --mid / --long` |
 | 页脚标注 | `.ds-note`（如"基于内容信号推断，非精确社会学测量"）|
+| 打印 / 导出 PDF | 已内置 `@media print` + `@page`：浏览器"打印成 PDF"即得提案稿 |
 
 ---
+
+## 图表原型（统一词汇 — 各工坊引用，勿各自起名）
+
+赋能工坊的可视化都归到这 5 种原型 + 1 种意向卡，全部用既有 .ds-* 组件渲染：
+
+| 原型 | 用途 | 组件 |
+|---|---|---|
+| 矩阵 / 热力 | 二维分区（需求强度×市场白地、渠道影响×匹配度、内容×人群）| `.ds-table` 或 `.ds-chart` 内联 SVG 网格 |
+| 象限图 | 两轴四象限定位（价值×价格、竞争定位）| `.ds-chart` 内联 SVG 四象限 |
+| 旅程 / 流程图 | 横向阶段推进（决策旅程、跨渠道流转）| `.ds-chart` 内联 SVG 横向阶段 + 情绪曲线 |
+| 区间 / 分布图 | 多对象在一维上的区间对比（支付意愿区间）| `.ds-chart` 内联 SVG 条 / 段 |
+| 卡片组 | 并列要点（创新方向、品牌方向、人群话语）| `.ds-grid` > `.ds-card` |
+| 出图意向卡 | 落地可视化的画面意向 + 出图提示词 | `.ds-intent` + `.ds-frame` |
+
+各工坊的可视化必须对号入座到上述原型，不另造图种、不另起命名。
 
 ## NEVER
 
 - NEVER 改令牌值、新增配色、换字体——风格锁定，一致性优先
+- NEVER 加暗色模式或偏离暖色品牌令牌——交付 / 打印场景以锁定暖色为准
+- NEVER 图表引外部 JS / CDN（Chart.js / Mermaid 等）——一律内联 `<svg>`；需展开/交互用 `<details>` 或少量内联脚本，保持单文件离线自包含、打印清晰
 - NEVER 工坊赋能章节另起一套割裂的视觉系统——复用同一套令牌与组件
 - NEVER 用户原话和分析文字同样式混排——原话一律 `.ds-quote`
-- NEVER 所有发现同等视觉重量——主洞察用 `.ds-card--lead`，次要不加
+- NEVER 所有结论同等视觉重量——执行摘要 `.ds-card--hero`、主结论 `.ds-card--elevated`、次要 `.ds-card--recessed` 区分主次
 - NEVER 省略风险区视觉区分——必须用 `.ds-zone--risk`
 - NEVER 做成数据仪表盘（满屏图表数字）——这是人文洞察报告，留白充足、结论前置

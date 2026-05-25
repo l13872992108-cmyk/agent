@@ -29,6 +29,7 @@ from typing import Optional
 
 from claude_agent_sdk import ClaudeSDKClient
 
+import _load_metrics
 from security import unregister_skill_content
 from _logging import get_logger
 
@@ -51,6 +52,9 @@ def get_cached(session_id: str) -> Optional[ClaudeSDKClient]:
 def cache_client(session_id: str, client: ClaudeSDKClient) -> None:
     _pool[session_id] = client
     _pool_last_use[session_id] = time.monotonic()
+    # Feed the window peak: pool size == number of live ``claude`` subprocesses,
+    # the dominant memory/FD pressure signal for capacity planning.
+    _load_metrics.observe_cli(len(_pool))
 
 
 def touch(session_id: str) -> None:
@@ -100,8 +104,10 @@ async def evict_idle_clients() -> int:
         # Skill fingerprints share the pool's idle lifetime — once the
         # SDK client is gone, no further turns can run on this session
         # without rebinding (which re-registers), so the fingerprints
-        # are safe to drop.
+        # are safe to drop. The load-metrics session→skill binding shares
+        # that lifetime for the same reason.
         unregister_skill_content(sid)
+        _load_metrics.unbind_session(sid)
         if client is None:
             continue
         try:
@@ -125,6 +131,7 @@ async def shutdown_pool() -> None:
         client = _pool.pop(sid, None)
         _pool_last_use.pop(sid, None)
         _in_use.discard(sid)
+        _load_metrics.unbind_session(sid)
         if client is None:
             continue
         try:

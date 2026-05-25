@@ -18,6 +18,7 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import PlainTextResponse
 
+import _load_metrics
 from _logging import get_logger
 
 log = get_logger("api.middleware")
@@ -41,7 +42,7 @@ log = get_logger("api.middleware")
 
 _DEFAULT_MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB
 API_MAX_BODY_BYTES = int(os.getenv("API_MAX_BODY_BYTES", str(_DEFAULT_MAX_BODY_BYTES)))
-API_GLOBAL_CONCURRENCY = int(os.getenv("API_GLOBAL_CONCURRENCY", "32"))
+API_GLOBAL_CONCURRENCY = int(os.getenv("API_GLOBAL_CONCURRENCY", "64"))
 API_QUEUE_RETRY_AFTER = int(os.getenv("API_QUEUE_RETRY_AFTER", "30"))
 
 # Process-wide in-flight counter for ``GlobalConcurrencyMiddleware``. We use
@@ -184,12 +185,16 @@ class GlobalConcurrencyMiddleware(BaseHTTPMiddleware):
                 "[concurrency] queue full (cap=%d) — refusing %s %s",
                 API_GLOBAL_CONCURRENCY, request.method, request.url.path,
             )
+            _load_metrics.note_rej429()
             return PlainTextResponse(
                 "Server at capacity. Retry later.",
                 status_code=429,
                 headers={"Retry-After": str(API_QUEUE_RETRY_AFTER)},
             )
         _inflight += 1
+        # Feed the window peak right after the increment so a spike between
+        # two 60s load snapshots is still captured in ``http_peak``.
+        _load_metrics.observe_http(_inflight)
         try:
             return await call_next(request)
         finally:

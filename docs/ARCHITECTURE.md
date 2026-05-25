@@ -49,6 +49,29 @@
 
 ---
 
+## 1.5 开发时 vs 运行时（两个 Claude，别混）
+
+平台有两处"用到 Claude"，是**完全独立**的两件事——凭证、模型、用途都不同。恰好开发工具和运行引擎都姓 Claude，最容易混：
+
+| | 开发时（dev-time） | 运行时（runtime） |
+|---|---|---|
+| 谁在用 | 开发者用 **Claude Code（CLI）** 写代码 / 跑测试 / 调试本平台 | 平台**本身是 Claude Agent SDK 应用**，收到请求后 spawn `ClaudeSDKClient` 执行 skill（见 §1 分层的 SDK 子进程层） |
+| 凭证来源 | Claude Code 自己的登录（开发者账号 / CLI auth），**与平台进程无关** | 平台进程的环境变量 `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL`（+ `ANTHROPIC_MODEL`），@src/config.py 解析 |
+| 在不在运行链路 | **不在**——只是开发工具恰好也是 Claude | **在**——没这套凭证 skill 跑不起来 |
+
+> "我本机 Claude Code 登录了" **不等于** "平台能调模型"——平台要它自己的 `ANTHROPIC_AUTH_TOKEN`。
+
+### 两个都叫 `*_AUTH_TOKEN` 的变量，方向相反，最易混
+
+| 变量 | 方向 | 作用 | 本地开发 | 生产 |
+|---|---|---|---|---|
+| `API_AUTH_TOKEN` | **客户端 → 平台** | 平台自己 HTTP API 的 Bearer 门禁（datavibe-backend 等客户端持它访问平台）。@src/api/auth.py，非空才装配中间件 | **不设**（端点开放，省本地鉴权摩擦；`/health` 永远 bypass） | 必设 + `STRICT_PRODUCTION_CHECK=1` 让缺失即启动报错 |
+| `ANTHROPIC_AUTH_TOKEN` | **平台 → 上游 Claude** | Agent SDK 调模型的凭证 | 必设（否则 skill 跑不起来） | 必设 |
+
+本地起平台 auth-off：`API_AUTH_TOKEN= uv run uvicorn src.api.main:app ...`——`load_dotenv(override=False)`（@src/api/app.py:32）让命令行显式空值压过 `.env`。本地启动流程见 @datavibe-backend/docs/debug.md。
+
+---
+
 ## 2. 核心模块
 
 ### API / HTTP 入口

@@ -214,11 +214,32 @@ def test_save_result_registers_declared_outputs(tmp_results_dir, tmp_path):
     assert summary.missing_required == []
 
 
-def test_save_result_skips_undeclared_files(tmp_results_dir, tmp_path):
-    """Files in workspace/output/ that aren't in the manifest are ignored."""
+def test_save_result_registers_undeclared_whitelisted_as_intermediate(
+    tmp_results_dir, tmp_path,
+):
+    """Undeclared .md/.html files in output/ are now surfaced as intermediate
+    resources (display widened from manifest-only on 2026-05-25)."""
     workspace = tmp_path / "ws"
     _write(workspace / "output" / "declared.md")
-    _write(workspace / "output" / "stray.md")
+    _write(workspace / "output" / "stray.html")
+
+    _, summary = registry.save_result(
+        "sess1",
+        "",
+        workspace_dir=str(workspace),
+        outputs=[_Spec(name="declared.md")],
+    )
+    assert len(summary.artifacts) == 2
+    listing = {r["filename"]: r["role"] for r in registry.list_session_resources("sess1")}
+    assert listing == {"declared.md": "final", "stray.html": "intermediate"}
+
+
+def test_save_result_skips_undeclared_non_whitelisted_files(tmp_results_dir, tmp_path):
+    """Undeclared files outside the display whitelist (.json/.png/...) are not
+    registered — they're written but kept off the client."""
+    workspace = tmp_path / "ws"
+    _write(workspace / "output" / "declared.md")
+    _write(workspace / "output" / "scratch.json", "{}")
 
     _, summary = registry.save_result(
         "sess1",

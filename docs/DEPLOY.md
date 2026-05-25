@@ -285,6 +285,17 @@ podman exec agent-skill-platform python3 -c 'print(open("/proc/net/route").read(
 # 7. 容器名解析（netavark + aardvark-dns 提供）
 podman exec agent-skill-platform getent hosts skill-squid
 # 期望: 10.89.0.x  skill-squid.dns.podman   ← FQDN 是 aardvark 的命名习惯
+
+# 8. 负载快照在跑 + 按 skill 归并是否正确（每 LOAD_SNAPSHOT_INTERVAL_S 秒一行，默认 60s）
+podman exec agent-skill-platform sh -c "grep '\[load-snapshot\] ' logs/agent.log | tail -3"
+# 期望: 至少一行全局快照（http=/cli_pool=/turns= 等字段齐全）
+
+# 跑过至少一次带 KB/搜索的请求后，确认 per-skill 行的 skill 是真实 id 而非 unknown。
+# kb=/search= 的 skill 归并依赖 MCP 工具回调里 current_session() contextvar 能拿到
+# 请求的 session——若这里大面积显示 skill=unknown（且确有 KB/搜索流量），说明 contextvar
+# 没传播到工具回调，需排查（gauge 仍全局可用，只是 per-skill 维度退化）。
+podman exec agent-skill-platform sh -c "grep '\[load-snapshot-skill\]' logs/agent.log | grep -E 'kb=[1-9]|search=[1-9]' | tail -5"
+# 期望: skill= 是 datavibe-orchestrator / ysinsight-* 等真实 id，不是 unknown
 ```
 
 ---
@@ -335,11 +346,14 @@ podman exec agent-skill-platform getent hosts skill-squid
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `API_GLOBAL_CONCURRENCY` | `32` | 进程内并发上限；超过 429 + `Retry-After` |
+| `API_GLOBAL_CONCURRENCY` | `64` | 进程内并发上限（跨 session 的请求级）；超过 429 + `Retry-After` |
 | `API_MAX_BODY_BYTES` | `1048576` | 请求体上限；超 413 |
 | `API_QUEUE_RETRY_AFTER` | `30` | 429 返回的 `Retry-After` 秒数 |
 | `RATE_LIMIT_STORAGE_URL` | — | redis URL；空则进程内（重启清零） |
 | `MAX_TURNS` | `150` | 单 session 累计 turn 上限；resume 不重置 |
+| `TOOL_DISPATCH_MAX_BATCH` | `16` | 单条 message 内并发工具调用的建议上限（prompt 建议值，非硬限）；天花板是 Anthropic 侧 rate limit / 输出 token，不是本后端 |
+| `KB_MAX_PARALLEL` | `8` | KB 独立主题并行查询的建议上限（prompt 建议值）；直接压 KB 上游，按后端余量调 |
+| `SEARCH_AGENT_THRESHOLD` | `10` | online_search 超过该 query 数改用 Agent 子代理（prompt 建议值） |
 | `REQUEST_TIMEOUT_SECONDS` | `1800` | per-message idle timeout |
 | `TOOL_RUNTIME_CEILING_SECONDS` | `3600` | 单工具调用最长执行时长 |
 | `SESSION_TTL_HOURS` | `24` | session 过期；后台清理 |
@@ -351,4 +365,5 @@ podman exec agent-skill-platform getent hosts skill-squid
 | `LOG_LEVEL` | `INFO` | root logger 级别 |
 | `LOG_DIR` | — | `agent.log` / `agent_audit.log` 输出目录；空则只 stdout |
 | `AUDIT_LOG_BACKUP_DAYS` | `365` | audit log 保留天数 |
+| `LOAD_SNAPSHOT_INTERVAL_S` | `60` | 周期 `[load-snapshot]` 负载快照间隔；调小抓更细尖峰、日志行更密。容量规划 grep 见 `93.logging.md §5` |
 | `UVICORN_RELOAD` | `false` | 生产保持 `false` |

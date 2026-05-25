@@ -1,21 +1,34 @@
-"""Manifest-driven output collection.
+"""Output collection from ``workspace/output/``.
 
-The platform fixes the convention by hard-coding it here:
+Two collection paths, with two different jobs:
+
+- ``collect_declared_outputs`` — resolves the SKILL.md ``csip.outputs[]``
+  manifest against the workspace. Drives **retry/validation only**: which
+  declared *required* deliverables are missing / empty / non-UTF-8 so the
+  runner can nudge the LLM (see ``required_issues`` / ``missing_required``).
+- ``scan_output_files`` — walks ``workspace/output/`` for everything the
+  client should be able to **see**, and classifies each:
+    * basename declared in the manifest → ``role="final"`` (pinned in the
+      UI; included regardless of suffix — the author opted in by declaring)
+    * undeclared file → ``role="intermediate"``, but only when its suffix
+      is in ``_DISPLAY_WHITELIST_SUFFIXES`` (``.html`` / ``.md`` for now).
+
+The display path was widened from manifest-only to ``output/``-wide on
+2026-05-25: skills (e.g. the datavibe orchestrator handing off to a
+workshop) routinely write more deliverables than the static manifest can
+name, and silently dropping them produced "the assistant says it made a
+file but there's nowhere to view it". The scan stays bounded to
+``output/`` (the system-prompt-enforced write dir) and to a suffix
+whitelist, so it is *not* the old "scan every suffix anywhere in
+workspace" coupling — files outside ``output/`` and non-whitelisted types
+are still ignored.
+
+Conventions:
 
 - LLM writes deliverables to ``workspace/output/<name>`` (system prompt
   anchor enforces this).
-- Skill author declares the file basenames in ``csip.outputs[]`` of the
-  SKILL.md frontmatter — see ``api.csip.OutputSpec``.
-- The runtime walks the manifest at turn-done, picks up the declared
-  files, and ignores everything else — both files written outside
-  ``output/`` and undeclared files inside ``output/``. This makes the
-  artifact set predictable per-skill and removes the previous "scan
-  every suffix anywhere in workspace" coupling.
-
-The legacy ``scan_workspace_artifacts`` (suffix-driven walk) and
-``extract_paths`` (prose-mentioned path harvesting) were removed in this
-revision; collected resources now have a single source of truth: the
-SKILL.md frontmatter.
+- Skill author declares the canonical/final basenames in ``csip.outputs[]``
+  of the SKILL.md frontmatter — see ``api.csip.OutputSpec``.
 """
 
 from __future__ import annotations
@@ -35,6 +48,19 @@ from typing import Iterable, Optional
 # LLM; the platform never reads files from anywhere else in the workspace
 # as deliverables.
 OUTPUT_SUBDIR = "output"
+
+# Suffixes whose *undeclared* files in ``output/`` are surfaced to the
+# client as intermediate resources. Declared manifest outputs bypass this
+# filter (the author opted in by declaring them, whatever the suffix —
+# e.g. the audit skill's ``SKILL.md.patched``). Kept deliberately small;
+# widen by adding entries as new previewable types are supported.
+_DISPLAY_WHITELIST_SUFFIXES: frozenset[str] = frozenset({".html", ".md"})
+
+# ``role`` values written onto resources by the display scan. ``final`` =
+# declared in the manifest (pinned/primary in the UI); ``intermediate`` =
+# undeclared file picked up from ``output/``.
+ROLE_FINAL = "final"
+ROLE_INTERMEDIATE = "intermediate"
 
 
 @dataclass(frozen=True)
@@ -194,6 +220,92 @@ def collect_declared_outputs(
             )
         )
     return collected
+
+
+@dataclass(frozen=True)
+class ScannedOutput:
+    """A file in ``output/`` the client should be able to see.
+
+    - ``name`` is the basename (used to derive the resource id).
+    - ``source_path`` is the absolute path inside ``workspace/output/``.
+    - ``media_type`` is the declared type for ``final`` files (or ``None``
+      for ``intermediate`` files, letting the registry infer from suffix).
+    - ``role`` is ``"final"`` (declared) or ``"intermediate"`` (undeclared).
+    """
+
+    name: str
+    source_path: Path
+    media_type: Optional[str]
+    role: str
+
+
+def scan_output_files(
+    workspace: Path,
+    outputs: Iterable[object],
+) -> list[ScannedOutput]:
+    """Walk ``workspace/output/`` for files to surface to the client.
+
+    Returns, in this order:
+
+    1. Declared outputs that exist on disk, in manifest order, as
+       ``role="final"`` — included regardless of suffix (declaring is
+       opting in) and carrying the declared ``media_type``.
+    2. Undeclared eligible files whose suffix is in
+       ``_DISPLAY_WHITELIST_SUFFIXES``, sorted by name, as
+       ``role="intermediate"`` with ``media_type=None`` (registry infers).
+
+    Putting finals first means the natural registration/``created_at``
+    order already pins them ahead of intermediates even before any
+    client-side sort. Symlinks and directories are rejected via
+    ``_is_eligible_file`` (same rule as the manifest path).
+    """
+    base = output_dir(workspace)
+    if not base.is_dir():
+        return []
+
+    declared_names: set[str] = set()
+    scanned: list[ScannedOutput] = []
+
+    # 1) Declared outputs (final), manifest order, any suffix.
+    for spec in outputs:
+        name = getattr(spec, "name", None)
+        if not name or name in declared_names:
+            continue
+        source_path = base / name
+        if not _is_eligible_file(source_path):
+            continue
+        declared_names.add(name)
+        scanned.append(
+            ScannedOutput(
+                name=name,
+                source_path=source_path,
+                media_type=getattr(spec, "media_type", None),
+                role=ROLE_FINAL,
+            )
+        )
+
+    # 2) Undeclared whitelisted files (intermediate), sorted by name.
+    try:
+        entries = sorted(base.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return scanned
+    for path in entries:
+        if path.name in declared_names:
+            continue
+        if path.suffix.lower() not in _DISPLAY_WHITELIST_SUFFIXES:
+            continue
+        if not _is_eligible_file(path):
+            continue
+        scanned.append(
+            ScannedOutput(
+                name=path.name,
+                source_path=path,
+                media_type=None,
+                role=ROLE_INTERMEDIATE,
+            )
+        )
+
+    return scanned
 
 
 def missing_required(collected: Iterable[CollectedOutput]) -> list[str]:

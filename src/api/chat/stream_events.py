@@ -51,8 +51,8 @@ from claude_agent_sdk import (
 
 from security import (
     StreamingSanitizer,
-    classify_upstream_error,
     get_audit_logger,
+    safe_result_message,
     sanitize_text,
     scan_output_patterns,
     scrub_csip_marker_for_thinking,
@@ -374,22 +374,27 @@ async def stream_turn(
                 )
             if msg.result and pending_text is None:
                 pending_text = msg.result
-                # Egress/network failures (squid block, DNS, TCP reset) carry
-                # the proxy's error body in ``msg.result``. Replace with a
-                # safe message before it flows into marker parsing /
-                # ``text_chunk`` emission. Clean upstream API errors pass
-                # through unchanged. Mirror of the batch path in turn.py.
-                if msg.is_error:
-                    classified = classify_upstream_error(pending_text)
-                    if classified is not None:
-                        safe_msg, category = classified
-                        get_audit_logger().warning(
-                            "UPSTREAM_ERROR_CLASSIFIED category=%s api_status=%s "
-                            "subtype=%s original_len=%d source=stream",
-                            category, api_error_status, msg.subtype,
-                            len(pending_text),
-                        )
-                        pending_text = safe_msg
+            # On an errored turn the held text carries the upstream body —
+            # squid's error page (egress block / DNS / TCP) OR an upstream API
+            # rejection (auth / quota / billing) that embeds the provider's
+            # identity + billing URLs. Sanitize it regardless of whether it
+            # arrived via ``msg.result`` or an assistant ``TextBlock`` (the CLI
+            # surfaces the error either way). Previously nested under
+            # ``pending_text is None``, so a TextBlock-delivered error bypassed
+            # the guard and flushed raw at end-of-stream. Mirror of turn.py.
+            if msg.is_error and pending_text:
+                classified = safe_result_message(
+                    pending_text, api_status=api_error_status,
+                )
+                if classified is not None:
+                    safe_msg, category = classified
+                    get_audit_logger().warning(
+                        "UPSTREAM_ERROR_CLASSIFIED category=%s api_status=%s "
+                        "subtype=%s original_len=%d source=stream",
+                        category, api_error_status, msg.subtype,
+                        len(pending_text),
+                    )
+                    pending_text = safe_msg
 
     # End of stream — resolve marker on the held last text block.
     state = default_state()

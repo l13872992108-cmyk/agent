@@ -1079,3 +1079,48 @@ def test_classify_terminal_reason_unit_cases():
         "status": "in_progress", "is_final": False,
         "gate_id": None, "user_action_required": None,
     }, False) == "auto_continuing"
+
+
+class _CollectChannel:
+    """Minimal channel: collect published frames for assertions."""
+
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    async def publish(self, event: dict) -> None:
+        self.events.append(event)
+
+
+async def test_publish_resources_mid_turn_emits_when_files_present(tmp_results_dir, tmp_path):
+    """A non-final turn that wrote declared outputs (report at Stage 6, paused
+    at the report-confirm gate) registers them and emits a resources frame —
+    so the result panel shows the file now, not only at workflow done."""
+    ws = tmp_path / "ws"
+    out = ws / "output"
+    out.mkdir(parents=True)
+    (out / "insight-report.md").write_text("# 报告", encoding="utf-8")
+    (out / "insight-report.html").write_text("<html/>", encoding="utf-8")
+    catalog = csip.StageCatalog(outputs=(
+        csip.OutputSpec(name="insight-report.md", media_type="text/markdown"),
+        csip.OutputSpec(name="insight-report.html", media_type="text/html"),
+    ))
+    ch = _CollectChannel()
+
+    await runner_stream._publish_resources_mid_turn(
+        session_id="sess-gate", workspace=str(ws), catalog=catalog, main_channel=ch,
+    )
+
+    assert len(ch.events) == 1
+    ev = ch.events[0]
+    assert ev["event"] == "warnings"
+    names = {r["filename"] for r in ev["data"]["resources"]}
+    assert names == {"insight-report.md", "insight-report.html"}
+
+
+async def test_publish_resources_mid_turn_noop_without_outputs(tmp_results_dir, tmp_path):
+    """csip-less / no declared outputs → nothing registered, no frame emitted."""
+    ch = _CollectChannel()
+    await runner_stream._publish_resources_mid_turn(
+        session_id="s", workspace=str(tmp_path), catalog=csip.StageCatalog(), main_channel=ch,
+    )
+    assert ch.events == []

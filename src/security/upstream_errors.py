@@ -1,20 +1,31 @@
 """Classify upstream API failures into user-safe messages.
 
 The model SDK exposes ``ResultMessage.result`` containing whatever body the
-upstream returned. When the failure originates at our egress proxy (squid
-denies a host not in the whitelist) or at the network layer (DNS / TCP
-reset), that body is internal infrastructure detail — proxy signatures
-disclose the gateway's existence and, worse, that it's misconfigured. It
-must not reach the end user.
+upstream returned. Two distinct failure families must never reach the end
+user verbatim:
 
-This module detects those signatures and returns a generic safe message
-plus an audit category. Conservative by design: only patterns we are
-confident indicate egress / network failure (not upstream API failure)
-get classified. A real 401 / 429 / 5xx from the upstream LLM API has a
-clean JSON-shape body and passes through unchanged — the safety net for
-those is ``sanitize_text`` (path / token redaction) and
-``scan_output_patterns`` (privilege escalation / role switch claims),
-not this module.
+1. **Egress / network** — squid denies a non-whitelisted host, or DNS / TCP
+   fails. The body is internal infrastructure detail: proxy signatures
+   disclose the gateway's existence and that it's misconfigured.
+2. **Upstream API rejection** — the LLM gateway refuses the call (auth
+   failure, quota / usage-limit / billing exhaustion, rate limit, 5xx).
+   These bodies routinely embed the *provider's identity*, billing URLs,
+   and "upgrade to get more" upsells. Surfacing them is both a data leak
+   (which provider we proxy to) and plainly unprofessional.
+
+Two entry points with deliberately different scope:
+
+- :func:`classify_upstream_error` — **egress / network only**. Used by the
+  startup / health probes, which must distinguish "egress proxy intercepted
+  the call" (a deploy misconfig to raise on) from "the LLM endpoint is
+  reachable but rejected us" (auth / quota — out of scope for a reachability
+  probe). Conservative: a clean 401 / 429 / 5xx passes through.
+- :func:`safe_result_message` — the **response-boundary policy**. Hides both
+  families, including upstream API rejections, because none of those bodies
+  belong in an end-user response. Called only on ``is_error`` results.
+
+The remaining safety nets are ``sanitize_text`` (path / token redaction) and
+``scan_output_patterns`` (audit-only tripwires).
 """
 
 from __future__ import annotations
@@ -24,13 +35,21 @@ from typing import Optional
 
 
 EGRESS_BLOCKED = "egress_blocked"
+UPSTREAM_AUTH = "upstream_auth"
+UPSTREAM_QUOTA = "upstream_quota"
+UPSTREAM_REJECTED = "upstream_rejected"
 
 
-# Single user-visible message regardless of category. Per-category wording
-# would let attackers fingerprint egress topology ("oh, squid block vs DNS
-# failure") — we deliberately collapse the distinction at the boundary.
+# Egress family keeps its own wording (it's a connectivity problem, not an
+# API rejection). Per-category wording within a family would let attackers
+# fingerprint topology, so we collapse to one message per family.
 _USER_SAFE_MESSAGE = (
     "服务暂时不可用：上游连接受限，请稍后重试或联系管理员。"
+)
+# Upstream-rejection family (auth / quota / billing / hard status). Generic
+# on purpose — no provider name, no quota/billing wording, no URL.
+_UPSTREAM_MESSAGE = (
+    "服务暂时不可用，请稍后重试；如持续失败请联系管理员。"
 )
 
 
@@ -67,13 +86,54 @@ _NETWORK_RE = re.compile(
 )
 
 
+# Upstream auth / key failure signatures. ``permission_error`` is
+# Anthropic's 403 error type; the rest cover gateway / SDK-CLI wrappers.
+_AUTH_RE = re.compile(
+    r"(?i)("
+    r"failed\s+to\s+authenticate"
+    r"|authentication\s+failed"
+    r"|could\s+not\s+authenticate"
+    r"|authentication_error"
+    r"|invalid\s+(?:x-)?api[\s_-]?key"
+    r"|incorrect\s+api[\s_-]?key"
+    r"|invalid\s+bearer\s+token"
+    r"|permission[\s_-]?error"
+    r")"
+)
+
+
+# Quota / usage-limit / billing signatures — the reported leak class. These
+# bodies carry the provider's billing URL + "upgrade" upsell.
+_QUOTA_RE = re.compile(
+    r"(?i)("
+    r"usage\s+limit"
+    r"|billing"
+    r"|\bquota\b"
+    r"|upgrade\s+to\s+get\s+more"
+    r"|insufficient\s+(?:balance|credits?|quota|funds)"
+    r"|out\s+of\s+credits?"
+    r"|credit\s+balance\s+is\s+too\s+low"
+    r"|exceeded\s+your\s+(?:current\s+)?(?:quota|usage|limit)"
+    r"|reached\s+your\s+[^.\n]{0,40}\blimit"
+    r")"
+)
+
+
+# HTTP statuses that mean "the upstream rejected the request" — the body is
+# an upstream API error body, never appropriate for an end user. Backstops
+# any phrasing the signature regexes don't recognise.
+_HARD_UPSTREAM_STATUSES = frozenset({401, 402, 403, 429, 500, 502, 503, 504, 529})
+
+
 def classify_upstream_error(text: str) -> Optional[tuple[str, str]]:
     """Return ``(user_safe_message, audit_category)`` when ``text`` matches a
     known egress / network failure signature; ``None`` otherwise.
 
-    Caller contract: ``None`` means "pass through unchanged" — the text is
-    presumed to be a clean upstream error body that the rest of the
-    sanitisation pipeline (paths / tokens / output patterns) will handle.
+    **Egress / network only** — this is the probe-grade classifier. ``None``
+    means "not an egress problem"; the health probe reads that as "the LLM
+    endpoint is reachable" and a clean 401 / 429 / 5xx must therefore pass
+    through here. The response boundary uses :func:`safe_result_message`,
+    which is stricter.
 
     The SDK's ``api_error_status`` is deliberately not consulted: squid
     serves 403 for both real-block and whitelist-miss, so the status code
@@ -83,4 +143,36 @@ def classify_upstream_error(text: str) -> Optional[tuple[str, str]]:
         return None
     if _SQUID_RE.search(text) or _NETWORK_RE.search(text):
         return _USER_SAFE_MESSAGE, EGRESS_BLOCKED
+    return None
+
+
+def safe_result_message(
+    text: str, *, api_status: Optional[int] = None,
+) -> Optional[tuple[str, str]]:
+    """Response-boundary policy for an **errored** ``ResultMessage``.
+
+    Returns ``(user_safe_message, audit_category)`` when the raw upstream
+    body must be hidden, ``None`` to pass it through. Call only when
+    ``ResultMessage.is_error`` is True.
+
+    Stricter than :func:`classify_upstream_error`: in addition to egress /
+    network bodies, it hides upstream API rejections — auth failures, quota /
+    usage-limit / billing bodies, and anything carrying a hard upstream-
+    rejection HTTP status — because those embed the provider's identity,
+    billing URLs, and upgrade prompts that have no place in a user response.
+
+    ``None`` is returned for error subtypes that aren't upstream rejections
+    (e.g. ``error_max_turns`` with no status and no signature), preserving
+    the existing pass-through for platform-internal terminations.
+    """
+    egress = classify_upstream_error(text)
+    if egress is not None:
+        return egress
+    if text:
+        if _AUTH_RE.search(text):
+            return _UPSTREAM_MESSAGE, UPSTREAM_AUTH
+        if _QUOTA_RE.search(text):
+            return _UPSTREAM_MESSAGE, UPSTREAM_QUOTA
+    if api_status in _HARD_UPSTREAM_STATUSES:
+        return _UPSTREAM_MESSAGE, UPSTREAM_REJECTED
     return None

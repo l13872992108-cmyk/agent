@@ -43,6 +43,7 @@ from .. import sessions
 from .. import storage
 from . import pool as pool
 from . import workspace as ws
+import _load_metrics
 from _logging import get_logger, set_session
 from _request_timing import (
     finalize as finalize_request_timing,
@@ -317,6 +318,42 @@ async def _publish_done_trailers(
     await main_channel.publish({
         "event": "summary",
         "data": {"summary": summary_text},
+    })
+
+
+async def _publish_resources_mid_turn(
+    *,
+    session_id: str,
+    workspace: str | Path,
+    catalog: csip.StageCatalog,
+    main_channel,
+) -> None:
+    """Register output/ deliverables and push a ``warnings``/``resources`` frame
+    on a NON-final turn.
+
+    Deliverables are written mid-workflow (the orchestrator writes its report
+    at Stage 6, then pauses at the report-confirm gate) but ``_publish_done_
+    trailers`` only runs at ``done=true`` — so the client had no resources to
+    show until the whole workflow completed, even though the report was on disk
+    and the model said so. Run the same manifest registration each turn so the
+    result panel populates as soon as the file exists. The clean summary stays
+    a done-only trailer; this emits resources only (idempotent UPSERT, so the
+    done turn re-registering is harmless).
+    """
+    if not catalog.outputs:
+        return
+    _, save_summary = storage.save_result(
+        session_id, "", workspace_dir=str(workspace), outputs=list(catalog.outputs),
+    )
+    resources = storage.list_session_resources(session_id)
+    if not resources:
+        return
+    warnings = [
+        f"missing_required_output:{name}" for name in save_summary.missing_required
+    ]
+    await main_channel.publish({
+        "event": "warnings",
+        "data": {"warnings": warnings, "resources": resources},
     })
 
 
@@ -678,6 +715,7 @@ async def _stream_producer(
             session_id=session_id,
         )
         skill_name = meta.get("skill_name") or ""
+        _load_metrics.bind_session(session_id, skill_name)
         catalog = csip.load_catalog(skill_name, workspace)
         register_skill_content(
             session_id, csip.read_skill_raw(skill_name, workspace),
@@ -770,6 +808,16 @@ async def _stream_producer(
                 main_channel=main_channel,
                 model=meta.get("model"),
             )
+        else:
+            # Mid-workflow turn (e.g. report written at Stage 6, paused at the
+            # report-confirm gate): register + push resources so the result
+            # panel shows the file now, not only after the whole workflow ends.
+            await _publish_resources_mid_turn(
+                session_id=session_id,
+                workspace=workspace,
+                catalog=catalog,
+                main_channel=main_channel,
+            )
 
         await main_channel.publish({
             "event": "request_end",
@@ -848,6 +896,7 @@ async def _stream_producer(
         # Roll into session totals after [request-usage] / [request-summary]
         # have emitted so log order is request-usage → request-summary →
         # session-usage.
+        _load_metrics.record_request_done(_load_metrics.skill_for(session_id))
         accumulate_to_session(session_id, request_usage)
         if done_flag:
             finalize_session_usage(session_id, logger)
@@ -865,6 +914,7 @@ async def _run_skill_stream_producer(
 ) -> None:
     """Streaming counterpart of :func:`runner_batch.run_skill`."""
     set_session(session_id)
+    _load_metrics.bind_session(session_id, skill_name)
     logger.info(
         "stream-start skill=%s project=%s topic_len=%d",
         skill_name, project_name, len(topic),
@@ -952,6 +1002,15 @@ async def _run_skill_stream_producer(
                     main_channel=main_channel,
                     model=getattr(options, "model", None),
                 )
+            else:
+                # Mid-workflow turn: register + push resources now so a report
+                # produced at a gate is viewable without waiting for done.
+                await _publish_resources_mid_turn(
+                    session_id=session_id,
+                    workspace=workspace,
+                    catalog=catalog,
+                    main_channel=main_channel,
+                )
 
             await main_channel.publish({
                 "event": "request_end",
@@ -1012,6 +1071,7 @@ async def _run_skill_stream_producer(
         )
         finalize_request_usage(logger)
         finalize_request_timing(logger)
+        _load_metrics.record_request_done(_load_metrics.skill_for(session_id))
         accumulate_to_session(session_id, request_usage)
         if done_flag:
             finalize_session_usage(session_id, logger)

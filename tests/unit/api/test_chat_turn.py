@@ -136,7 +136,7 @@ def _turn(text: str, *, session_id="sdk-x", duration_ms=100, cost_usd=0.001, ski
     """Build one turn's worth of streamed messages."""
     blocks = [_FakeTextBlock(text)]
     if skill_use:
-        blocks.append(_FakeToolUseBlock("Skill"))
+        blocks.append(_FakeToolUseBlock("Skill"))  # type: ignore[arg-type]
     return [
         _FakeAssistantMessage(blocks),
         _FakeResultMessage(
@@ -193,7 +193,7 @@ async def test_consume_stream_sanitizes_per_block_log_snippets(caplog):
     app_logger.addHandler(caplog.handler)
     app_logger.setLevel(logging.INFO)
     try:
-        await stream_mod._consume_stream(client)
+        await stream_mod._consume_stream(client)  # type: ignore[arg-type]
     finally:
         app_logger.removeHandler(caplog.handler)
         if original_thinking is not None:
@@ -231,7 +231,7 @@ async def test_consume_stream_scans_after_strip_markers(caplog):
     audit_logger.addHandler(caplog.handler)
     audit_logger.setLevel(logging.WARNING)
     try:
-        await stream_mod._consume_stream(client)
+        await stream_mod._consume_stream(client)  # type: ignore[arg-type]
     finally:
         audit_logger.removeHandler(caplog.handler)
     audit_messages = [r.getMessage() for r in caplog.records if r.name == "audit"]
@@ -558,8 +558,8 @@ async def test_collect_turn_does_not_log_retry_result_when_retry_disabled(caplog
     app_logger = logging.getLogger("api.chat.turn")
     app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.INFO)
     try:
-        await stream_mod.collect_turn(  # type: ignore[arg-type]
-            client, StageCatalog(), timeout=5, allow_retry=False,
+        await stream_mod.collect_turn(
+            client, StageCatalog(), timeout=5, allow_retry=False,  # type: ignore[arg-type]
         )
     finally:
         app_logger.removeHandler(caplog.handler)
@@ -622,7 +622,7 @@ async def test_consume_stream_logs_server_tool_use(caplog):
     app_logger.addHandler(caplog.handler)
     app_logger.setLevel(logging.INFO)
     try:
-        await stream_mod._consume_stream(client)  # type: ignore[arg-type]
+        await stream_mod._consume_stream(client)  # type: ignore[arg-type]  # type: ignore[arg-type]
     finally:
         app_logger.removeHandler(caplog.handler)
 
@@ -646,7 +646,7 @@ async def test_consume_stream_logs_server_tool_result(caplog):
     app_logger.addHandler(caplog.handler)
     app_logger.setLevel(logging.INFO)
     try:
-        await stream_mod._consume_stream(client)  # type: ignore[arg-type]
+        await stream_mod._consume_stream(client)  # type: ignore[arg-type]  # type: ignore[arg-type]
     finally:
         app_logger.removeHandler(caplog.handler)
 
@@ -828,7 +828,7 @@ async def test_consume_stream_handles_multiple_server_tool_blocks_in_one_message
     app_logger = logging.getLogger("api.chat.turn")
     app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.INFO)
     try:
-        await stream_mod._consume_stream(client)  # type: ignore[arg-type]
+        await stream_mod._consume_stream(client)  # type: ignore[arg-type]  # type: ignore[arg-type]
     finally:
         app_logger.removeHandler(caplog.handler)
     log = "\n".join(r.getMessage() for r in caplog.records)
@@ -940,7 +940,7 @@ async def test_consume_stream_logs_api_error_status_on_errored_result(caplog):
     app_logger = logging.getLogger("api.chat.turn")
     app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.WARNING)
     try:
-        await stream_mod._consume_stream(client)  # type: ignore[arg-type]
+        await stream_mod._consume_stream(client)  # type: ignore[arg-type]  # type: ignore[arg-type]
     finally:
         app_logger.removeHandler(caplog.handler)
     log = "\n".join(r.getMessage() for r in caplog.records)
@@ -961,7 +961,7 @@ async def test_consume_stream_does_not_log_error_on_success(caplog):
     app_logger = logging.getLogger("api.chat.turn")
     app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.WARNING)
     try:
-        await stream_mod._consume_stream(client)  # type: ignore[arg-type]
+        await stream_mod._consume_stream(client)  # type: ignore[arg-type]  # type: ignore[arg-type]
     finally:
         app_logger.removeHandler(caplog.handler)
     log = "\n".join(r.getMessage() for r in caplog.records)
@@ -1000,3 +1000,31 @@ async def test_consume_stream_logs_rate_limit_event(caplog):
     # The RateLimitEvent must NOT corrupt the turn frame — the response
     # text is still collected from the AssistantMessage.
     assert "ok" in frame.text
+
+
+@pytest.mark.asyncio
+async def test_consume_stream_hides_upstream_error_surfaced_as_textblock():
+    """Regression: an upstream 403/quota body the CLI surfaces as an assistant
+    TextBlock must not reach the user-facing text. It used to ride out verbatim
+    because the safe_result_message guard only covered the ResultMessage path —
+    the TextBlock landed in chunks raw, and sanitize_text doesn't redact error
+    prose (provider name / billing URL)."""
+    raw = (
+        "Failed to authenticate. API Error: 403 You've reached your usage "
+        "limit for this billing cycle. Upgrade to get more: "
+        "https://www.kimi.com/code/console?from=quota-upgrade"
+    )
+    client = _FakeClient([[
+        _FakeAssistantMessage([_FakeTextBlock(raw)]),
+        _FakeResultMessage(
+            result=raw, is_error=True, api_error_status=403, subtype="error",
+        ),
+    ]])
+    frame = await stream_mod._consume_stream(client)  # type: ignore[arg-type]
+    assert "服务暂时不可用" in frame.text          # safe fallback present
+    low = frame.text.lower()
+    for leak in (
+        "kimi", "usage limit", "failed to authenticate",
+        "quota-upgrade", "upgrade to get more",
+    ):
+        assert leak not in low, f"leaked upstream detail {leak!r} in {frame.text!r}"

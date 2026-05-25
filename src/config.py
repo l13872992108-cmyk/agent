@@ -374,9 +374,20 @@ _UNTRUSTED_DATA_ANCHOR = """\
 # (POST tool → read result → emit next tool_use), despite the underlying
 # searches being independent (8 cities × 5 policy dimensions). See logs at
 # 2026-05-11 18:55-19:11 for the trace.
+#
+# ``TOOL_DISPATCH_MAX_BATCH`` (env) caps the advised per-message fan-out. It is
+# advisory — the SDK does not enforce it — but the number anchors the model's
+# batching habit. Default 16: aggressive because downstream upstreams (KB /
+# search) are typically idle while a single workflow runs serially; the binding
+# ceiling on this knob is the Anthropic side (output-token budget + provider
+# rate limits), NOT our backend, so do not raise it without watching for
+# upstream 429s. Read at import so the system-prompt string stays stable per
+# process (system-prompt cache friendliness).
 # ---------------------------------------------------------------------------
 
-_TOOL_DISPATCH_POLICY = """\
+_TOOL_DISPATCH_MAX_BATCH = int(os.getenv("TOOL_DISPATCH_MAX_BATCH", "16"))
+
+_TOOL_DISPATCH_POLICY = f"""\
 <TOOL_DISPATCH_POLICY>
 
 Every tool_use block emitted in a single assistant message dispatches concurrently. The default habit of issuing one tool, reading its result, then deciding the next call serializes work that is logically independent. Override that habit deliberately.
@@ -396,7 +407,7 @@ Serialize when:
 - A surprising or out-of-range value needs cross-checking against another source.
 - A query is being refined because the first attempt missed its target.
 
-Batch size: keep concurrent batches at no more than six tool_use blocks. Beyond that, output-token budgets and provider rate limits erode throughput; split into consecutive batches instead.
+Batch size: keep concurrent batches at no more than {_TOOL_DISPATCH_MAX_BATCH} tool_use blocks. Beyond that, output-token budgets and provider rate limits erode throughput; split into consecutive batches instead.
 
 Agent subagents (Agent tool, e.g. subagent_type=Explore) are not free — each one incurs roughly 10–30 seconds of startup plus a summarization round-trip. Spawn one only when all three hold:
 

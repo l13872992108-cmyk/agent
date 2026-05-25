@@ -101,6 +101,117 @@ def test_collect_skips_specs_without_name(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# scan_output_files — output/-wide display scan (declared=final, else=intermediate)
+# ---------------------------------------------------------------------------
+
+def test_scan_classifies_declared_as_final_undeclared_as_intermediate(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    _write(out / "report.html", "<html/>")
+    _write(out / "final_report.md", "# report")
+    _write(out / "product_innovation.html", "<html/>")   # undeclared, whitelisted
+
+    specs = [
+        _Spec(name="final_report.md", media_type="text/markdown"),
+        _Spec(name="report.html", media_type="text/html"),
+    ]
+    scanned = scanner.scan_output_files(workspace, specs)
+    by_name = {s.name: s for s in scanned}
+    assert by_name["final_report.md"].role == scanner.ROLE_FINAL
+    assert by_name["report.html"].role == scanner.ROLE_FINAL
+    assert by_name["product_innovation.html"].role == scanner.ROLE_INTERMEDIATE
+    # declared carry their media_type; intermediate defer to registry inference
+    assert by_name["report.html"].media_type == "text/html"
+    assert by_name["product_innovation.html"].media_type is None
+
+
+def test_scan_lists_finals_first_in_manifest_order(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    _write(out / "final_report.md")
+    _write(out / "report.html")
+    _write(out / "aaa_intermediate.md")  # sorts before finals alphabetically
+
+    specs = [
+        _Spec(name="final_report.md"),
+        _Spec(name="report.html"),
+    ]
+    scanned = scanner.scan_output_files(workspace, specs)
+    # finals first (manifest order), then intermediates (sorted) — not alpha overall
+    assert [s.name for s in scanned] == [
+        "final_report.md", "report.html", "aaa_intermediate.md",
+    ]
+
+
+def test_scan_skips_non_whitelisted_undeclared_files(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    _write(out / "report.html")
+    _write(out / "data.json", "{}")      # undeclared, NOT whitelisted
+    _write(out / "chart.png", "x")       # undeclared, NOT whitelisted
+
+    scanned = scanner.scan_output_files(workspace, [_Spec(name="report.html")])
+    assert [s.name for s in scanned] == ["report.html"]
+
+
+def test_scan_includes_declared_output_with_non_whitelisted_suffix(tmp_path):
+    """Declared outputs bypass the whitelist — author opted in by declaring.
+
+    Mirrors the audit skill's ``SKILL.md.patched`` deliverable.
+    """
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    _write(out / "SKILL.md.patched", "patched")
+
+    scanned = scanner.scan_output_files(
+        workspace, [_Spec(name="SKILL.md.patched", media_type="text/markdown")],
+    )
+    assert [s.name for s in scanned] == ["SKILL.md.patched"]
+    assert scanned[0].role == scanner.ROLE_FINAL
+
+
+def test_scan_skips_missing_declared_outputs(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    _write(out / "report.html")
+
+    scanned = scanner.scan_output_files(
+        workspace,
+        [_Spec(name="report.html"), _Spec(name="final_report.md")],  # md absent
+    )
+    assert [s.name for s in scanned] == ["report.html"]
+
+
+def test_scan_rejects_symlinks(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    out.mkdir(parents=True)
+    real = _write(tmp_path / "real.md")
+    (out / "linked.md").symlink_to(real)
+
+    scanned = scanner.scan_output_files(workspace, [])
+    assert scanned == []
+
+
+def test_scan_empty_when_no_output_dir(tmp_path):
+    assert scanner.scan_output_files(tmp_path / "ws", [_Spec(name="x.md")]) == []
+
+
+def test_scan_intermediate_only_when_no_declared_match(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    _write(out / "notes.md")
+    _write(out / "draft.html")
+
+    scanned = scanner.scan_output_files(workspace, [_Spec(name="report.html")])
+    # report.html declared-but-absent → skipped; both real files are intermediate
+    assert {s.name: s.role for s in scanned} == {
+        "draft.html": scanner.ROLE_INTERMEDIATE,
+        "notes.md": scanner.ROLE_INTERMEDIATE,
+    }
+
+
+# ---------------------------------------------------------------------------
 # missing_required
 # ---------------------------------------------------------------------------
 

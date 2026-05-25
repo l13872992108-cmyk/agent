@@ -24,7 +24,8 @@ import httpx
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
-from _logging import get_logger
+import _load_metrics
+from _logging import current_session, get_logger
 from _request_usage import record_online_search
 
 logger = get_logger(__name__)
@@ -34,6 +35,13 @@ _DASHSCOPE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/responses"
 _BING_SEARCH_RSS_URL = "https://www.bing.com/search?format=rss&q={query}"
 _DEBUG = os.environ.get("ONLINE_SEARCH_DEBUG", "").lower() in ("1", "true", "yes")
 _SERVER_NAME = "online"
+
+# Query count above which the model should offload to an Agent subagent instead
+# of batching inline. Tracks ``TOOL_DISPATCH_MAX_BATCH`` (config.py): once a
+# research fan-out exceeds what one batch comfortably holds, a subagent
+# consolidates the queries and returns a single summary. Default 10; read at
+# import so the tool-description string is stable per process.
+_AGENT_THRESHOLD = int(os.environ.get("SEARCH_AGENT_THRESHOLD", "10"))
 _TOOL_NAME = "search"
 _TOOL_DESCRIPTION = (
     "Search the web and receive an LLM-synthesized answer with source URLs. "
@@ -51,7 +59,7 @@ _TOOL_DESCRIPTION = (
     "3. Split topics only when they are genuinely independent. Same-entity "
     "drill-down ('tell me about X' → 'and feature Y of X') wastes a call; "
     "merge into one query.\n"
-    "4. For multi-step research that needs 5+ queries with shared context, "
+    f"4. For multi-step research that needs {_AGENT_THRESHOLD}+ queries with shared context, "
     "spawn an Agent subagent (subagent_type=Explore) instead — it consolidates "
     "the queries internally and returns a single summary, freeing this "
     "conversation's context."
@@ -352,7 +360,11 @@ async def search(args: dict[str, Any]) -> dict[str, Any]:
     if _DEBUG:
         logger.debug("[online-search] TOOL CALL | query=%r", query)
 
-    result = await _call_online_search(query)
+    # Bracket the network call so the search concurrency gauge pairs enter/exit
+    # on every path. Skill comes from the request's session contextvar.
+    skill = _load_metrics.skill_for(current_session())
+    with _load_metrics.search_scope(skill):
+        result = await _call_online_search(query)
 
     if _DEBUG:
         logger.debug(

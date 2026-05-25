@@ -35,6 +35,8 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Literal
 
+import _load_metrics
+
 
 @dataclass
 class InFlightTurn:
@@ -87,6 +89,7 @@ async def acquire(
             return ("new", entry)
         if existing.prompt_fingerprint == prompt_fingerprint:
             return ("attach", existing)
+        _load_metrics.note_rej409()
         return ("conflict", existing)
 
 
@@ -172,6 +175,7 @@ async def acquire_stream(
             return ("new", entry)
         if existing.prompt_fingerprint == prompt_fingerprint:
             return ("attach", existing)
+        _load_metrics.note_rej409()
         return ("conflict", existing)
 
 
@@ -184,6 +188,14 @@ async def release_stream(session_id: str) -> None:
 def get_stream(session_id: str) -> InFlightStreamTurn | None:
     """Lookup helper — used by HTTP layer to detect attach vs new."""
     return _inflight_streams.get(session_id)
+
+
+def stream_stats() -> dict:
+    """Streaming counterpart of :func:`stats` — used by the load sampler."""
+    return {
+        "size": len(_inflight_streams),
+        "session_ids": list(_inflight_streams.keys()),
+    }
 
 
 # ---------------------------------------------------------------------------

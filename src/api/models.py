@@ -75,7 +75,13 @@ class SessionState(BaseModel):
 
 class ResourceInfo(BaseModel):
     resource_id: str = Field(..., description="资源 ID (16 位 hex hash)")
-    role: str = Field(..., description="artifact / attachment")
+    role: str = Field(
+        ...,
+        description=(
+            "final (declared deliverable, pin first) / intermediate "
+            "(undeclared output/ file) / artifact / attachment"
+        ),
+    )
     filename: str
     media_type: str
     # Size + content hash let consumers (e.g. datavibe-backend's capture

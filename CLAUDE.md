@@ -24,7 +24,7 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - `hook_block_ssrf` — **universal matcher**（不限 WebFetch），内部 self-filter 到 `WebFetch` + `mcp__*`；递归遍历 `tool_input` 任意嵌套字段，对 strip 后以 `http(s)://` 起头的字符串值做判定（`urlparse` + `ipaddress` 6 属性：loopback/link_local/private/multicast/unspecified/reserved），覆盖 IPv4 RFC 1918 + IPv6 内网；scheme 必须 ∈ {http, https}；非 IP 主机名走 `BLOCKED_HOSTNAMES`（localhost / GCP IMDS / Docker / k8s service DNS）；DNS rebinding 由 L3 出口防火墙兜底（**部署必须项**，见下方）
 - `max_turns=_MAX_TURNS`（默认 150，env `MAX_TURNS` 覆盖）— 防止无限循环；累计跨 `/chat` `/continue`，resume 不重置
 - HTTP `BodySizeLimitMiddleware` — 请求 body > `API_MAX_BODY_BYTES`（默认 1 MiB）→ 413
-- HTTP `GlobalConcurrencyMiddleware` — 进程内并发 ≥ `API_GLOBAL_CONCURRENCY`（默认 32）→ 429 + `Retry-After`；`/health` 绕过
+- HTTP `GlobalConcurrencyMiddleware` — 进程内并发 ≥ `API_GLOBAL_CONCURRENCY`（默认 64）→ 429 + `Retry-After`；`/health` 绕过
 - `api/app.py:_verify_production_config` — 启动期 sanity，`STRICT_PRODUCTION_CHECK=1` 时缺 `API_AUTH_TOKEN` / `CORS_ALLOWED_ORIGINS` 即 `raise`，强制 misconfig 在 deploy 阶段炸而非 runtime 静默放行；默认 unset 保留 dev 宽松行为
 - `config.py:_verify_hook_registry` — 每次 `_build_options()` 按 `_EXPECTED_HOOK_REGISTRY` 校验所有期望 hook 都注册了，缺一即 `raise`。匹配按 `__name__` 子串以容忍 factory wrapper 命名（如 `hook_protect_sensitive_files_for_workspace` 满足 `protect_sensitive` 要求）；新增 / 重命名 hook 时必须同步更新 `_EXPECTED_HOOK_REGISTRY`
 
@@ -74,8 +74,8 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 | Skill manifest（拼装） | `src/api/csip.py:_OUTPUTS_BLOCK_HEADER` | Write 路径强约束（`output/<name>`，禁绝对路径） | 英文 | 声明 outputs 的 skill 才注入 |
 | 控制 prompt（per-turn） | `src/api/chat/turn.py:_RETRY_NUDGE` | CSIP marker 缺失时催补的强阻断指令 | 英文 | 每行措辞配有上方代码注释解释来由，改动需保留这种"逐行注释"习惯 |
 | 后处理 prompt | `src/api/chat/summary.py:_SUMMARY_PROMPT` | 终端清单结论文本生成 | 中文 | declarative，禁止退回 persona 前缀（"你是 X"）/ 礼貌祈使（"请..."） |
-| 工具描述（MCP） | `src/mcp_servers/online_search.py:_TOOL_DESCRIPTION` | search 工具说明 | 英文 | 含 RULES 段：query 风格、40-90s 成本锚、同 message batch、5+ 查询改用 Agent；测试 `test_online_search_schema.py` pin 这三项 |
-| 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_ASK_DESCRIPTION` | KB 查询工具说明 | 英文 | 含 RULES 段：merge-over-split、parallel ≤3、`database` 必传；是平台内 tool description 的**风格基准** |
+| 工具描述（MCP） | `src/mcp_servers/online_search.py:_TOOL_DESCRIPTION` | search 工具说明 | 英文 | 含 RULES 段：query 风格、40-90s 成本锚、同 message batch、≥`SEARCH_AGENT_THRESHOLD`(默认10) 查询改用 Agent；测试 `test_online_search_schema.py` pin 这三项 |
+| 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_ASK_DESCRIPTION` | KB 查询工具说明 | 英文 | 含 RULES 段：merge-over-split、parallel ≤`KB_MAX_PARALLEL`(默认8)、`database` 必传；是平台内 tool description 的**风格基准** |
 | 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_LIST_DESCRIPTION` | KB 数据库列举工具说明 | 英文 | 简洁说明用途即可 |
 
 **新增 prompt 前必须先过的四个门槛（任何一个不过则不加）：**

@@ -12,7 +12,14 @@ from __future__ import annotations
 
 import pytest
 
-from security import EGRESS_BLOCKED, classify_upstream_error
+from security import (
+    EGRESS_BLOCKED,
+    UPSTREAM_AUTH,
+    UPSTREAM_QUOTA,
+    UPSTREAM_REJECTED,
+    classify_upstream_error,
+    safe_result_message,
+)
 from security.sanitize import scan_output_patterns
 
 
@@ -138,3 +145,102 @@ def test_clean_text_does_not_trigger_egress_pattern():
     assert "egress_proxy_leak" not in scan_output_patterns(
         "regular assistant prose with no proxy signature", source="test"
     )
+
+
+# ---------------------------------------------------------------------------
+# safe_result_message — the response-boundary policy (stricter than the
+# egress-only classifier). Hides upstream API rejections too.
+# ---------------------------------------------------------------------------
+
+
+# The exact body the user reported: an upstream LLM gateway 403 that leaks the
+# provider's identity (kimi.com), a billing URL, and an "upgrade" upsell.
+_REPORTED = (
+    "Failed to authenticate. API Error: 403 You've reached your usage limit "
+    "for this billing cycle. Your quota will be refreshed in the next cycle. "
+    "Upgrade to get more: https://www.kimi.com/code/console?from=quota-upgrade"
+)
+
+
+def test_reported_quota_error_is_hidden_at_boundary():
+    result = safe_result_message(_REPORTED, api_status=403)
+    assert result is not None
+    safe_msg, category = result
+    assert category in (UPSTREAM_AUTH, UPSTREAM_QUOTA)
+    # None of the leaky tokens may survive into the user-facing message.
+    for leak in ("kimi", "http", "quota", "billing", "usage limit", "upgrade", "403"):
+        assert leak.lower() not in safe_msg.lower(), f"leaked: {leak!r}"
+
+
+def test_reported_error_hidden_even_without_status():
+    """Signature match alone is enough — don't rely on the SDK populating
+    ``api_error_status`` for this CLI-wrapper phrasing."""
+    result = safe_result_message(_REPORTED)
+    assert result is not None
+    _, category = result
+    assert category in (UPSTREAM_AUTH, UPSTREAM_QUOTA)
+
+
+@pytest.mark.parametrize("body", [
+    "You've reached your usage limit for this billing cycle.",
+    "Insufficient credits. Upgrade to get more.",
+    "Your quota will be refreshed in the next cycle.",
+    "out of credits",
+    "exceeded your current quota",
+])
+def test_quota_signatures_hidden(body):
+    result = safe_result_message(body)
+    assert result is not None, f"expected hide for: {body!r}"
+    _, category = result
+    assert category == UPSTREAM_QUOTA
+
+
+@pytest.mark.parametrize("body", [
+    "Failed to authenticate.",
+    '{"error": {"type": "authentication_error", "message": "invalid x-api-key"}}',
+    "permission_error: your key lacks access",
+    "invalid bearer token",
+])
+def test_auth_signatures_hidden(body):
+    result = safe_result_message(body)
+    assert result is not None, f"expected hide for: {body!r}"
+    _, category = result
+    assert category == UPSTREAM_AUTH
+
+
+@pytest.mark.parametrize("status", [401, 402, 403, 429, 500, 502, 503, 529])
+def test_hard_status_backstop_hides_unrecognised_body(status):
+    """A body whose phrasing no signature matches is STILL hidden when the
+    upstream HTTP status says the request was rejected."""
+    body = "some opaque gateway error blob the regexes don't know"
+    result = safe_result_message(body, api_status=status)
+    assert result is not None
+    _, category = result
+    assert category == UPSTREAM_REJECTED
+
+
+def test_egress_body_still_classified_via_boundary():
+    """safe_result_message delegates to the egress classifier first."""
+    result = safe_result_message(
+        "ERROR: The requested URL could not be retrieved", api_status=403,
+    )
+    assert result is not None
+    _, category = result
+    assert category == EGRESS_BLOCKED
+
+
+def test_internal_termination_passes_through():
+    """max_turns-style end: no upstream status, no signature → pass through
+    so platform-internal terminations keep their own handling."""
+    assert safe_result_message("", api_status=None) is None
+    assert safe_result_message("conversation ended normally", api_status=None) is None
+
+
+def test_classify_upstream_error_stays_egress_only():
+    """Regression pin: the probe-grade classifier must NOT start matching
+    auth / quota bodies — the health probe reads its None as 'endpoint
+    reachable'. Overloading it would make a real quota error misdiagnose as
+    an egress block."""
+    assert classify_upstream_error(_REPORTED) is None
+    assert classify_upstream_error("You've reached your usage limit") is None
+    assert classify_upstream_error("Failed to authenticate.") is None

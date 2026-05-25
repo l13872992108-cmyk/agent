@@ -33,9 +33,9 @@ from claude_agent_sdk import (
 )
 
 from security import (
-    classify_upstream_error,
     get_audit_logger,
     observe_stage,
+    safe_result_message,
     sanitize_text,
     scan_output_patterns,
 )
@@ -260,26 +260,40 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                     )
         elif isinstance(msg, ResultMessage):
             result_text = msg.result or ""
+            # ``api_error_status`` is a claude-agent-sdk 0.1.76+ field not yet
+            # present in pyright's stubs.
+            api_status = msg.api_error_status  # pyright: ignore[reportAttributeAccessIssue]
             # When the SDK reports an error, ``result`` carries whatever body
-            # the upstream returned — including squid's HTML error page if
-            # the egress proxy blocked the host. Classify against known
-            # egress/network signatures and replace with a generic safe
-            # message so internal infrastructure detail never reaches the
-            # client. Clean upstream API errors (real 401/429/5xx) don't
-            # match a signature and pass through unchanged.
-            if msg.is_error and result_text:
-                classified = classify_upstream_error(result_text)
+            # the upstream returned — squid's HTML error page if the egress
+            # proxy blocked the host, OR an upstream API rejection body (auth
+            # failure / quota / billing) that embeds the provider's identity
+            # and billing URLs. ``safe_result_message`` replaces both with a
+            # generic safe message (egress signatures, auth/quota signatures,
+            # or any hard upstream-rejection HTTP status) so neither infra
+            # detail nor provider identity reaches the client. Platform-
+            # internal terminations (e.g. max_turns, no status, no signature)
+            # still pass through unchanged.
+            if msg.is_error:
+                classified = safe_result_message(result_text, api_status=api_status)
                 if classified is not None:
                     safe_msg, category = classified
-                    # ``api_error_status`` is a claude-agent-sdk 0.1.76+
-                    # field not yet present in pyright's stubs.
-                    api_status = msg.api_error_status  # pyright: ignore[reportAttributeAccessIssue]
                     get_audit_logger().warning(
                         "UPSTREAM_ERROR_CLASSIFIED category=%s api_status=%s "
                         "subtype=%s original_len=%d",
                         category, api_status, msg.subtype,
                         len(result_text),
                     )
+                    # The same upstream error usually ALSO surfaced as an
+                    # assistant TextBlock earlier this turn (the CLI prints it as
+                    # text), already sitting in ``chunks`` verbatim — and
+                    # ``sanitize_text`` doesn't redact error prose (provider
+                    # name, billing URL). On a classified upstream rejection the
+                    # whole turn IS the error, so discard the accumulated leaked
+                    # text and keep only the safe message. (Trade-off: a rare
+                    # real partial answer before a mid-stream quota hit is
+                    # dropped too — leak-prevention wins; original_len is in the
+                    # audit line above.)
+                    chunks.clear()
                     result_text = safe_msg
             _append_chunk(chunks, result_text)
             sdk_session_id = msg.session_id
@@ -298,11 +312,9 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
             # error results (e.g. 429 / 500 / 529). Surface it on errored
             # turns so operators can classify failures from one log line
             # instead of fishing in the audit trail. Safe to log — it's a
-            # status code, no secrets or model output.
+            # status code, no secrets or model output. ``api_status`` was
+            # read once above and reused here.
             if msg.is_error:
-                # ``api_error_status`` is a claude-agent-sdk 0.1.76+ field
-                # not yet present in pyright's stubs.
-                api_status = msg.api_error_status  # pyright: ignore[reportAttributeAccessIssue]
                 logger.warning(
                     "[turn-result-error] subtype=%s api_status=%s stop_reason=%s",
                     msg.subtype, api_status, msg.stop_reason,

@@ -34,6 +34,7 @@ from .. import sessions
 from .. import storage
 from . import pool as pool
 from . import workspace as ws
+import _load_metrics
 from _logging import get_logger, set_session, timed
 from _request_timing import request_timing_scope, set_extras as set_timing_extras
 from _request_usage import (
@@ -120,6 +121,9 @@ def _record_request_into_session(session_id: str, request_usage, done: bool) -> 
     emit ``[session-usage]`` and clear. Must be called *after* the
     ``request_usage_scope`` exits so logs land in the natural order."""
     accumulate_to_session(session_id, request_usage)
+    # One completed request for the load window's throughput counter (any
+    # outcome). Both run_skill and chat funnel through here.
+    _load_metrics.record_request_done(_load_metrics.skill_for(session_id))
     if done:
         finalize_session_usage(session_id, logger)
 
@@ -421,6 +425,7 @@ async def run_skill(
     6. On done=true, finalize artifacts and replace message with clean summary.
     """
     set_session(session_id)
+    _load_metrics.bind_session(session_id, skill_name)
     with request_timing_scope("run_skill", logger), \
             request_usage_scope(logger) as request_usage:
         logger.info("skill=%s project=%s topic_len=%d", skill_name, project_name, len(topic))
@@ -517,6 +522,7 @@ async def chat(*, session_id: str, feedback: str) -> dict:
             session_id=session_id,
         )
         skill_name = meta.get("skill_name") or ""
+        _load_metrics.bind_session(session_id, skill_name)
         catalog = csip.load_catalog(skill_name, workspace)
         # Refresh fingerprints in case the platform restarted between turns
         # (registry is in-memory). Idempotent for the warm path.

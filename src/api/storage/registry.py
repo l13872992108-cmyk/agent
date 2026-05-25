@@ -26,7 +26,7 @@ from security.constants import BLOCKED_PATH_PREFIXES
 from .. import _db
 from . import cleanup as results_mod
 from .media import media_type
-from .scanner import collect_declared_outputs
+from .scanner import collect_declared_outputs, scan_output_files
 
 
 # ---------------------------------------------------------------------------
@@ -412,24 +412,35 @@ def _save_result_impl(
         return text, summary
 
     workspace = Path(workspace_dir)
-    for collected in collect_declared_outputs(workspace, outputs):
-        if not collected.exists:
-            if collected.required:
-                summary.missing_required.append(collected.name)
-            else:
-                logger.info(
-                    "[manifest] optional output missing: %s (skipped)",
-                    collected.name,
-                )
-            continue
+
+    # Registration channel: every displayable file in ``output/`` — declared
+    # outputs as ``role="final"``, undeclared whitelisted files as
+    # ``role="intermediate"``. Finals come first so created_at order pins
+    # them ahead of intermediates (see ``scan_output_files``).
+    for scanned in scan_output_files(workspace, outputs):
         rid = register_file_resource(
             session_id,
-            collected.source_path,
-            role="artifact",
-            media_type_override=collected.media_type,
+            scanned.source_path,
+            role=scanned.role,
+            media_type_override=scanned.media_type,
         )
         if rid and rid not in summary.artifacts:
             summary.artifacts.append(rid)
+
+    # Validation channel (unchanged semantics): only *declared required*
+    # outputs that are absent drive the client's missing_required warning;
+    # the in-conversation retry already ran upstream against the same
+    # manifest (see runner.batch._collect_with_outputs_retry).
+    for collected in collect_declared_outputs(workspace, outputs):
+        if collected.exists:
+            continue
+        if collected.required:
+            summary.missing_required.append(collected.name)
+        else:
+            logger.info(
+                "[manifest] optional output missing: %s (skipped)",
+                collected.name,
+            )
 
     return text, summary
 

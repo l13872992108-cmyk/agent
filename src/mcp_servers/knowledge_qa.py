@@ -23,7 +23,8 @@ import httpx
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
-from _logging import get_logger
+import _load_metrics
+from _logging import current_session, get_logger
 from _request_usage import record_knowledge_qa
 
 logger = get_logger(__name__)
@@ -33,6 +34,12 @@ _AUTH_TOKEN = os.environ.get("YSINSIGHT_KNOWLEDGE_QA_TOKEN", "")
 _TOTAL_TIMEOUT_S = int(os.environ.get("YSINSIGHT_KNOWLEDGE_QA_TIMEOUT", "600"))
 _POLL_INTERVAL_S = int(os.environ.get("YSINSIGHT_KNOWLEDGE_QA_POLL_INTERVAL", "20"))
 _PER_REQUEST_TIMEOUT_S = 60.0
+
+# Advised ceiling on how many GENUINELY-INDEPENDENT KB topics the model fans out
+# in one assistant message. This one directly loads the KB upstream, so it scales
+# with backend headroom — raise it when the KB engine is idle. Default 8; read at
+# import so the tool-description string the model sees is stable per process.
+_MAX_PARALLEL = int(os.environ.get("KB_MAX_PARALLEL", "8"))
 
 _SERVER_NAME = "knowledge_qa"
 _ASK_DESCRIPTION = (
@@ -47,7 +54,7 @@ _ASK_DESCRIPTION = (
     "1 call with all 12 packed into the question is right). KB queries are "
     "slow (1–5 min) and each call costs separately.\n"
     "3. Split only when topics are GENUINELY unrelated, or a later question "
-    "depends on an earlier answer. Parallel ≤3 independent topics OK; never "
+    f"depends on an earlier answer. Parallel ≤{_MAX_PARALLEL} independent topics OK; never "
     "parallelize same-topic variants.\n"
     "4. `database` is REQUIRED. If unsure which one to use, call "
     "`list_databases` once and pick the exact name. Do not guess."
@@ -135,61 +142,66 @@ async def ask(args: dict[str, Any]) -> dict[str, Any]:
     if not database:
         return _error("database is required; call list_databases if unsure")
 
-    start = time.monotonic()
-    try:
-        async with httpx.AsyncClient(timeout=_PER_REQUEST_TIMEOUT_S) as client:
-            job_id = await _submit_job(client, question, database)
-            result = await _poll_job(client, job_id)
-    except httpx.HTTPStatusError as exc:
-        body = exc.response.text[:300] if exc.response is not None else ""
-        status = exc.response.status_code if exc.response is not None else "?"
-        logger.warning("[knowledge-qa] HTTP %s: %s", status, body)
-        # ``str(exc)`` is ``Server error '502 ...' for url 'http://<ip>/...'``
-        # which leaks the KB upstream host+path back to the model (and from
-        # there into PostToolUse audit). Return the status + truncated body
-        # only — both come from response.text which is already upstream-app-
-        # level data, no infra identity. See 2026-05-13 chaos run L5.
-        return _error(f"KB upstream HTTP {status}: {body}")
-    except TimeoutError as exc:
-        logger.warning("[knowledge-qa] %s", exc)
-        return _error("KB upstream timed out")
-    except Exception as exc:
-        # Generic httpx failures (ConnectError / ReadError / DNS) embed the
-        # target host in ``str(exc)`` — keep the type name for debugging via
-        # logger, but the model-facing return must not name the host.
-        logger.warning("[knowledge-qa] failed (%s): %s", type(exc).__name__, exc)
-        return _error(f"KB call failed ({type(exc).__name__})")
+    # Bracket the whole network + processing span so the KB concurrency gauge
+    # decrements on every return path (errors included). Skill comes from the
+    # request's session contextvar, set at the runner entry.
+    skill = _load_metrics.skill_for(current_session())
+    with _load_metrics.kb_scope(skill):
+        start = time.monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=_PER_REQUEST_TIMEOUT_S) as client:
+                job_id = await _submit_job(client, question, database)
+                result = await _poll_job(client, job_id)
+        except httpx.HTTPStatusError as exc:
+            body = exc.response.text[:300] if exc.response is not None else ""
+            status = exc.response.status_code if exc.response is not None else "?"
+            logger.warning("[knowledge-qa] HTTP %s: %s", status, body)
+            # ``str(exc)`` is ``Server error '502 ...' for url 'http://<ip>/...'``
+            # which leaks the KB upstream host+path back to the model (and from
+            # there into PostToolUse audit). Return the status + truncated body
+            # only — both come from response.text which is already upstream-app-
+            # level data, no infra identity. See 2026-05-13 chaos run L5.
+            return _error(f"KB upstream HTTP {status}: {body}")
+        except TimeoutError as exc:
+            logger.warning("[knowledge-qa] %s", exc)
+            return _error("KB upstream timed out")
+        except Exception as exc:
+            # Generic httpx failures (ConnectError / ReadError / DNS) embed the
+            # target host in ``str(exc)`` — keep the type name for debugging via
+            # logger, but the model-facing return must not name the host.
+            logger.warning("[knowledge-qa] failed (%s): %s", type(exc).__name__, exc)
+            return _error(f"KB call failed ({type(exc).__name__})")
 
-    duration_ms = (time.monotonic() - start) * 1000
-    usage = result.get("usage") or {}
-    # Token usage here is the *external* KB-side LLM consumption, billed
-    # against the YS Insight account — not our MiniMax/Anthropic budget.
-    # We log it for visibility but don't aggregate into the platform's
-    # est_cost_usd (different provider, different rate card).
-    #
-    # Field shape mirrors knowledge-engine's UsageInfo (its own
-    # ResultMessage.usage was switched to the Anthropic 4-bucket form,
-    # so total_tokens / input / output / cache_* are now first-class).
-    # cost_usd is what knowledge-engine's SDK reported; treat as advisory
-    # only since their upstream may also be a third-party gateway.
-    logger.info(
-        "[knowledge-qa-usage] database=%s total=%s input=%s output=%s cache_create=%s cache_read=%s cost_usd=%s duration_ms=%.0f usage=%s",
-        database,
-        usage.get("total_tokens"),
-        usage.get("input_tokens"),
-        usage.get("output_tokens"),
-        usage.get("cache_creation_input_tokens"),
-        usage.get("cache_read_input_tokens"),
-        usage.get("cost_usd"),
-        duration_ms,
-        json.dumps(usage, ensure_ascii=False) if usage else "null",
-    )
-    record_knowledge_qa(usage.get("total_tokens") or 0)
+        duration_ms = (time.monotonic() - start) * 1000
+        usage = result.get("usage") or {}
+        # Token usage here is the *external* KB-side LLM consumption, billed
+        # against the YS Insight account — not our MiniMax/Anthropic budget.
+        # We log it for visibility but don't aggregate into the platform's
+        # est_cost_usd (different provider, different rate card).
+        #
+        # Field shape mirrors knowledge-engine's UsageInfo (its own
+        # ResultMessage.usage was switched to the Anthropic 4-bucket form,
+        # so total_tokens / input / output / cache_* are now first-class).
+        # cost_usd is what knowledge-engine's SDK reported; treat as advisory
+        # only since their upstream may also be a third-party gateway.
+        logger.info(
+            "[knowledge-qa-usage] database=%s total=%s input=%s output=%s cache_create=%s cache_read=%s cost_usd=%s duration_ms=%.0f usage=%s",
+            database,
+            usage.get("total_tokens"),
+            usage.get("input_tokens"),
+            usage.get("output_tokens"),
+            usage.get("cache_creation_input_tokens"),
+            usage.get("cache_read_input_tokens"),
+            usage.get("cost_usd"),
+            duration_ms,
+            json.dumps(usage, ensure_ascii=False) if usage else "null",
+        )
+        record_knowledge_qa(usage.get("total_tokens") or 0)
 
-    answer = result.get("result") or ""
-    if not answer:
-        return _error("KB returned empty result")
-    return _text(answer)
+        answer = result.get("result") or ""
+        if not answer:
+            return _error("KB returned empty result")
+        return _text(answer)
 
 
 @tool(
