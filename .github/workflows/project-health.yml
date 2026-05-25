@@ -29,6 +29,13 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-extras
 
+      - name: Type check (src)
+        # Gate source type-correctness. Scoped to src/ via pyproject
+        # `[tool.pyright] include` — tests are excluded (mocks/stubs are
+        # inherent type-mismatch noise). pyright is a dev dependency
+        # (PyPI package bundles its node runtime), so this is hermetic.
+        run: uv run pyright
+
       - name: Run unit tests (skip integration)
         # Integration tests under tests/integration/ require live LLM /
         # KB / search credentials and 17+ minutes per run; CI skips them.

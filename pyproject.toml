@@ -22,6 +22,9 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "pip-audit>=2.7",
+    # Hermetic type-checker for CI (`uv run pyright`). The PyPI package
+    # bundles its own node runtime, so CI doesn't need a separate npm install.
+    "pyright>=1.1.400",
 ]
 
 [tool.pytest.ini_options]
@@ -35,6 +38,12 @@ markers = [
 ]
 
 [tool.pyright]
+# Gate source strictly (CI runs `uv run pyright`); tests are intentionally
+# out of scope — they use mocks / stubs / duck-typed doubles that pyright
+# flags as mismatches against production signatures (high-noise, low-signal,
+# inherent to mocking). The PostToolUse type-check hook mirrors this src-only
+# scope. Explicit-path runs (`pyright src/foo.py`) still work for the hook.
+include = ["src"]
 extraPaths = ["src", "."]
 # Pin pyright to the project venv interpreter so it resolves against the
 # pinned claude-agent-sdk (>=0.1.80, see [project].dependencies), not whatever

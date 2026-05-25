@@ -30,9 +30,19 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
     try:
         target = Path(raw_path).resolve()
-        target.relative_to(repo_root)
+        rel = target.relative_to(repo_root)
     except (OSError, ValueError):
         # Edits outside the repo (rare) — not our concern.
+        return 0
+
+    # Type-check source only. Tests use mocks / stubs / duck-typed doubles
+    # that pyright flags as type mismatches against the production signatures
+    # (e.g. a fake passed where ClaudeSDKClient is expected) — high-noise,
+    # low-signal, and inherent to mocking. Source correctness is the valuable
+    # gate, and this mirrors CI's `uv run pyright` (scoped to src via
+    # pyproject `[tool.pyright] include`). Without this, pre-existing
+    # test-double typing debt blocks unrelated test edits.
+    if not rel.parts or rel.parts[0] != "src":
         return 0
 
     pyright = shutil.which("pyright")
@@ -51,7 +61,7 @@ def main() -> int:
         return 0
 
     print(
-        f"[type-check-py] pyright reported errors in {target.relative_to(repo_root)}:",
+        f"[type-check-py] pyright reported errors in {rel}:",
         file=sys.stderr,
     )
     tail = "\n".join(result.stdout.splitlines()[-40:])

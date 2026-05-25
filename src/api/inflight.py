@@ -33,9 +33,16 @@ import asyncio
 import hashlib
 import time
 from dataclasses import dataclass
-from typing import Callable, Literal
+from typing import TYPE_CHECKING, Callable, Literal
 
 import _load_metrics
+
+if TYPE_CHECKING:
+    # Type-only import: annotating ``InFlightStreamTurn.channel`` as the real
+    # EventChannel lets callers use ``.subscribe()``/``.publish()`` without
+    # pyright seeing ``object``. ``from __future__ import annotations`` keeps
+    # this lazy, so there's no runtime import cycle (channel imports inflight).
+    from api.chat.channel import EventChannel
 
 
 @dataclass
@@ -143,7 +150,7 @@ class InFlightStreamTurn:
     responsible for ``release_stream`` once the producer has closed the
     channel — there's no Task done-callback hook here.
     """
-    channel: object  # api.chat.channel.EventChannel — fwd-typed to avoid cycle
+    channel: EventChannel  # type-only import (see TYPE_CHECKING above) — no runtime cycle
     prompt_fingerprint: str
     started_at: float
 
@@ -155,7 +162,7 @@ _stream_lock = asyncio.Lock()
 async def acquire_stream(
     session_id: str,
     prompt_fingerprint: str,
-    channel_factory: Callable[[], object],
+    channel_factory: Callable[[], EventChannel],
 ) -> tuple[Verdict, InFlightStreamTurn]:
     """Atomic check-or-register for a streaming turn.
 
@@ -206,7 +213,7 @@ def stream_stats() -> dict:
 # main turn. Empty when no turn is in-flight (sidecar 404).
 # ---------------------------------------------------------------------------
 
-_thinking_channels: dict[str, object] = {}
+_thinking_channels: dict[str, EventChannel] = {}
 
 # Per-session ``asyncio.Event`` set by ``register_thinking_channel``. Lets
 # ``await_thinking_channel`` block until the registration races complete
@@ -215,7 +222,7 @@ _thinking_channels: dict[str, object] = {}
 _thinking_channel_ready: dict[str, asyncio.Event] = {}
 
 
-def register_thinking_channel(session_id: str, channel: object) -> None:
+def register_thinking_channel(session_id: str, channel: EventChannel) -> None:
     _thinking_channels[session_id] = channel
     evt = _thinking_channel_ready.get(session_id)
     if evt is None:
@@ -229,13 +236,13 @@ def unregister_thinking_channel(session_id: str) -> None:
     _thinking_channel_ready.pop(session_id, None)
 
 
-def get_thinking_channel(session_id: str) -> object | None:
+def get_thinking_channel(session_id: str) -> EventChannel | None:
     return _thinking_channels.get(session_id)
 
 
 async def await_thinking_channel(
     session_id: str, *, timeout: float,
-) -> object | None:
+) -> EventChannel | None:
     """Return the registered channel, blocking up to ``timeout`` seconds.
 
     Closes the unavoidable race between two concurrent client requests:
