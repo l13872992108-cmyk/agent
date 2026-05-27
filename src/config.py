@@ -644,8 +644,9 @@ def _resolve_upstream_profile(
 ) -> Optional[tuple[Optional[str], str, str]]:
     """Resolve a per-project upstream profile label to (base_url, auth, model).
 
-    The label (e.g. ``remote.litellm.qwen``) is an opaque key: uppercase it,
-    ``.`` -> ``_``, and read ``UPSTREAM_<KEY>_BASE_URL`` / ``_AUTH`` / ``_MODEL``.
+    The label (e.g. ``qwen``, or a dotted/hyphenated ``vendor.fast-v2`` mapping
+    to ``UPSTREAM_VENDOR_FAST_V2_*``) is an opaque key: uppercase it, ``.``/``-``
+    -> ``_``, and read ``UPSTREAM_<KEY>_BASE_URL`` / ``_AUTH`` / ``_MODEL``.
     Returns ``None`` when no label is set (caller keeps global behaviour). An
     empty ``BASE_URL`` is allowed and returned as ``None`` (-> direct to the SDK's
     default Anthropic endpoint, no litellm hop).

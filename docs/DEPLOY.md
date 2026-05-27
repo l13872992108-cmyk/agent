@@ -401,22 +401,22 @@ app 容器  ──Anthropic /v1/messages──▶  skill-litellm:4000  ──Ope
 
 **两个 `.env` 的 key 分工（最容易混）：**
 
-| profile | 真实 key 放哪 | app `.env` 的 `_AUTH` |
+| profile 类型 | 真实 key 放哪 | app `.env` 的 `_AUTH` |
 |---|---|---|
-| `remote.*`（经网关，OpenAI 协议） | `deploy/litellm.env`（`QWEN_API_KEY` 等） | `sk-noauth`（占位/网关 auth）；app 不持有真实 key |
-| `local.*`（直连，Anthropic 协议） | app `.env` 的 `_AUTH` 本身 | 那家上游的真实 key（直连，不经 litellm） |
+| 经网关（OpenAI 协议，`base_url`=`skill-litellm:4000`） | `deploy/litellm.env`（`QWEN_API_KEY` 等） | `sk-noauth`（占位/网关 auth）；app 不持有真实 key |
+| 直连（Anthropic 协议，`base_url` 指上游或留空） | app `.env` 的 `_AUTH` 本身 | 那家上游的真实 key（不经 litellm） |
 
 ### 6.3 启用步骤（per-project）
 
-1. **`deploy/litellm.config.yaml`** 给目标上游加一条 `model_name`（仅 OpenAI 协议上游需要；`local.*` 直连家跳过此步）。文件由 `local_build_upload.sh` 自动上传。
+1. **`deploy/litellm.config.yaml`** 给目标上游加一条 `model_name`（仅 OpenAI 协议上游需要；直连 Anthropic 协议的上游跳过此步）。文件由 `local_build_upload.sh` 自动上传。
 2. **服务器 `deploy/litellm.env`** 填该上游真实 key（`QWEN_API_KEY=...`）。
-3. **app `.env`** 加 profile：
+3. **app `.env`** 加 profile（label 是不透明 key、由你自取；这里用 realestate 实际用的 `qwen`）：
    ```bash
-   UPSTREAM_REMOTE_LITELLM_QWEN_BASE_URL=http://skill-litellm:4000
-   UPSTREAM_REMOTE_LITELLM_QWEN_AUTH=sk-noauth
-   UPSTREAM_REMOTE_LITELLM_QWEN_MODEL=qwen      # = litellm model_name
+   UPSTREAM_QWEN_BASE_URL=http://skill-litellm:4000
+   UPSTREAM_QWEN_AUTH=sk-noauth
+   UPSTREAM_QWEN_MODEL=qwen      # = litellm model_name
    ```
-4. **`metadata.toml`** `[project.X] upstream = "remote.litellm.qwen"`。
+4. **`metadata.toml`** `[project.realestate] upstream = "qwen"`（已配）。label = profile 的 `UPSTREAM_<LABEL>_` 中段（大写、`.`/`-`→`_`）。
 5. 新上游 host 进 **`deploy/squid.conf`** 白名单（§1.2）。
 6. 部署：`bash ./scripts/server_load_and_run.sh`。**网关启用自动识别**——第 2 步建好 `deploy/litellm.env` 后脚本自动拉 sidecar（无需 flag）；`USE_LITELLM=1`/`0` 可强制开/关。脚本会:① 起 litellm 后**轮询其容器状态 + `/health/liveliness`**(崩了/超时即 dump 日志 `exit 1`)→ ② app `/health` → ③ egress 自检(app→白名单 + 非白名单 403 + **litellm→每个上游经 squid 可达**)。任一不过 `exit 1`。
 
@@ -437,9 +437,9 @@ app 容器  ──Anthropic /v1/messages──▶  skill-litellm:4000  ──Ope
 `metadata.toml` 的 `[project.X] upstream = "<label>"` 让单个项目走指定上游;不填=全局默认。label 解析自 `.env`(key = label 大写、`.`→`_`,前缀 `UPSTREAM_`,后缀 `_BASE_URL`/`_AUTH`/`_MODEL`):
 
 ```bash
-UPSTREAM_REMOTE_LITELLM_QWEN_BASE_URL=http://skill-litellm:4000   # 空=直连 SDK 默认
-UPSTREAM_REMOTE_LITELLM_QWEN_AUTH=sk-noauth
-UPSTREAM_REMOTE_LITELLM_QWEN_MODEL=qwen                            # = litellm model_name
+UPSTREAM_QWEN_BASE_URL=http://skill-litellm:4000   # 空=直连 SDK 默认
+UPSTREAM_QWEN_AUTH=sk-noauth
+UPSTREAM_QWEN_MODEL=qwen                            # = litellm model_name
 ```
 
 - base_url 指 `skill-litellm:4000` → 走网关(litellm 按 `MODEL` 别名 fan-out);指别家 Anthropic 端点或留空 → 直连。
@@ -452,27 +452,27 @@ UPSTREAM_REMOTE_LITELLM_QWEN_MODEL=qwen                            # = litellm m
 
 app `.env`(直连家 `_AUTH`=真实 key;网关家 `_AUTH`=占位,真实 key 在 litellm.env):
 ```bash
-# local.*(直连 Anthropic 协议端点)
-UPSTREAM_LOCAL_CLAUDE_SONNET_BASE_URL=                       # 空=api.anthropic.com
-UPSTREAM_LOCAL_CLAUDE_SONNET_AUTH=sk-ant-真实key
-UPSTREAM_LOCAL_CLAUDE_SONNET_MODEL=claude-sonnet-4-6
-UPSTREAM_LOCAL_MINIMAX_M1_BASE_URL=https://api.minimaxi.com/anthropic
-UPSTREAM_LOCAL_MINIMAX_M1_AUTH=minimax-真实token
-UPSTREAM_LOCAL_MINIMAX_M1_MODEL=MiniMax-M1
-# remote.*(经 litellm 网关,OpenAI 协议)
-UPSTREAM_REMOTE_LITELLM_QWEN_BASE_URL=http://skill-litellm:4000
-UPSTREAM_REMOTE_LITELLM_QWEN_AUTH=sk-noauth
-UPSTREAM_REMOTE_LITELLM_QWEN_MODEL=qwen
-UPSTREAM_REMOTE_LITELLM_DEEPSEEK_BASE_URL=http://skill-litellm:4000
-UPSTREAM_REMOTE_LITELLM_DEEPSEEK_AUTH=sk-noauth
-UPSTREAM_REMOTE_LITELLM_DEEPSEEK_MODEL=deepseek
+# 直连(Anthropic 协议端点)
+UPSTREAM_CLAUDE_SONNET_BASE_URL=                       # 空=api.anthropic.com
+UPSTREAM_CLAUDE_SONNET_AUTH=sk-ant-真实key
+UPSTREAM_CLAUDE_SONNET_MODEL=claude-sonnet-4-6
+UPSTREAM_MINIMAX_M1_BASE_URL=https://api.minimaxi.com/anthropic
+UPSTREAM_MINIMAX_M1_AUTH=minimax-真实token
+UPSTREAM_MINIMAX_M1_MODEL=MiniMax-M1
+# 经 litellm 网关(OpenAI 协议)
+UPSTREAM_QWEN_BASE_URL=http://skill-litellm:4000
+UPSTREAM_QWEN_AUTH=sk-noauth
+UPSTREAM_QWEN_MODEL=qwen
+UPSTREAM_DEEPSEEK_BASE_URL=http://skill-litellm:4000
+UPSTREAM_DEEPSEEK_AUTH=sk-noauth
+UPSTREAM_DEEPSEEK_MODEL=deepseek
 ```
 `deploy/litellm.env`(只网关家):`QWEN_API_KEY=...` / `DEEPSEEK_API_KEY=...`
 `deploy/litellm.config.yaml`(网关两条 `model_name`):`qwen`→dashscope、`deepseek`→api.deepseek.com
 `metadata.toml`:四个项目各 `upstream =` 上面四个 label 之一。
 `deploy/squid.conf` 白名单:`api.anthropic.com` / `api.minimaxi.com` / `dashscope.aliyuncs.com` / `api.deepseek.com`(直连家 + 网关家的真实上游 host 都要在)。
 
-走向:`local.*` 项目 app 直连对应端点(key 在 app .env);`remote.*` 项目 app→litellm:4000→(按 model 名)dashscope/deepseek(key 在 litellm.env)。
+走向:直连项目 app 直连对应端点(key 在 app .env);经网关项目 app→litellm:4000→(按 model 名)dashscope/deepseek(key 在 litellm.env)。
 
 #### 按请求选模型(VIP 等)
 

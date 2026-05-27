@@ -76,6 +76,17 @@ default via 10.88.0.1 dev eth1
 
 > netavark / aardvark-dns 时代：podman 默认 `podman` 网络是 `/16`，自建 `skill-app-net` 因为没显式指定 subnet 默认 `/24`（IPAM `host-local`）。CNI 3.4.4 时代 default route 即使 `--internal` 也会被 IPAM 写进容器（指向不实际转发的 bridge gateway），netavark 修了这个语义——`--internal` 网络真的没有 default。
 
+### 3.1 镜像组成:app 镜像 vs 运行时 sidecar
+
+app 镜像（`agent-skill-platform:latest`，由仓库 `Dockerfile` 构建）只含平台应用——`Dockerfile` 零 squid / litellm。squid 和 litellm 都是**独立官方镜像的运行时 sidecar**，podman 起容器时拉，配置运行时挂载、不烤进任何镜像：
+
+| sidecar | 镜像 | 默认 | 角色 | 配置 / secret |
+|---|---|---|---|---|
+| `skill-squid` | `docker.io/ubuntu/squid`（digest pin） | **开**（`SKIP_EGRESS_PROXY!=1`） | 出口防火墙，**部署硬要求**；litellm 的出网也得穿过它 | `squid.conf` 只读挂载（随上传） |
+| `skill-litellm` | `ghcr.io/berriai/litellm`（digest pin） | **关**（无 `deploy/litellm.env`） | 可选 Anthropic→OpenAI 协议翻译 | `litellm.config.yaml` 只读挂载；secret `litellm.env` 走 `--env-file`，gitignored + `.dockerignore`，连构建上下文都进不去 |
+
+正常生产形态：app 镜像 + squid sidecar（必备）+ litellm sidecar（按需）。三者镜像、配置、secret 互相隔离；改配置不用重建 app 镜像。
+
 ---
 
 ## 4. 四种请求的完整 trace（4.4 仅 litellm 网关启用时）

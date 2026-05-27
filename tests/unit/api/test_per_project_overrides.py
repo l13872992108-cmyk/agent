@@ -73,20 +73,30 @@ def test_int_field_rejects_bad_values(monkeypatch):
 
 
 def test_resolve_upstream_via_litellm(monkeypatch):
-    monkeypatch.setenv("UPSTREAM_REMOTE_LITELLM_QWEN_BASE_URL", "http://skill-litellm:4000")
-    monkeypatch.setenv("UPSTREAM_REMOTE_LITELLM_QWEN_AUTH", "sk-noauth")
-    monkeypatch.setenv("UPSTREAM_REMOTE_LITELLM_QWEN_MODEL", "qwen")
-    assert _resolve_upstream_profile("remote.litellm.qwen") == (
+    monkeypatch.setenv("UPSTREAM_QWEN_BASE_URL", "http://skill-litellm:4000")
+    monkeypatch.setenv("UPSTREAM_QWEN_AUTH", "sk-noauth")
+    monkeypatch.setenv("UPSTREAM_QWEN_MODEL", "qwen")
+    assert _resolve_upstream_profile("qwen") == (
         "http://skill-litellm:4000", "sk-noauth", "qwen",
     )
 
 
+def test_resolve_upstream_label_mangling(monkeypatch):
+    # label is opaque: dots AND hyphens both map to "_" in the env key
+    monkeypatch.setenv("UPSTREAM_VENDOR_FAST_V2_BASE_URL", "http://skill-litellm:4000")
+    monkeypatch.setenv("UPSTREAM_VENDOR_FAST_V2_AUTH", "sk-noauth")
+    monkeypatch.setenv("UPSTREAM_VENDOR_FAST_V2_MODEL", "fast-v2")
+    assert _resolve_upstream_profile("vendor.fast-v2") == (
+        "http://skill-litellm:4000", "sk-noauth", "fast-v2",
+    )
+
+
 def test_resolve_upstream_direct_empty_base_url(monkeypatch):
-    monkeypatch.setenv("UPSTREAM_LOCAL_CLAUDE_SONNET_BASE_URL", "")
-    monkeypatch.setenv("UPSTREAM_LOCAL_CLAUDE_SONNET_AUTH", "sk-ant-x")
-    monkeypatch.setenv("UPSTREAM_LOCAL_CLAUDE_SONNET_MODEL", "claude-sonnet-4-6")
+    monkeypatch.setenv("UPSTREAM_CLAUDE_SONNET_BASE_URL", "")
+    monkeypatch.setenv("UPSTREAM_CLAUDE_SONNET_AUTH", "sk-ant-x")
+    monkeypatch.setenv("UPSTREAM_CLAUDE_SONNET_MODEL", "claude-sonnet-4-6")
     # empty base_url -> None (direct to the SDK's default Anthropic endpoint)
-    assert _resolve_upstream_profile("local.claude.sonnet") == (
+    assert _resolve_upstream_profile("claude-sonnet") == (
         None, "sk-ant-x", "claude-sonnet-4-6",
     )
 
@@ -97,19 +107,19 @@ def test_resolve_upstream_none_or_blank_label():
 
 
 def test_resolve_upstream_incomplete_fails_loud(monkeypatch):
-    monkeypatch.setenv("UPSTREAM_REMOTE_LITELLM_QWEN_BASE_URL", "http://skill-litellm:4000")
-    monkeypatch.delenv("UPSTREAM_REMOTE_LITELLM_QWEN_AUTH", raising=False)
-    monkeypatch.delenv("UPSTREAM_REMOTE_LITELLM_QWEN_MODEL", raising=False)
+    monkeypatch.setenv("UPSTREAM_QWEN_BASE_URL", "http://skill-litellm:4000")
+    monkeypatch.delenv("UPSTREAM_QWEN_AUTH", raising=False)
+    monkeypatch.delenv("UPSTREAM_QWEN_MODEL", raising=False)
     with pytest.raises(UpstreamProfileError):
-        _resolve_upstream_profile("remote.litellm.qwen")
+        _resolve_upstream_profile("qwen")
 
 
 def test_upstream_profile_injects_env_and_model(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "_metadata_cache",
-                        {"foo": {"upstream": "remote.litellm.qwen"}})
-    monkeypatch.setenv("UPSTREAM_REMOTE_LITELLM_QWEN_BASE_URL", "http://skill-litellm:4000")
-    monkeypatch.setenv("UPSTREAM_REMOTE_LITELLM_QWEN_AUTH", "sk-noauth")
-    monkeypatch.setenv("UPSTREAM_REMOTE_LITELLM_QWEN_MODEL", "qwen")
+                        {"foo": {"upstream": "qwen"}})
+    monkeypatch.setenv("UPSTREAM_QWEN_BASE_URL", "http://skill-litellm:4000")
+    monkeypatch.setenv("UPSTREAM_QWEN_AUTH", "sk-noauth")
+    monkeypatch.setenv("UPSTREAM_QWEN_MODEL", "qwen")
     opts = build_agent_options(project_name="foo", cwd_override=str(tmp_path))
     assert opts.env["ANTHROPIC_BASE_URL"] == "http://skill-litellm:4000"
     assert opts.env["ANTHROPIC_AUTH_TOKEN"] == "sk-noauth"
@@ -118,10 +128,10 @@ def test_upstream_profile_injects_env_and_model(monkeypatch, tmp_path):
 
 def test_upstream_direct_omits_base_url(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "_metadata_cache",
-                        {"foo": {"upstream": "local.claude.sonnet"}})
-    monkeypatch.setenv("UPSTREAM_LOCAL_CLAUDE_SONNET_BASE_URL", "")
-    monkeypatch.setenv("UPSTREAM_LOCAL_CLAUDE_SONNET_AUTH", "sk-ant-x")
-    monkeypatch.setenv("UPSTREAM_LOCAL_CLAUDE_SONNET_MODEL", "claude-sonnet-4-6")
+                        {"foo": {"upstream": "claude-sonnet"}})
+    monkeypatch.setenv("UPSTREAM_CLAUDE_SONNET_BASE_URL", "")
+    monkeypatch.setenv("UPSTREAM_CLAUDE_SONNET_AUTH", "sk-ant-x")
+    monkeypatch.setenv("UPSTREAM_CLAUDE_SONNET_MODEL", "claude-sonnet-4-6")
     opts = build_agent_options(project_name="foo", cwd_override=str(tmp_path))
     assert "ANTHROPIC_BASE_URL" not in opts.env   # empty base_url -> not injected
     assert opts.env["ANTHROPIC_AUTH_TOKEN"] == "sk-ant-x"
@@ -138,10 +148,10 @@ def test_no_upstream_keeps_global_behaviour(monkeypatch, tmp_path):
 
 def test_explicit_model_arg_wins_but_base_url_from_profile(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "_metadata_cache",
-                        {"foo": {"upstream": "remote.litellm.qwen"}})
-    monkeypatch.setenv("UPSTREAM_REMOTE_LITELLM_QWEN_BASE_URL", "http://skill-litellm:4000")
-    monkeypatch.setenv("UPSTREAM_REMOTE_LITELLM_QWEN_AUTH", "sk-noauth")
-    monkeypatch.setenv("UPSTREAM_REMOTE_LITELLM_QWEN_MODEL", "qwen")
+                        {"foo": {"upstream": "qwen"}})
+    monkeypatch.setenv("UPSTREAM_QWEN_BASE_URL", "http://skill-litellm:4000")
+    monkeypatch.setenv("UPSTREAM_QWEN_AUTH", "sk-noauth")
+    monkeypatch.setenv("UPSTREAM_QWEN_MODEL", "qwen")
     opts = build_agent_options(project_name="foo", model="deepseek",
                                cwd_override=str(tmp_path))
     assert opts.model == "deepseek"             # explicit --model picks the alias
