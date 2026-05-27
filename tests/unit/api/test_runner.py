@@ -635,7 +635,10 @@ async def test_pool_hit_skips_connect_on_chat(monkeypatch, tmp_path):
         "chat() built a fresh client even though the pool had one"
     )
     assert runner._pool[sid] is cached, "pool entry was replaced on cache hit"
-    assert cached.queries[-1] == "continue", "pooled client did not receive the new prompt"
+    # ``_run_turn`` appends the <MARKER_REANCHOR> reminder to every turn's
+    # prompt, so the forwarded query starts with the feedback rather than
+    # equalling it exactly.
+    assert cached.queries[-1].startswith("continue"), "pooled client did not receive the new prompt"
 
 
 @pytest.mark.asyncio
@@ -950,3 +953,23 @@ def test_provision_workspace_raises_typed_error_for_missing_project(tmp_path, mo
     assert str(tmp_path) not in msg
     assert "/Users/" not in msg
     assert "/home/" not in msg
+
+
+# ---------------------------------------------------------------------------
+# per-request upstream threading
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_run_skill_persists_upstream_label(monkeypatch, tmp_path):
+    import config
+    monkeypatch.setattr(config, "_metadata_cache",
+                        {"datavibe": {"upstream": "claude-sonnet",
+                                      "upstream_options": ["claude-sonnet", "qwen-max"]}})
+    monkeypatch.setenv("UPSTREAM_QWEN_MAX_BASE_URL", "http://skill-litellm:4000")
+    monkeypatch.setenv("UPSTREAM_QWEN_MAX_AUTH", "sk-noauth")
+    monkeypatch.setenv("UPSTREAM_QWEN_MAX_MODEL", "qwen-max")
+    _patch_run_dependencies(monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path)
+    sid = sessions.new_session_id()
+    await runner.run_skill(session_id=sid, skill_name="demo", topic="x",
+                           project_name="datavibe", upstream="qwen-max")
+    assert sessions.get(sid).get("upstream_label") == "qwen-max"

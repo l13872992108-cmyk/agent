@@ -350,6 +350,18 @@ async def stream_turn(
             duration_ms = msg.duration_ms
             cost_usd = msg.total_cost_usd
             sdk_session_id = msg.session_id
+            # Per-run stop signal, mirror of chat/turn.py (source=stream) so one
+            # grep '[turn-stop]' audits sdk_turns / stop_reason across both the
+            # batch and SSE paths. ``num_turns`` = SDK internal agentic turns
+            # (bounded by max_turns), distinct from platform ``llm_turns``.
+            logger.info(
+                "[turn-stop] source=stream sdk_turns=%s stop_reason=%s subtype=%s "
+                "is_error=%s duration_ms=%s",
+                # ``num_turns`` via getattr — observability must never crash a
+                # turn if a message shape / SDK version lacks the field.
+                getattr(msg, "num_turns", None),
+                msg.stop_reason, msg.subtype, msg.is_error, duration_ms,
+            )
             # Surface token usage incl. cache_*_input_tokens so audits can
             # actually verify ``exclude_dynamic_sections=True`` is hitting
             # the upstream prompt cache (the only way to confirm without

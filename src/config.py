@@ -90,6 +90,20 @@ def _make_sdk_stderr_handler(session_id: Optional[str]) -> Optional[Callable[[st
 class ProjectNotFoundError(ValueError):
     """Raised when a project directory does not exist."""
 
+
+class UpstreamProfileError(ValueError):
+    """Raised when a project's ``upstream`` label is set but its ``.env`` profile
+    (``UPSTREAM_<KEY>_AUTH`` / ``_MODEL``) is incomplete. Fail loud — a half-
+    configured profile must never silently fall back to the global default and
+    route a project to the wrong model."""
+
+
+class UpstreamOptionError(ValueError):
+    """Raised when a request asks for an ``upstream`` label not in the project's
+    ``upstream_options`` allowlist. Fail loud (→ HTTP 400) — never silently serve
+    a different model than the caller asked for."""
+
+
 _DEFAULT_REQUEST_TIMEOUT_SECONDS = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "1800"))
 # Kept alongside the default for env-level override divergence (operators
 # can set ``DATAVIBE_REQUEST_TIMEOUT_SECONDS`` separately from the global
@@ -178,8 +192,15 @@ _INCLUDE_PARTIAL_MESSAGES = os.getenv(
 _THINKING_MODE = os.getenv("ENABLE_THINKING", "adaptive").lower().strip()
 _THINKING_BUDGET = int(os.getenv("ENABLE_THINKING_BUDGET", "10000"))
 
-from mcp_servers.knowledge_qa import build_knowledge_qa_server
-from mcp_servers.online_search import build_online_search_server
+from mcp_servers.amap import TOOL_NAMES as _AMAP_TOOL_NAMES, build_amap_server
+from mcp_servers.knowledge_qa import (
+    TOOL_NAMES as _KB_TOOL_NAMES,
+    build_knowledge_qa_server,
+)
+from mcp_servers.online_search import (
+    TOOL_NAMES as _ONLINE_TOOL_NAMES,
+    build_online_search_server,
+)
 from security import (
     hook_block_ssrf,
     hook_detect_injection,
@@ -291,7 +312,7 @@ def _verify_hook_registry(registry: Dict[HookEvent, List[HookMatcher]]) -> None:
         )
     _hook_registry_verified = True
 
-_ONLINE_SEARCH_TOOL_NAME = os.environ.get("ONLINE_SEARCH_TOOL_NAME", "mcp__online__search")
+_ONLINE_SEARCH_TOOL_NAME = os.environ.get("ONLINE_SEARCH_TOOL_NAME", _ONLINE_TOOL_NAMES[0])
 
 # Cached at module level — invalidated by calling refresh_metadata_cache().
 # Holds the raw [project.<name>] table so per-field readers (model, fallback,
@@ -464,9 +485,31 @@ def _build_system_prompt() -> SystemPromptPreset:
 
 
 def get_request_timeout(project_name: Optional[str] = None) -> int:
+    # Per-project ``request_timeout_seconds`` in metadata.toml wins — e.g. the
+    # ``pptx`` project's node-driven generation legitimately runs ~20 min, which
+    # leaves thin headroom under the 30-min default.
+    override = _read_project_int_field(project_name, "request_timeout_seconds")
+    if override is not None:
+        return override
     if project_name in _LONG_TIMEOUT_PROJECTS:
         return _DATAVIBE_REQUEST_TIMEOUT_SECONDS
     return _DEFAULT_REQUEST_TIMEOUT_SECONDS
+
+
+# Default effective char limit for the request ``topic`` / ``feedback``. The
+# Pydantic model ``max_length`` is a higher ABSOLUTE backstop (see models.py);
+# this is the per-project business limit enforced at the route boundary. Kept
+# at the historical 4000 so every project's input surface is unchanged unless
+# it explicitly opts into more via metadata.toml ``topic_max_chars`` (e.g. pptx
+# raises it so callers can pass a full markdown outline).
+_DEFAULT_TOPIC_MAX_CHARS = int(os.getenv("TOPIC_MAX_CHARS", "4000"))
+
+
+def get_topic_max_chars(project_name: Optional[str] = None) -> int:
+    override = _read_project_int_field(project_name, "topic_max_chars")
+    if override is not None:
+        return override
+    return _DEFAULT_TOPIC_MAX_CHARS
 
 
 def get_project_root() -> Path:
@@ -532,6 +575,24 @@ def _read_project_field(project_name: Optional[str], field: str) -> Optional[str
     return value if isinstance(value, str) and value else None
 
 
+def _read_project_int_field(project_name: Optional[str], field: str) -> Optional[int]:
+    """Read a positive int field from metadata.toml for the given project (cached).
+
+    Returns ``None`` for missing / non-int / non-positive values (``bool`` is a
+    subclass of ``int`` in Python, so it is rejected explicitly). Used for
+    per-project ``request_timeout_seconds`` / ``max_turns`` overrides.
+    """
+    if not project_name:
+        return None
+    if not _metadata_cache:
+        refresh_metadata_cache()
+    entry = _metadata_cache.get(project_name) or {}
+    value = entry.get(field)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
 def _read_project_model(project_name: Optional[str] = None) -> Optional[str]:
     """Read ``model`` from metadata.toml for the given project (cached)."""
     return _read_project_field(project_name, "model")
@@ -564,6 +625,48 @@ def _read_project_mcp_servers(project_name: Optional[str] = None) -> set[str]:
     return {str(s).strip() for s in raw if isinstance(s, str) and s.strip()}
 
 
+def _read_project_upstream_options(project_name: Optional[str] = None) -> set[str]:
+    """Return the set of upstream labels a caller MAY request for this project
+    (metadata.toml ``upstream_options``). Empty set → per-request selection
+    disabled for the project."""
+    if not project_name:
+        return set()
+    if not _metadata_cache:
+        refresh_metadata_cache()
+    raw = (_metadata_cache.get(project_name) or {}).get("upstream_options")
+    if not isinstance(raw, list):
+        return set()
+    return {str(s).strip() for s in raw if isinstance(s, str) and s.strip()}
+
+
+def _resolve_upstream_profile(
+    label: Optional[str],
+) -> Optional[tuple[Optional[str], str, str]]:
+    """Resolve a per-project upstream profile label to (base_url, auth, model).
+
+    The label (e.g. ``remote.litellm.qwen``) is an opaque key: uppercase it,
+    ``.`` -> ``_``, and read ``UPSTREAM_<KEY>_BASE_URL`` / ``_AUTH`` / ``_MODEL``.
+    Returns ``None`` when no label is set (caller keeps global behaviour). An
+    empty ``BASE_URL`` is allowed and returned as ``None`` (-> direct to the SDK's
+    default Anthropic endpoint, no litellm hop).
+
+    Raises:
+        UpstreamProfileError: label set but ``_AUTH`` or ``_MODEL`` missing.
+    """
+    if not label:
+        return None
+    key = label.upper().replace(".", "_").replace("-", "_")
+    prefix = f"UPSTREAM_{key}_"
+    base_url = os.environ.get(prefix + "BASE_URL", "").strip()
+    auth = os.environ.get(prefix + "AUTH", "").strip()
+    model = os.environ.get(prefix + "MODEL", "").strip()
+    if not auth or not model:
+        raise UpstreamProfileError(
+            f"上游 profile '{label}' 配置不完整：缺 {prefix}AUTH 或 {prefix}MODEL"
+        )
+    return (base_url or None, auth, model)
+
+
 def resolve_project_cwd(project_name: Optional[str] = None) -> Path:
     """Resolve the working directory for a skill run.
 
@@ -584,6 +687,7 @@ def resolve_project_cwd(project_name: Optional[str] = None) -> Path:
 def build_agent_options(
     project_name: Optional[str] = None,
     model: Optional[str] = None,
+    upstream_label: Optional[str] = None,
     resume: Optional[str] = None,
     extra_mcp_servers: Optional[dict[str, Any]] = None,
     extra_allowed_tools: Optional[list[str]] = None,
@@ -617,6 +721,30 @@ def build_agent_options(
     """
     runner_cwd = cwd_override if cwd_override else str(resolve_project_cwd(project_name))
     resolved_model = model or _read_project_model(project_name)
+
+    # Per-project upstream profile: metadata.toml ``upstream`` label → .env profile.
+    # When set it overrides base_url + auth (via ClaudeAgentOptions.env, which the
+    # SDK merges on top of os.environ) and the model (upstream + model are coupled
+    # — can't send a claude name to qwen). Explicit ``model`` arg still picks the
+    # alias sent to the profile's endpoint. Unset → global ANTHROPIC_BASE_URL +
+    # the model resolved above: zero behaviour change.
+    # Per-request upstream override (caller-supplied) must be in the project's
+    # allowlist; falls back to the project's default ``upstream`` when absent.
+    if upstream_label is not None and upstream_label not in _read_project_upstream_options(project_name):
+        raise UpstreamOptionError(
+            f"项目 '{project_name}' 不允许请求上游 '{upstream_label}'(不在 upstream_options 内)"
+        )
+    effective_label = upstream_label or _read_project_field(project_name, "upstream")
+    upstream = _resolve_upstream_profile(effective_label)
+    upstream_env: dict[str, str] = {}
+    if upstream is not None:
+        up_base_url, up_auth, up_model = upstream
+        if not model:
+            resolved_model = up_model
+        upstream_env["ANTHROPIC_AUTH_TOKEN"] = up_auth
+        if up_base_url:
+            upstream_env["ANTHROPIC_BASE_URL"] = up_base_url
+
     resolved_fallback = _read_project_fallback_model(project_name) or _FALLBACK_MODEL
 
     # Per-project MCP opt-in (metadata.toml ``mcp_servers``) gates the
@@ -630,6 +758,8 @@ def build_agent_options(
         build_knowledge_qa_server() if "knowledge_qa" in enabled_mcps else None
     )
     knowledge_qa_enabled = knowledge_qa_server is not None
+    amap_server = build_amap_server() if "amap" in enabled_mcps else None
+    amap_enabled = amap_server is not None
 
     # Write/Edit are allowed but confined to the session's workspace by
     # ``make_hook_protect_writes`` below. Bash is allowed but parsed and
@@ -651,9 +781,9 @@ def build_agent_options(
     else:
         allowed_tools.extend(["WebSearch", "WebFetch"])
     if knowledge_qa_enabled:
-        allowed_tools.extend(
-            ["mcp__knowledge_qa__ask", "mcp__knowledge_qa__list_databases"]
-        )
+        allowed_tools.extend(_KB_TOOL_NAMES)
+    if amap_enabled:
+        allowed_tools.extend(_AMAP_TOOL_NAMES)
     if extra_allowed_tools:
         allowed_tools.extend(extra_allowed_tools)
 
@@ -662,6 +792,8 @@ def build_agent_options(
         mcp_servers["online"] = online_server
     if knowledge_qa_server:
         mcp_servers["knowledge_qa"] = knowledge_qa_server
+    if amap_server:
+        mcp_servers["amap"] = amap_server
     if extra_mcp_servers:
         mcp_servers.update(extra_mcp_servers)
 
@@ -734,6 +866,14 @@ def build_agent_options(
     elif _THINKING_MODE in ("enabled", "on", "true", "1"):
         thinking_cfg = {"type": "enabled", "budget_tokens": _THINKING_BUDGET}
 
+    # Per-project ``max_turns`` in metadata.toml wins over the global default.
+    # The default (150) is tuned for research/conversation skills; a generation
+    # skill like pptx-generator does many serial Write+Bash(node) cycles within
+    # one turn for a multi-slide deck and can legitimately need more agentic
+    # headroom. Safe to raise per-project because pptx's tool surface is minimal
+    # and workspace-confined (Write/Edit/Bash only, no online/KB/Task).
+    max_turns = _read_project_int_field(project_name, "max_turns") or _MAX_TURNS
+
     return ClaudeAgentOptions(
         cwd=str(runner_cwd),
         setting_sources=["project"],
@@ -742,7 +882,7 @@ def build_agent_options(
         skills="all",
         permission_mode="dontAsk",
         disallowed_tools=disallowed_tools,
-        max_turns=_MAX_TURNS,
+        max_turns=max_turns,
         # Hard USD cap as a complement to ``max_turns`` — see _MAX_BUDGET_USD
         # comment for the threat model. ``None`` disables the cap (SDK default).
         max_budget_usd=_MAX_BUDGET_USD,
@@ -775,6 +915,10 @@ def build_agent_options(
         thinking=thinking_cfg,
         hooks=hook_registry,
         model=resolved_model,
+        # Per-project upstream override (empty dict → no override; SDK merges
+        # this on top of os.environ, so a partial dict is safe). See
+        # _resolve_upstream_profile.
+        env=upstream_env,
         resume=resume,
         # Capture subprocess stderr so the next ProcessError is debuggable.
         # The SDK hard-codes ``ProcessError.stderr="Check stderr output for

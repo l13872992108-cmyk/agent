@@ -82,12 +82,15 @@ podman inspect agent-skill-platform --format '{{.ImageDigest}}'
 | `api.minimaxi.com` | 备用摘要模型（`SUMMARY_MODEL=minimax` 时）| `src/api/chat/summary.py` |
 | `dashscope.aliyuncs.com` | 阿里百炼联网搜索后端 | `src/mcp_servers/online_search.py` |
 | `host.containers.internal:9000` | YS 知识库（同宿主机部署）| `src/mcp_servers/knowledge_qa.py`，`.env: YSINSIGHT_KNOWLEDGE_QA_URL` |
+| `restapi.amap.com` | 高德路径规划（通勤圈可达性）| `src/mcp_servers/amap.py`，`.env: AMAP_WEBSERVICE_KEY` |
 
 > **注**：`online_search.py` 还实现了 `www.bing.com` 作为 dashscope 失败时的 fallback；当前 `deploy/squid.conf` 中已注释（attack surface trade-off）。需要恢复 fallback resilience → 取消那行注释 + 在本表追加一行。
 
 > **切换 model provider**（改 `ANTHROPIC_BASE_URL` 指向新 host，如 anthropic → kimi / minimax / 自建 gateway）**必须**同步把新 host 加进 `public_whitelist`，否则 SDK 调用会被 squid 静默拒绝，返回的 HTML 错误体会通过 `ResultMessage.result` 走到 client（已有 `security.upstream_errors.classify_upstream_error` 做出口保护，把 squid 签名替换成安全文案 + 进 audit，但**不是修复手段**——根因仍是 squid 没放行）。流程同 §1.2。
 >
 > `scripts/server_load_and_run.sh` 的 egress 自检会读 `.env` 里 `ANTHROPIC_BASE_URL` 决定探什么 host，所以**忘加白名单 → 部署脚本直接 `exit 1`**，不需要手动再跑别的命令。失败时输出会带 `${URL} unreachable — check deploy/squid.conf` 提示。
+>
+> **启用 litellm 网关（per-project）时**：被路由到网关的项目，其 LLM 公网出口变成 litellm→上游（`dashscope` 默认，已在白名单）；新增上游时把 `deploy/litellm.config.yaml` 里该上游的 `api_base` host 加进 `public_whitelist`。路由是 per-project 的（不是全局改 `ANTHROPIC_BASE_URL`），详见 §6。
 
 ### 1.2 加一个新域名
 
@@ -367,3 +370,120 @@ podman exec agent-skill-platform sh -c "grep '\[load-snapshot-skill\]' logs/agen
 | `AUDIT_LOG_BACKUP_DAYS` | `365` | audit log 保留天数 |
 | `LOAD_SNAPSHOT_INTERVAL_S` | `60` | 周期 `[load-snapshot]` 负载快照间隔；调小抓更细尖峰、日志行更密。容量规划 grep 见 `93.logging.md §5` |
 | `UVICORN_RELOAD` | `false` | 生产保持 `false` |
+
+---
+
+## 6. LiteLLM 协议网关（可选，OpenAI 兼容上游）
+
+平台基于 Claude Agent SDK，讲 Anthropic `/v1/messages` 协议。要把 LLM 换成 **OpenAI 协议的上游**（如 qwen via DashScope compatible-mode、DeepSeek、OpenRouter），在中间插一个 **LiteLLM 协议网关**做翻译，**不改平台代码**，只动部署。**路由是 per-project 的**——按 `metadata.toml` 的 `[project.X] upstream` 逐项目决定走不走网关（§6.6），不配 `upstream` 的项目仍走原生 Anthropic；sidecar 由 `deploy/litellm.env` 是否存在自动拉起（`USE_LITELLM=1`/`0` 可强制）。
+
+> ⚠️ LiteLLM **不是** squid 的替代。squid 仍是唯一 egress 防火墙；LiteLLM 只是 app 与上游之间多插的一跳翻译网关。
+
+### 6.1 拓扑
+
+```
+app 容器  ──Anthropic /v1/messages──▶  skill-litellm:4000  ──OpenAI /chat/completions──▶  squid  ──▶  上游(dashscope…)
+(NO_PROXY 含 skill-litellm,             (sidecar,                (HTTPS_PROXY=squid,                 (public_whitelist
+ app→litellm 直连不绕 squid)             不发布端口到宿主机)        出口仍受 squid 白名单约束)            已含 dashscope)
+```
+
+关键不变量:**litellm 的上游出口仍过 squid**——OpenAI 协议这条公网出口没绕过 egress 防火墙。`:4000` 不发布到宿主机，只有同网络的 app 能访问。图里只画了"走网关"的项目;未配 `upstream` 的项目仍直连默认 Anthropic（§4.1 风格的 squid 直出），不经 litellm。
+
+### 6.2 文件 + 两个 `.env` 的分工
+
+| 文件 | 作用 |
+|------|------|
+| `deploy/litellm.config.yaml` | 网关配置：每个 OpenAI 协议上游一条 `model_name`，按请求 model 名路由 |
+| `deploy/litellm.env`（gitignore；模板 `.example`） | **网关侧**：各上游真实 key（`QWEN_API_KEY` 等），被 config.yaml 的 `os.environ/...` 读 |
+| `<app>/.env` | **app 侧**：per-project profile `UPSTREAM_<LABEL>_BASE_URL/_AUTH/_MODEL` |
+| `project_sources/metadata.toml` | `[project.X] upstream = "<label>"` 选 profile |
+| `scripts/server_load_and_run.sh` | `litellm.env` 存在则拉 sidecar（`USE_LITELLM` 可覆盖）+ 改 app `NO_PROXY` + litellm 健康检查 + egress 自检 litellm→每个上游 |
+
+**两个 `.env` 的 key 分工（最容易混）：**
+
+| profile | 真实 key 放哪 | app `.env` 的 `_AUTH` |
+|---|---|---|
+| `remote.*`（经网关，OpenAI 协议） | `deploy/litellm.env`（`QWEN_API_KEY` 等） | `sk-noauth`（占位/网关 auth）；app 不持有真实 key |
+| `local.*`（直连，Anthropic 协议） | app `.env` 的 `_AUTH` 本身 | 那家上游的真实 key（直连，不经 litellm） |
+
+### 6.3 启用步骤（per-project）
+
+1. **`deploy/litellm.config.yaml`** 给目标上游加一条 `model_name`（仅 OpenAI 协议上游需要；`local.*` 直连家跳过此步）。文件由 `local_build_upload.sh` 自动上传。
+2. **服务器 `deploy/litellm.env`** 填该上游真实 key（`QWEN_API_KEY=...`）。
+3. **app `.env`** 加 profile：
+   ```bash
+   UPSTREAM_REMOTE_LITELLM_QWEN_BASE_URL=http://skill-litellm:4000
+   UPSTREAM_REMOTE_LITELLM_QWEN_AUTH=sk-noauth
+   UPSTREAM_REMOTE_LITELLM_QWEN_MODEL=qwen      # = litellm model_name
+   ```
+4. **`metadata.toml`** `[project.X] upstream = "remote.litellm.qwen"`。
+5. 新上游 host 进 **`deploy/squid.conf`** 白名单（§1.2）。
+6. 部署：`bash ./scripts/server_load_and_run.sh`。**网关启用自动识别**——第 2 步建好 `deploy/litellm.env` 后脚本自动拉 sidecar（无需 flag）；`USE_LITELLM=1`/`0` 可强制开/关。脚本会:① 起 litellm 后**轮询其容器状态 + `/health/liveliness`**(崩了/超时即 dump 日志 `exit 1`)→ ② app `/health` → ③ egress 自检(app→白名单 + 非白名单 403 + **litellm→每个上游经 squid 可达**)。任一不过 `exit 1`。
+
+> 没有全局 `ANTHROPIC_BASE_URL=litellm` 那种"一刀切"——路由是 per-project 的（§6.6）。也没有 `LITELLM_MODEL` / `LITELLM_API_BASE` / `LITELLM_API_KEY`（旧单上游模型，已废）。
+
+### 6.4 已知代价（迁移前必须接受）
+
+- **prompt caching 失效**:`cache_control` 被 `drop_params` 丢弃，~30k system prompt 每轮全量重发不缓存 → 成本/延迟上升。
+- **原生 server-side 工具失效**:Anthropic 的 `WebSearch`/`WebFetch` 经代理打到 OpenAI 上游不被执行；改用 in-process MCP（`mcp__online__search` 等，不走本网关，独立 key/出口）。
+- **CSIP marker 命中率随复杂度下降**:换非 Claude 模型，`[STATE:]` marker 首发命中会掉、retry 增多（实测见 `worktree litellm-poc` 的 POC 记录）。
+
+### 6.5 镜像 pin
+
+`LITELLM_IMAGE` 默认 `ghcr.io/berriai/litellm:v1.86.1`。**生产应按 digest pin**（同 squid 思路）:`podman pull ghcr.io/berriai/litellm:v1.86.1` 后取 Digest 行替换。
+
+### 6.6 按项目路由(per-project upstream)
+
+`metadata.toml` 的 `[project.X] upstream = "<label>"` 让单个项目走指定上游;不填=全局默认。label 解析自 `.env`(key = label 大写、`.`→`_`,前缀 `UPSTREAM_`,后缀 `_BASE_URL`/`_AUTH`/`_MODEL`):
+
+```bash
+UPSTREAM_REMOTE_LITELLM_QWEN_BASE_URL=http://skill-litellm:4000   # 空=直连 SDK 默认
+UPSTREAM_REMOTE_LITELLM_QWEN_AUTH=sk-noauth
+UPSTREAM_REMOTE_LITELLM_QWEN_MODEL=qwen                            # = litellm model_name
+```
+
+- base_url 指 `skill-litellm:4000` → 走网关(litellm 按 `MODEL` 别名 fan-out);指别家 Anthropic 端点或留空 → 直连。
+- 灰度:改一行 `upstream` + 重新部署。回滚:改回/删掉。互不影响其它项目。
+- 新上游 host 记得进 `deploy/squid.conf` 白名单(§1.2)。
+- label 用 `[a-z0-9._-]`(`.` 和 `-` 都映射成 `_` → env key,故 `qwen-max` 与 `qwen.max` 在 env 层同名,别这么取)。请求传了项目 `upstream_options` 外的 label → sync 报 400、stream 发 `invalid_upstream` 终态(都 fail-loud,不静默降级)。
+- 设了 `upstream` 时,项目的 `model` 字段被 profile 的 `MODEL` 覆盖(失效);`fallback` 必须留空或与上游兼容,否则 SDK fallback 会把不兼容的模型名发给该上游而报错。
+
+#### 完整示例:2 直连 + 2 网关
+
+app `.env`(直连家 `_AUTH`=真实 key;网关家 `_AUTH`=占位,真实 key 在 litellm.env):
+```bash
+# local.*(直连 Anthropic 协议端点)
+UPSTREAM_LOCAL_CLAUDE_SONNET_BASE_URL=                       # 空=api.anthropic.com
+UPSTREAM_LOCAL_CLAUDE_SONNET_AUTH=sk-ant-真实key
+UPSTREAM_LOCAL_CLAUDE_SONNET_MODEL=claude-sonnet-4-6
+UPSTREAM_LOCAL_MINIMAX_M1_BASE_URL=https://api.minimaxi.com/anthropic
+UPSTREAM_LOCAL_MINIMAX_M1_AUTH=minimax-真实token
+UPSTREAM_LOCAL_MINIMAX_M1_MODEL=MiniMax-M1
+# remote.*(经 litellm 网关,OpenAI 协议)
+UPSTREAM_REMOTE_LITELLM_QWEN_BASE_URL=http://skill-litellm:4000
+UPSTREAM_REMOTE_LITELLM_QWEN_AUTH=sk-noauth
+UPSTREAM_REMOTE_LITELLM_QWEN_MODEL=qwen
+UPSTREAM_REMOTE_LITELLM_DEEPSEEK_BASE_URL=http://skill-litellm:4000
+UPSTREAM_REMOTE_LITELLM_DEEPSEEK_AUTH=sk-noauth
+UPSTREAM_REMOTE_LITELLM_DEEPSEEK_MODEL=deepseek
+```
+`deploy/litellm.env`(只网关家):`QWEN_API_KEY=...` / `DEEPSEEK_API_KEY=...`
+`deploy/litellm.config.yaml`(网关两条 `model_name`):`qwen`→dashscope、`deepseek`→api.deepseek.com
+`metadata.toml`:四个项目各 `upstream =` 上面四个 label 之一。
+`deploy/squid.conf` 白名单:`api.anthropic.com` / `api.minimaxi.com` / `dashscope.aliyuncs.com` / `api.deepseek.com`(直连家 + 网关家的真实上游 host 都要在)。
+
+走向:`local.*` 项目 app 直连对应端点(key 在 app .env);`remote.*` 项目 app→litellm:4000→(按 model 名)dashscope/deepseek(key 在 litellm.env)。
+
+#### 按请求选模型(VIP 等)
+
+调用方可在 **start 请求**带 `upstream`(干净 label),按用户身份选模型;`/chat` 不带,复用 session 在 start 时定下的 label。
+
+- 项目须声明 `upstream_options`(白名单)——没声明则传 `upstream` 报 400。
+- 传的 label 不在白名单 → **400 fail-loud**(不静默降级)。
+- 模型在 start 定死、存 session,整个会话不变(与 SDK client pool 一致)。
+
+```bash
+# VIP 用 qwen-max,普通用默认(不传)
+curl -X POST .../projects/realestate/conversations/<skill>/start \
+  -d '{"topic":"…","upstream":"qwen-max"}'
+```

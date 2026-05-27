@@ -95,9 +95,19 @@ _PATH_PLACEHOLDER = "[结果文件]"
 # in rendered prose instead of letting markdown parse it as italic.
 # Without this, escaped occurrences slipped past the redactor and landed
 # in user-visible reports / thinking blocks (2026-05-20 finding).
+#
+# **No ``\b`` anchors.** Python ``re`` is Unicode-aware, so CJK characters
+# count as word chars; a ``\b`` next to ``mcp`` / the trailing tool segment
+# finds no boundary when the literal sits flush against Chinese prose
+# (``调用mcp__amap__commute_reachability工具``) and the whole match was
+# silently skipped — the 2026-05-26 thinking-pane leak. The ``mcp`` +
+# two ``__`` segments are self-anchoring (no real prose word ends in
+# ``mcp`` immediately followed by ``__``), and over-matching an
+# internal-tool-shaped literal is the safe direction for a redactor. Same
+# lesson the skill-name denylist already encodes (pure substring, no ``\b``).
 # ---------------------------------------------------------------------------
 _MCP_TOOL_NAME_RE = re.compile(
-    r"\bmcp\\?_\\?_[A-Za-z0-9_\\]+\\?_\\?_[A-Za-z0-9_\\]+\b"
+    r"mcp\\?_\\?_[A-Za-z0-9_\\]+\\?_\\?_[A-Za-z0-9_\\]+"
 )
 _MCP_TOOL_PLACEHOLDER = "[内部工具]"
 
@@ -168,6 +178,18 @@ _INTERNAL_RELPATH_RE = re.compile(
 # above would match ``project_sources/skills/datavibe/SKILL.md`` but not
 # a bare ``SKILL.md`` mention.
 _BARE_SKILL_MD_RE = re.compile(r"\bSKILL\.md\b")
+
+# ``.claude/...`` paths — the generated per-project agent config tree
+# (``projects/<p>/.claude/skills/<skill>/...``). The model leaks internal
+# layout when it points a user at where a skill lives. Not caught above: the
+# relpath rule doesn't list ``.claude`` as a prefix and its ``skills`` segment
+# is preceded by ``/`` (boundary lookbehind fails), and a relative
+# ``.claude/...`` has no leading ``/`` or ``~`` for the absolute families.
+# Match the whole ``.claude/`` tail in one shot so a trailing ``SKILL.md``
+# isn't split across rules, and eat an optional ``projects/<name>/`` prefix so
+# the generated path collapses whole (no dangling ``projects/realestate/``).
+# Must run before ``_BARE_SKILL_MD_RE``.
+_DOT_CLAUDE_PATH_RE = re.compile(r"(?:projects/[\w.\-]+/)?\.claude/[\w.\-/]*")
 
 # CSIP state marker — ``[STATE: stage=... status=... user_action=... gate=...]``.
 # Models leak this into the thinking sidecar (TRACE pane) when the platform's
@@ -304,6 +326,7 @@ _RULES: tuple[tuple["re.Pattern[str]", _Replacement], ...] = (
     (_ETC_RE, _PATH_PLACEHOLDER),
     (_VAR_RE, _PATH_PLACEHOLDER),
     (_APP_RE, _PATH_PLACEHOLDER),
+    (_DOT_CLAUDE_PATH_RE, _PATH_PLACEHOLDER),
     (_INTERNAL_RELPATH_RE, _PATH_PLACEHOLDER),
     (_BARE_SKILL_MD_RE, _PATH_PLACEHOLDER),
     (_INTERNAL_CONSTANT_RE, _INTERNAL_CONSTANT_PLACEHOLDER),

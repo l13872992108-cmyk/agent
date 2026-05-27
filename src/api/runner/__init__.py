@@ -205,7 +205,7 @@ async def interrupt_turn(session_id: str) -> dict:
 # Async task wrappers (used by /execute and /continue endpoints)
 # ---------------------------------------------------------------------------
 
-async def _async_run_task(session_id: str, skill_name: str, topic: str, project_name: str) -> None:
+async def _async_run_task(session_id: str, skill_name: str, topic: str, project_name: str, upstream: Optional[str] = None) -> None:
     try:
         await sessions.set_async_status(session_id, sessions.AsyncStatus.RUNNING)
         result = await run_skill(
@@ -213,6 +213,7 @@ async def _async_run_task(session_id: str, skill_name: str, topic: str, project_
             skill_name=skill_name,
             topic=topic,
             project_name=project_name,
+            upstream=upstream,
         )
         await sessions.set_async_status(session_id, sessions.AsyncStatus.DONE, result=result)
     except asyncio.CancelledError:
@@ -240,7 +241,7 @@ async def _async_chat_task(session_id: str, feedback: str) -> None:
         await sessions.set_async_status(session_id, sessions.AsyncStatus.ERROR, error=str(exc))
 
 
-async def start_async(*, skill_name: str, topic: str, project_name: str) -> str:
+async def start_async(*, skill_name: str, topic: str, project_name: str, upstream: Optional[str] = None) -> str:
     """Allocate a session_id, schedule the background run, return immediately."""
     session_id = sessions.new_session_id()
     set_session(session_id)
@@ -250,7 +251,7 @@ async def start_async(*, skill_name: str, topic: str, project_name: str) -> str:
         "project_name": project_name,
         "status": "active",
     })
-    task = asyncio.create_task(_async_run_task(session_id, skill_name, topic, project_name))
+    task = asyncio.create_task(_async_run_task(session_id, skill_name, topic, project_name, upstream))
     await sessions.register_task(session_id, task)
     logger.info("queued skill=%s project=%s", skill_name, project_name)
     return session_id

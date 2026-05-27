@@ -235,3 +235,87 @@ async def test_bind_sdk_session_creates_row_when_absent():
     meta = sessions_mod.get(sid)
     assert meta is not None
     assert meta["status"] == "active"
+
+
+# ---------------------------------------------------------------------------
+# Async task lifecycle: SQLite persistence + restart reconciliation
+# (each test uses an isolated DB file — reconcile is a global UPDATE)
+# ---------------------------------------------------------------------------
+
+def _isolate_db(monkeypatch, tmp_path):
+    from api import _db
+    monkeypatch.setattr(_db, "DB_FILE", tmp_path / "async.db")
+    sessions_mod.init()
+
+
+@pytest.mark.asyncio
+async def test_async_status_persists_across_restart(monkeypatch, tmp_path):
+    _isolate_db(monkeypatch, tmp_path)
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {"skill_name": "pptx-generator", "project_name": "pptx"})
+    await sessions_mod.set_async_status(sid, sessions_mod.AsyncStatus.DONE)
+
+    # Simulate restart: in-memory snapshot gone.
+    sessions_mod._async_status.clear()
+    sessions_mod._tasks.clear()
+
+    st = sessions_mod.get_async_status(sid)
+    assert st is not None
+    assert st["status"] == "done"
+    # Rich result dict isn't persisted; callers fetch deliverables via /resources.
+    assert st["result"] is None
+
+
+@pytest.mark.asyncio
+async def test_async_error_persists_across_restart(monkeypatch, tmp_path):
+    _isolate_db(monkeypatch, tmp_path)
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {"skill_name": "x", "project_name": "pptx"})
+    await sessions_mod.set_async_status(sid, sessions_mod.AsyncStatus.ERROR, error="boom")
+
+    sessions_mod._async_status.clear()
+
+    st = sessions_mod.get_async_status(sid)
+    assert st is not None
+    assert st["status"] == "error"
+    assert st["error"] == "boom"
+
+
+@pytest.mark.asyncio
+async def test_in_memory_full_result_wins_over_sqlite(monkeypatch, tmp_path):
+    _isolate_db(monkeypatch, tmp_path)
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {"skill_name": "x", "project_name": "pptx"})
+    await sessions_mod.set_async_status(
+        sid, sessions_mod.AsyncStatus.DONE, result={"resources": [1, 2]},
+    )
+    # Live entry carries the full result dict (not just the persisted subset).
+    st = sessions_mod.get_async_status(sid)
+    assert st is not None
+    assert st["result"] == {"resources": [1, 2]}
+
+
+@pytest.mark.asyncio
+async def test_reconcile_orphaned_async_marks_running_as_error(monkeypatch, tmp_path):
+    _isolate_db(monkeypatch, tmp_path)
+    running = sessions_mod.new_session_id()
+    done = sessions_mod.new_session_id()
+    await sessions_mod.upsert(running, {"skill_name": "x", "project_name": "pptx"})
+    await sessions_mod.set_async_status(running, sessions_mod.AsyncStatus.RUNNING)
+    await sessions_mod.upsert(done, {"skill_name": "x", "project_name": "pptx"})
+    await sessions_mod.set_async_status(done, sessions_mod.AsyncStatus.DONE)
+
+    # Restart: in-memory gone, then reconcile orphans.
+    sessions_mod._async_status.clear()
+    sessions_mod._tasks.clear()
+    n = await sessions_mod.reconcile_orphaned_async()
+    assert n == 1  # only the running one
+
+    st_running = sessions_mod.get_async_status(running)
+    assert st_running is not None
+    assert st_running["status"] == "error"
+    assert st_running["error"] == "interrupted_by_restart"
+    # A terminal status is left untouched.
+    st_done = sessions_mod.get_async_status(done)
+    assert st_done is not None
+    assert st_done["status"] == "done"

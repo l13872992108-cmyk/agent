@@ -32,9 +32,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     skill_name     TEXT,
     project_name   TEXT,
     model          TEXT,
+    upstream_label TEXT,
     workspace_dir  TEXT,
     status         TEXT NOT NULL DEFAULT 'active',
     session_state  TEXT,
+    async_status   TEXT,
+    async_error    TEXT,
     created_at     TEXT NOT NULL,
     last_active_at TEXT NOT NULL
 );
@@ -68,6 +71,12 @@ CREATE INDEX IF NOT EXISTS idx_resources_session ON resources(session_id);
 _COLUMN_MIGRATIONS: tuple[str, ...] = (
     "ALTER TABLE resources ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE resources ADD COLUMN content_hash TEXT",
+    # Async task lifecycle persisted on the session row so a poll after a
+    # restart returns a definitive terminal state (not a None/ghost). NULL
+    # for sync-only sessions.
+    "ALTER TABLE sessions ADD COLUMN async_status TEXT",
+    "ALTER TABLE sessions ADD COLUMN async_error TEXT",
+    "ALTER TABLE sessions ADD COLUMN upstream_label TEXT",
 )
 
 

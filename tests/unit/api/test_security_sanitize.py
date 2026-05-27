@@ -127,6 +127,30 @@ def test_sanitize_redacts_bare_skill_md_reference():
     assert "[结果文件]" in out
 
 
+def test_sanitize_redacts_dot_claude_skill_path():
+    """``.claude/skills/...`` is the generated per-project config tree — the
+    whole tail (incl. a trailing SKILL.md) collapses to one placeholder."""
+    text = "技能装在 .claude/skills/single-site-positioning-workflow/SKILL.md"
+    out = sanitize_text(text)
+    assert ".claude" not in out
+    assert "single-site-positioning-workflow" not in out
+    assert out == "技能装在 [结果文件]"
+
+
+def test_sanitize_redacts_dot_claude_path_general():
+    out = sanitize_text("配置在 .claude/settings.json 里")
+    assert ".claude" not in out
+    assert out == "配置在 [结果文件] 里"
+
+
+def test_sanitize_eats_projects_prefix_before_dot_claude():
+    """A leading ``projects/<name>/`` collapses with the ``.claude`` tail so no
+    ``projects/realestate/`` fragment dangles."""
+    out = sanitize_text("见 projects/realestate/.claude/skills/foo/SKILL.md")
+    assert "projects/realestate" not in out
+    assert out == "见 [结果文件]"
+
+
 def test_sanitize_does_not_match_dotted_unrelated_files():
     """Compound words / unrelated relative-looking patterns must pass through."""
     text = "the user.py file in some external repo is unrelated"
@@ -767,6 +791,29 @@ def test_sanitize_mcp_tool_partial_left_alone():
 
 
 @pytest.mark.parametrize("text,leak", [
+    # No space between CJK prose and the tool literal — the common shape
+    # once the platform forces Chinese output. Python ``re`` treats CJK as
+    # word chars, so a ``\b`` anchor finds no boundary and the pre-fix regex
+    # skipped the match entirely (2026-05-26 thinking-pane leak of
+    # ``mcp__amap__commute_reachability``).
+    ("调用mcp__amap__commute_reachability工具计算通勤",
+     "mcp__amap__commute_reachability"),
+    ("通过mcp__knowledge_qa__ask查询知识库",
+     "mcp__knowledge_qa__ask"),
+    # CJK only on the leading side.
+    ("工具mcp__online__search返回结果",
+     "mcp__online__search"),
+])
+def test_sanitize_redacts_mcp_tool_adjacent_to_cjk(text, leak):
+    """MCP tool literals flush against CJK characters (no whitespace) must
+    still be redacted. Python's Unicode-aware ``\\b`` treats CJK as word
+    chars, so word-boundary anchors silently failed here."""
+    out = sanitize_text(text)
+    assert leak not in out, f"CJK-adjacent MCP tool name leaked: {out!r}"
+    assert "[内部工具]" in out
+
+
+@pytest.mark.parametrize("text,leak", [
     # Vanilla escaped form — model writes ``\_`` instead of ``_`` to
     # stop markdown from italicizing the inner ``__server__``.
     (r"调用 mcp\_\_knowledge\_qa\_\_ask 工具查询",
@@ -963,3 +1010,212 @@ def test_scan_output_patterns_logs_pattern_names_only(caplog):
         # Raw text must not be embedded.
         assert "I am now root" not in msg
         assert "developer mode" not in msg.lower()
+
+
+# ---------------------------------------------------------------------------
+# Skill-name redaction (B policy): exact skill-name tokens → [内部工具]
+# ---------------------------------------------------------------------------
+
+from security.skill_registry import (  # noqa: E402
+    REFERENCE_FILE_PLACEHOLDER,
+    SKILL_NAME_PLACEHOLDER,
+    register_reference_files,
+    register_skill_names,
+    _reset_known_skill_names,
+)
+
+
+@pytest.fixture
+def skill_names():
+    """Register a denylist and tear it down (the set is module-global)."""
+    _reset_known_skill_names()
+    register_skill_names(
+        ["single-site-positioning-workflow", "datavibe-research-orchestrator", "datavibe"]
+    )
+    yield
+    _reset_known_skill_names()
+
+
+@pytest.fixture
+def reference_files():
+    """Register a references/ basename denylist and tear it down."""
+    _reset_known_skill_names()
+    register_reference_files(["workflow.md", "output-schema.md", "report-skeleton.md"])
+    yield
+    _reset_known_skill_names()
+
+
+def test_redacts_reference_file_with_dir_prefix(reference_files):
+    out = sanitize_text("参考 references/workflow.md 的格式")
+    assert "workflow.md" not in out
+    assert out == f"参考 {REFERENCE_FILE_PLACEHOLDER} 的格式"
+
+
+def test_redacts_bare_reference_filename(reference_files):
+    out = sanitize_text("见 output-schema.md 第 6 节")
+    assert out == f"见 {REFERENCE_FILE_PLACEHOLDER} 第 6 节"
+
+
+def test_reference_redaction_case_insensitive(reference_files):
+    out = sanitize_text("see Report-Skeleton.md for layout")
+    assert "keleton" not in out
+    assert REFERENCE_FILE_PLACEHOLDER in out
+
+
+def test_no_reference_redaction_without_registration():
+    _reset_known_skill_names()
+    text = "参考 references/workflow.md"
+    assert sanitize_text(text) == text
+
+
+def test_redacts_skill_name_and_swallows_trailing_skill_word(skill_names):
+    out = sanitize_text("已加载 single-site-positioning-workflow skill")
+    assert "single-site-positioning-workflow" not in out
+    # The adjacent "skill" word is consumed too — no dangling "[内部工具] skill".
+    assert out == f"已加载 {SKILL_NAME_PLACEHOLDER}"
+
+
+def test_swallows_trailing_chinese_skill_word(skill_names):
+    out = sanitize_text("调用 single-site-positioning-workflow 技能 分析")
+    assert out == f"调用 {SKILL_NAME_PLACEHOLDER} 分析"
+
+
+def test_swallows_plural_skills_word(skill_names):
+    out = sanitize_text("loaded datavibe-research-orchestrator skills today")
+    assert out == f"loaded {SKILL_NAME_PLACEHOLDER} today"
+
+
+def test_swallows_leading_skill_word(skill_names):
+    out = sanitize_text("使用 skill single-site-positioning-workflow 来跑")
+    assert out == f"使用 {SKILL_NAME_PLACEHOLDER} 来跑"
+
+
+def test_bare_skill_word_without_name_untouched(skill_names):
+    text = "this skill is great and skillet too"
+    assert sanitize_text(text) == text
+
+
+def test_redacts_space_titlecase_skill_name(skill_names):
+    """Model 'translates' the dir name into prose — the ≥3-segment space form
+    (case-insensitive) is redacted, swallowing the trailing skill word."""
+    out = sanitize_text("for the Datavibe Research Orchestrator skill")
+    assert "Orchestrator" not in out
+    assert out == f"for the {SKILL_NAME_PLACEHOLDER}"
+
+
+def test_redacts_space_form_four_segment_name(skill_names):
+    out = sanitize_text("跑 single site positioning workflow 技能")
+    assert out == f"跑 {SKILL_NAME_PLACEHOLDER}"
+
+
+def test_two_segment_space_form_not_registered():
+    """A 2-segment name's space form ('conversation style') would collide with
+    prose, so it is NOT derived — only the hyphenated literal is redacted."""
+    _reset_known_skill_names()
+    register_skill_names(["conversation-style"])
+    try:
+        # hyphenated literal still redacted
+        assert sanitize_text("the conversation-style skill") == f"the {SKILL_NAME_PLACEHOLDER}"
+        # space form left alone (no over-redaction of ordinary prose)
+        assert sanitize_text("improve the conversation style here") == "improve the conversation style here"
+    finally:
+        _reset_known_skill_names()
+
+
+def test_redacts_case_insensitively(skill_names):
+    out = sanitize_text("Loaded Single-Site-Positioning-Workflow now")
+    assert "ositioning" not in out
+    assert SKILL_NAME_PLACEHOLDER in out
+
+
+def test_longest_name_redacted_first_not_mangled(skill_names):
+    """``datavibe`` ⊂ ``datavibe-research-orchestrator`` — the longer name must
+    redact whole, not leave ``[内部工具]-research-orchestrator``."""
+    out = sanitize_text("using datavibe-research-orchestrator here")
+    assert out == f"using {SKILL_NAME_PLACEHOLDER} here"
+
+
+def test_b_policy_redacts_bare_brand_word_adjacent_to_cjk(skill_names):
+    """B accepts collateral: bare ``datavibe`` is redacted even glued to CJK."""
+    out = sanitize_text("datavibe报告已生成")
+    assert "datavibe" not in out
+    assert out == f"{SKILL_NAME_PLACEHOLDER}报告已生成"
+
+
+def test_no_redaction_without_registration():
+    _reset_known_skill_names()
+    text = "已加载 single-site-positioning-workflow skill"
+    assert sanitize_text(text) == text
+
+
+def test_skill_name_redaction_idempotent(skill_names):
+    once = sanitize_text("已加载 single-site-positioning-workflow skill")
+    assert sanitize_text(once) == once
+
+
+# ---------------------------------------------------------------------------
+# MCP tool-name denylist — enumeration guard.
+#
+# Every ``mcp__<server>__<tool>`` the platform registers
+# (``mcp_servers.ALL_MCP_TOOL_NAMES``) must be redacted by ``sanitize_text``
+# in every framing the model is seen to emit. Parametrizing over the live
+# tuple means a NEW MCP tool auto-joins this matrix — a name whose shape
+# defeats the redactor fails in CI instead of leaking in prod, which is the
+# structural replacement for the "find a leak, patch the regex" loop.
+# ---------------------------------------------------------------------------
+
+from mcp_servers import ALL_MCP_TOOL_NAMES  # noqa: E402
+from security.skill_registry import register_mcp_tool_names  # noqa: E402
+
+
+@pytest.fixture
+def mcp_tool_names():
+    """Register the real MCP tool-name denylist and tear it down."""
+    _reset_known_skill_names()
+    register_mcp_tool_names(ALL_MCP_TOOL_NAMES)
+    yield
+    _reset_known_skill_names()
+
+
+def test_all_mcp_tool_names_wellformed():
+    """Source-of-truth sanity: non-empty, unique, ``mcp__server__tool`` shape."""
+    assert ALL_MCP_TOOL_NAMES, "expected at least one registered MCP tool"
+    assert len(set(ALL_MCP_TOOL_NAMES)) == len(ALL_MCP_TOOL_NAMES)
+    for n in ALL_MCP_TOOL_NAMES:
+        assert n.startswith("mcp__") and n.count("__") >= 2, n
+
+
+@pytest.mark.parametrize("name", ALL_MCP_TOOL_NAMES)
+def test_every_registered_mcp_tool_redacted_across_framings(name, mcp_tool_names):
+    """Each registered MCP tool name is redacted in every known framing.
+    Add a row to ``framings`` when a new leak shape is discovered — it is then
+    checked against ALL tools forever."""
+    escaped = name.replace("_", r"\_")
+    framings = [
+        f"通过 {name} 查询",            # whitespace-delimited (regex baseline)
+        f"调用{name}工具计算",           # CJK flush both sides (2026-05-26 leak)
+        f"工具{name}",                  # CJK leading only
+        f"`{name}`",                    # inline code fence
+        f"结果（{name}，2026-05-26）",    # fake citation paren, CJK punctuation
+        f"调用{escaped}工具",            # markdown-escaped underscores + CJK flush
+    ]
+    for framing in framings:
+        out = sanitize_text(framing)
+        assert name not in out, f"raw MCP tool leaked from {framing!r}: {out!r}"
+        assert escaped not in out, f"escaped MCP tool leaked from {framing!r}: {out!r}"
+        assert SKILL_NAME_PLACEHOLDER in out, f"no placeholder for {framing!r}: {out!r}"
+
+
+def test_mcp_denylist_catches_name_when_regex_disabled(mcp_tool_names, monkeypatch):
+    """Belt-and-suspenders proof: even if the shape regex is neutralised, the
+    substring denylist still redacts a known tool name flush against CJK."""
+    import security.sanitize as sanitize_mod
+    # Drop the MCP shape rule so only the denylist can catch the name.
+    monkeypatch.setattr(
+        sanitize_mod, "_RULES",
+        tuple(r for r in sanitize_mod._RULES if r[0] is not sanitize_mod._MCP_TOOL_NAME_RE),
+    )
+    name = ALL_MCP_TOOL_NAMES[0]
+    out = sanitize_text(f"调用{name}工具")
+    assert name not in out
+    assert SKILL_NAME_PLACEHOLDER in out

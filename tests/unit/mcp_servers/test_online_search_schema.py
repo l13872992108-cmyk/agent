@@ -112,3 +112,99 @@ def test_build_online_search_server_returns_none_without_key(monkeypatch):
         assert mod.build_online_search_server() is None
     finally:
         importlib.reload(mod)
+
+
+# --- transient-failure retry (2026-05-26: "网络搜索工具暂时不可用") --------------
+#
+# A single DashScope disconnect used to surface as a hard error. One retry on
+# transient faults turns it into a non-event; 4xx / parse errors fail fast.
+
+_OK_RESPONSE = {
+    "output": [{"type": "message", "content": [{"type": "output_text", "text": "answer ok"}]}],
+    "usage": {"total_tokens": 10},
+}
+
+
+def _patch_fast_sleep(online_search_module, monkeypatch):
+    """No real backoff in tests."""
+    async def _no_sleep(_s):
+        return None
+    monkeypatch.setattr(online_search_module.asyncio, "sleep", _no_sleep)
+
+
+def test_retries_once_on_remote_protocol_error_then_succeeds(online_search_module, monkeypatch):
+    """The canonical live failure (server disconnected mid-request) must be
+    retried, and a success on the second attempt returns the real answer."""
+    import httpx
+    _patch_fast_sleep(online_search_module, monkeypatch)
+    calls = {"n": 0}
+
+    async def flaky_post(payload):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        return _OK_RESPONSE
+
+    monkeypatch.setattr(online_search_module, "_post_responses", flaky_post)
+    out = asyncio.run(online_search_module._call_online_search("q"))
+    assert calls["n"] == 2
+    assert "answer ok" in out
+    assert not out.startswith("Error:")
+
+
+def test_transient_error_exhausts_retries_then_returns_error(online_search_module, monkeypatch):
+    """Two consecutive transient failures (no Bing fallback) end in a clean
+    error string, not an exception — and stop after _MAX_ATTEMPTS."""
+    import httpx
+    _patch_fast_sleep(online_search_module, monkeypatch)
+    monkeypatch.delenv("ONLINE_SEARCH_BING_FALLBACK", raising=False)
+    calls = {"n": 0}
+
+    async def always_drop(payload):
+        calls["n"] += 1
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(online_search_module, "_post_responses", always_drop)
+    out = asyncio.run(online_search_module._call_online_search("q"))
+    assert calls["n"] == online_search_module._MAX_ATTEMPTS
+    assert out.startswith("Error: search provider failed (ReadTimeout)")
+
+
+def test_4xx_fails_fast_without_retry(online_search_module, monkeypatch):
+    """A bad key / quota (HTTP 4xx) is not transient — retrying just wastes a
+    40-90s round-trip, so it must NOT retry."""
+    import httpx
+    _patch_fast_sleep(online_search_module, monkeypatch)
+    monkeypatch.delenv("ONLINE_SEARCH_BING_FALLBACK", raising=False)
+    calls = {"n": 0}
+
+    async def bad_key(payload):
+        calls["n"] += 1
+        req = httpx.Request("POST", "https://example.invalid")
+        resp = httpx.Response(401, text='{"code":"InvalidApiKey"}', request=req)
+        raise httpx.HTTPStatusError("401", request=req, response=resp)
+
+    monkeypatch.setattr(online_search_module, "_post_responses", bad_key)
+    out = asyncio.run(online_search_module._call_online_search("q"))
+    assert calls["n"] == 1  # no retry
+    assert out.startswith("Error: search provider HTTP 401")
+
+
+def test_5xx_is_retried(online_search_module, monkeypatch):
+    """A 5xx is an upstream/proxy hiccup — retry once, then succeed."""
+    import httpx
+    _patch_fast_sleep(online_search_module, monkeypatch)
+    calls = {"n": 0}
+
+    async def flaky_5xx(payload):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            req = httpx.Request("POST", "https://example.invalid")
+            resp = httpx.Response(502, text="bad gateway", request=req)
+            raise httpx.HTTPStatusError("502", request=req, response=resp)
+        return _OK_RESPONSE
+
+    monkeypatch.setattr(online_search_module, "_post_responses", flaky_5xx)
+    out = asyncio.run(online_search_module._call_online_search("q"))
+    assert calls["n"] == 2
+    assert "answer ok" in out

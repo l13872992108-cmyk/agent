@@ -42,6 +42,16 @@ _PER_REQUEST_TIMEOUT_S = 60.0
 _MAX_PARALLEL = int(os.environ.get("KB_MAX_PARALLEL", "8"))
 
 _SERVER_NAME = "knowledge_qa"
+# Tool leaf names — referenced by the ``@tool`` decorators below and by
+# ``TOOL_NAMES`` so the full ``mcp__<server>__<tool>`` list has one source.
+_ASK_TOOL = "ask"
+_LIST_TOOL = "list_databases"
+
+# Full tool name(s) the model sees — see ``mcp_servers.ALL_MCP_TOOL_NAMES``.
+TOOL_NAMES: tuple[str, ...] = (
+    f"mcp__{_SERVER_NAME}__{_ASK_TOOL}",
+    f"mcp__{_SERVER_NAME}__{_LIST_TOOL}",
+)
 _ASK_DESCRIPTION = (
     "Query the YS Knowledge Base (YS本地知识库 / 悦数知识库) with a complete, "
     "self-contained natural-language question.\n"
@@ -115,7 +125,7 @@ async def _poll_job(client: httpx.AsyncClient, job_id: str) -> dict[str, Any]:
 
 
 @tool(
-    "ask",
+    _ASK_TOOL,
     _ASK_DESCRIPTION,
     {
         "question": Annotated[
@@ -205,7 +215,7 @@ async def ask(args: dict[str, Any]) -> dict[str, Any]:
 
 
 @tool(
-    "list_databases",
+    _LIST_TOOL,
     _LIST_DESCRIPTION,
     {},
 )

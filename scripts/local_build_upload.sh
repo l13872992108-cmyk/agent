@@ -42,6 +42,10 @@ echo "=== Upload to ${REMOTE_HOST}:${REMOTE_DIR}/ ==="
 ssh "$REMOTE_HOST" "mkdir -p '${REMOTE_DIR}/deploy' '${REMOTE_DIR}/scripts'"
 scp "$TAR_FILE" "$REMOTE_HOST:$REMOTE_DIR/"
 scp deploy/squid.conf "$REMOTE_HOST:$REMOTE_DIR/deploy/"
+# litellm.config.yaml ships every deploy (no secrets); it's only read when
+# USE_LITELLM=1, otherwise it just sits unused. The secret deploy/litellm.env
+# is NOT shipped — it's server-managed like the app .env.
+scp deploy/litellm.config.yaml "$REMOTE_HOST:$REMOTE_DIR/deploy/"
 scp scripts/server_load_and_run.sh "$REMOTE_HOST:$REMOTE_DIR/scripts/"
 
 echo "=== Chown uploaded files to ${REMOTE_USER}:${REMOTE_USER} ==="
@@ -52,7 +56,7 @@ echo "=== Chown uploaded files to ${REMOTE_USER}:${REMOTE_USER} ==="
 # Non-recursive chown on ``deploy`` / ``scripts`` covers the dirs themselves
 # (created by ``mkdir -p`` as the login user) without touching any other
 # files that may already live inside them.
-CHOWN_TARGETS="'${TAR_FILE}' deploy deploy/squid.conf scripts scripts/server_load_and_run.sh"
+CHOWN_TARGETS="'${TAR_FILE}' deploy deploy/squid.conf deploy/litellm.config.yaml scripts scripts/server_load_and_run.sh"
 ssh "$REMOTE_HOST" "
   cd '${REMOTE_DIR}' && \
   ( sudo -n chown ${REMOTE_USER}:${REMOTE_USER} ${CHOWN_TARGETS} 2>/dev/null \

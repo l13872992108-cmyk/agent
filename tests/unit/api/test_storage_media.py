@@ -16,6 +16,8 @@ from api.storage import media
         ("photo.jpg", "image/jpeg"),
         ("photo.JPEG", "image/jpeg"),  # case-insensitive
         ("doc.pdf", "application/pdf"),
+        ("deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        ("deck.PPTX", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),  # case-insensitive
         ("transcript.txt", "text/plain"),
         ("unknown.xyz", "application/octet-stream"),
         ("noext", "application/octet-stream"),

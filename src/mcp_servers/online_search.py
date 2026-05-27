@@ -11,6 +11,7 @@ Environment:
     ONLINE_SEARCH_DEBUG  — set to ``1`` / ``true`` to log request/response details.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -33,6 +34,16 @@ logger = get_logger(__name__)
 _DASHSCOPE_API_KEY = os.environ.get("DASHSCOPE_API_KEY", "")
 _DASHSCOPE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/responses"
 _BING_SEARCH_RSS_URL = "https://www.bing.com/search?format=rss&q={query}"
+
+# A single search runs 40-90s (the upstream does 1-4 web searches + synthesis),
+# so the provider/intermediary occasionally drops the long-lived connection
+# (``RemoteProtocolError: Server disconnected``) or 5xx-es mid-stream. Without a
+# retry a single blip surfaced to the model as a hard error and the user saw
+# "网络搜索工具暂时不可用" (2026-05-26). One retry with a short backoff turns the
+# common transient case into a non-event. A 4xx (bad key / quota) or a parse
+# error is NOT transient and fails fast — retrying would only waste 40-90s.
+_MAX_ATTEMPTS = 2
+_RETRY_BACKOFF_S = 2.0
 _DEBUG = os.environ.get("ONLINE_SEARCH_DEBUG", "").lower() in ("1", "true", "yes")
 _SERVER_NAME = "online"
 
@@ -43,6 +54,12 @@ _SERVER_NAME = "online"
 # import so the tool-description string is stable per process.
 _AGENT_THRESHOLD = int(os.environ.get("SEARCH_AGENT_THRESHOLD", "10"))
 _TOOL_NAME = "search"
+
+# Full tool name(s) the model sees (``mcp__<server>__<tool>``). Single source
+# of truth consumed by ``config.allowed_tools`` (what's exposed) and the global
+# output-redaction denylist (``security.register_mcp_tool_names``) so a new tool
+# is auto-covered by both from one edit. See ``mcp_servers.ALL_MCP_TOOL_NAMES``.
+TOOL_NAMES: tuple[str, ...] = (f"mcp__{_SERVER_NAME}__{_TOOL_NAME}",)
 _TOOL_DESCRIPTION = (
     "Search the web and receive an LLM-synthesized answer with source URLs. "
     "Best for current Chinese-internet content, recent news, regulatory text, "
@@ -185,8 +202,45 @@ async def _fallback_html_search(query: str) -> str:
     return "\n".join(lines)
 
 
+async def _post_responses(payload: dict[str, Any]) -> dict[str, Any]:
+    """One POST to the DashScope Responses API. Raises ``httpx`` errors.
+
+    Isolated from ``_call_online_search`` so the retry loop there can be
+    exercised in tests by monkeypatching this single seam.
+    """
+    async with httpx.AsyncClient(timeout=180.0) as client:
+        resp = await client.post(
+            _DASHSCOPE_URL,
+            headers={
+                "Authorization": f"Bearer {_DASHSCOPE_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+
+async def _provider_failure(query: str, detail: str) -> str:
+    """Terminal handling after retries are exhausted (or a non-retryable error).
+
+    Falls back to Bing HTML search when ``ONLINE_SEARCH_BING_FALLBACK`` is on,
+    else returns a user-safe error string. ``detail`` is the tail after
+    "search provider " (e.g. ``HTTP 502: ...`` / ``failed (ReadTimeout): ...``).
+    """
+    if os.environ.get("ONLINE_SEARCH_BING_FALLBACK", "false").lower() in ("true", "1", "yes"):
+        logger.warning(
+            "[online-search] primary provider %s, falling back to Bing HTML search", detail,
+        )
+        return await _fallback_html_search(query)
+    logger.warning(
+        "[online-search] primary provider %s (Bing fallback disabled)", detail,
+    )
+    return f"Error: search provider {detail}"
+
+
 async def _call_online_search(query: str) -> str:
-    """Call DashScope Responses API with web_search tool."""
+    """Call DashScope Responses API with web_search tool (one transient retry)."""
     if not _DASHSCOPE_API_KEY:
         return "Error: DASHSCOPE_API_KEY not configured."
 
@@ -209,50 +263,44 @@ async def _call_online_search(query: str) -> str:
         )
 
     start = time.monotonic()
-    try:
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            resp = await client.post(
-                _DASHSCOPE_URL,
-                headers={
-                    "Authorization": f"Bearer {_DASHSCOPE_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-    except httpx.HTTPStatusError as exc:
-        # Surface the actual provider error body — `str(HTTPStatusError)` is
-        # often empty when the API returns a structured JSON error (Aliyun
-        # DashScope's `{"code":"InvalidApiKey",...}` is the canonical case).
+    data: dict[str, Any] = {}
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
         try:
-            err_detail = exc.response.text[:500]
-        except Exception:
-            err_detail = repr(exc)
-        if os.environ.get("ONLINE_SEARCH_BING_FALLBACK", "false").lower() in ("true", "1", "yes"):
-            logger.warning(
-                "[online-search] primary provider HTTP %s, falling back to Bing HTML search: %s",
-                exc.response.status_code, err_detail,
-            )
-            return await _fallback_html_search(query)
-        logger.warning(
-            "[online-search] primary provider HTTP %s (Bing fallback disabled): %s",
-            exc.response.status_code, err_detail,
-        )
-        return f"Error: search provider HTTP {exc.response.status_code}: {err_detail}"
-    except Exception as exc:
-        # Non-HTTP failures (timeout, connection refused, JSON parse, etc.).
-        if os.environ.get("ONLINE_SEARCH_BING_FALLBACK", "false").lower() in ("true", "1", "yes"):
-            logger.warning(
-                "[online-search] primary provider failed (%s), falling back to Bing HTML search: %s",
-                type(exc).__name__, exc,
-            )
-            return await _fallback_html_search(query)
-        logger.warning(
-            "[online-search] primary provider failed (%s, Bing fallback disabled): %s",
-            type(exc).__name__, exc,
-        )
-        return f"Error: search provider failed ({type(exc).__name__}): {exc}"
+            data = await _post_responses(payload)
+            break
+        except httpx.HTTPStatusError as exc:
+            # Surface the actual provider error body — `str(HTTPStatusError)` is
+            # often empty when the API returns a structured JSON error (Aliyun
+            # DashScope's `{"code":"InvalidApiKey",...}` is the canonical case).
+            try:
+                err_detail = exc.response.text[:500]
+            except Exception:
+                err_detail = repr(exc)
+            status = exc.response.status_code
+            # 5xx is an upstream/proxy hiccup (retryable); 4xx (bad key, quota)
+            # is a hard error — retrying just wastes a 40-90s round-trip.
+            if status >= 500 and attempt < _MAX_ATTEMPTS:
+                logger.warning(
+                    "[online-search] HTTP %s (attempt %d/%d), retrying in %.0fs: %s",
+                    status, attempt, _MAX_ATTEMPTS, _RETRY_BACKOFF_S, err_detail,
+                )
+                await asyncio.sleep(_RETRY_BACKOFF_S)
+                continue
+            return await _provider_failure(query, f"HTTP {status}: {err_detail}")
+        except httpx.TransportError as exc:
+            # Connection-level faults: RemoteProtocolError (server disconnected),
+            # ReadTimeout, ConnectError, etc. — the transient class worth a retry.
+            if attempt < _MAX_ATTEMPTS:
+                logger.warning(
+                    "[online-search] %s (attempt %d/%d), retrying in %.0fs: %s",
+                    type(exc).__name__, attempt, _MAX_ATTEMPTS, _RETRY_BACKOFF_S, exc,
+                )
+                await asyncio.sleep(_RETRY_BACKOFF_S)
+                continue
+            return await _provider_failure(query, f"failed ({type(exc).__name__}): {exc}")
+        except Exception as exc:
+            # Non-transient (JSON parse, unexpected) — fail fast, no retry.
+            return await _provider_failure(query, f"failed ({type(exc).__name__}): {exc}")
 
     duration_ms = (time.monotonic() - start) * 1000
 
@@ -280,8 +328,7 @@ async def _call_online_search(query: str) -> str:
 
     if _DEBUG:
         logger.debug(
-            "[online-search] RESPONSE | status=%s | duration_ms=%.0f",
-            resp.status_code,
+            "[online-search] RESPONSE | status=200 | duration_ms=%.0f",
             duration_ms,
         )
         usage = data.get("usage", {})

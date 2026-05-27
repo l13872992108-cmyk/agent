@@ -28,6 +28,7 @@ from security import (
     get_audit_logger,
     register_skill_content,
 )
+from security.guard import _MARKER_REANCHOR
 
 from .. import csip
 from .. import sessions
@@ -291,6 +292,14 @@ async def _run_turn(
     timeout = get_request_timeout(project_name)
     workspace = ws.workspace_from_options(options)
 
+    # ② Marker reanchor (recency): append the condensed [STATE: ...] reminder
+    # at the end of every turn's user prompt — closest to the generation point.
+    # Counters the drift where the opening manifest's marker rules fall out of
+    # attention range as the conversation grows. ① (guard.py PostToolUse) covers
+    # tool-heavy turns; this covers pure-text continuation turns. The retry nudge
+    # path (collect_turn) is separate and intentionally not wrapped.
+    prompt = prompt + "\n\n" + _MARKER_REANCHOR
+
     if session_id is not None:
         cached = await _try_pooled_turn(session_id, prompt, catalog, workspace, timeout)
         if cached is not None:
@@ -413,6 +422,7 @@ async def run_skill(
     skill_name: str,
     topic: str,
     project_name: str,
+    upstream: Optional[str] = None,
 ) -> dict:
     """Start a fresh skill run bound to ``session_id`` (caller must allocate).
 
@@ -434,6 +444,7 @@ async def run_skill(
         workspace = ws.provision_workspace(session_id, project_name)
         options = csip.build_options(
             project_name, cwd_override=str(workspace), session_id=session_id,
+            upstream_label=upstream,
         )
         skill_prompt = csip.build_skill_prompt(skill_name, topic, str(workspace))
         catalog = skill_prompt.catalog
@@ -458,6 +469,7 @@ async def run_skill(
             "skill_name": skill_name,
             "project_name": project_name,
             "model": getattr(options, "model", None),
+            "upstream_label": upstream,
             "created_at": now,
             "last_active_at": now,
             "status": "completed" if turn.get("done") else "active",
@@ -520,6 +532,7 @@ async def chat(*, session_id: str, feedback: str) -> dict:
             resume=sdk_session_id,
             cwd_override=workspace,
             session_id=session_id,
+            upstream_label=meta.get("upstream_label"),
         )
         skill_name = meta.get("skill_name") or ""
         _load_metrics.bind_session(session_id, skill_name)

@@ -7,13 +7,22 @@ restarts:
   CSIP session_state / timestamps)
 - platform_session_id ↔ sdk_session_id mapping (so ``/chat`` can resume after a
   restart)
+- Async task lifecycle (``async_status`` / ``async_error`` columns) so a poll
+  after a restart still returns a definitive terminal state.
 
-Two pieces stay in process memory by design:
+In-memory state and what happens to it across a restart:
 
-- ``_async_status``: per-task lifecycle status (queued/running/done/error/
-  cancelled). Restart cancels in-flight tasks; replaying their status across
-  restart would be misleading.
-- ``_tasks``: ``asyncio.Task`` references used to cancel running tasks.
+- ``_async_status``: the live, *full* async snapshot incl. the result dict
+  (``message`` / ``resources`` / ``session_state``). The durable subset
+  (status enum + error) is mirrored to the ``sessions`` row on every write, so
+  ``get_async_status`` falls back to SQLite when the in-memory entry is gone.
+  The rich result dict is not persisted (its parts already live on the session
+  row + ``resources`` table); after a restart callers reconstruct deliverables
+  via ``GET /sessions/{id}/resources``.
+- ``_tasks``: ``asyncio.Task`` references used to cancel running tasks — purely
+  ephemeral (a restart kills the tasks). On boot, ``reconcile_orphaned_async``
+  flips any persisted ``queued`` / ``running`` (whose task is now dead) to
+  ``error`` so a poll never hangs on a ghost task.
 
 All DB writes hop to a worker thread via ``asyncio.to_thread`` so the event
 loop never blocks on disk I/O. SQLite uses WAL mode for concurrent reads.
@@ -124,6 +133,7 @@ def _row_to_meta(row: sqlite3.Row) -> dict:
         "skill_name": row["skill_name"],
         "project_name": row["project_name"],
         "model": row["model"],
+        "upstream_label": row["upstream_label"],
         "workspace_dir": row["workspace_dir"],
         "status": row["status"],
         "session_state": json.loads(state) if state else None,
@@ -146,7 +156,7 @@ def _serialize_value(key: str, value: Any) -> Any:
 
 
 _ALLOWED_COLUMNS = {
-    "sdk_session_id", "skill_name", "project_name", "model",
+    "sdk_session_id", "skill_name", "project_name", "model", "upstream_label",
     "workspace_dir", "status", "session_state",
     "created_at", "last_active_at",
 }
@@ -267,8 +277,63 @@ def get_sdk_session(session_id: str) -> Optional[str]:
 
 
 def get_async_status(session_id: str) -> Optional[dict]:
+    # Live in-memory entry wins — it carries the full result dict. After a
+    # restart it's gone, so fall back to the persisted lifecycle (status +
+    # error) on the session row; the result dict is None and callers fetch
+    # deliverables via the resources endpoint.
     entry = _async_status.get(session_id)
-    return dict(entry) if entry is not None else None
+    if entry is not None:
+        return dict(entry)
+    row = _select_async_sync(session_id)
+    if row and row["async_status"]:
+        return {
+            "status": row["async_status"],
+            "result": None,
+            "error": row["async_error"],
+            "updated_at": None,
+        }
+    return None
+
+
+def _select_async_sync(session_id: str) -> Optional[sqlite3.Row]:
+    with _connect() as conn:
+        cur = conn.execute(
+            "SELECT async_status, async_error FROM sessions WHERE session_id=?",
+            (session_id,),
+        )
+        return cur.fetchone()
+
+
+def _persist_async_sync(session_id: str, status: str, error: Optional[str]) -> None:
+    """Mirror the durable async lifecycle subset onto the session row.
+
+    No-op when the row doesn't exist yet (e.g. ``queued`` set before the
+    ``upsert`` in ``start_async``) — the next write (``running``) lands once
+    the row is created, which is the state that actually matters.
+    """
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE sessions SET async_status=?, async_error=? WHERE session_id=?",
+            (status, error, session_id),
+        )
+
+
+async def reconcile_orphaned_async() -> int:
+    """Boot-time cleanup: any session left mid-flight (``queued`` / ``running``)
+    has no live task after a restart — flip it to ``error`` so a poll returns a
+    definitive terminal state instead of hanging on a ghost task. Returns the
+    number of rows reconciled."""
+    return await asyncio.to_thread(_reconcile_orphaned_async_sync)
+
+
+def _reconcile_orphaned_async_sync() -> int:
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE sessions SET async_status='error', async_error=? "
+            "WHERE async_status IN ('queued', 'running')",
+            ("interrupted_by_restart",),
+        )
+        return cur.rowcount or 0
 
 
 # ---------------------------------------------------------------------------
@@ -323,6 +388,10 @@ async def set_async_status(
             "error": error,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
+    # Mirror the durable subset (status enum + error) onto the session row so a
+    # poll after a restart still resolves. Outside the lock — disk I/O must not
+    # serialize concurrent status writers.
+    await asyncio.to_thread(_persist_async_sync, session_id, status.value, error)
 
 
 async def register_task(session_id: str, task: asyncio.Task) -> None:

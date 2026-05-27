@@ -380,6 +380,23 @@ def _is_external_result_tool(tool_name: str) -> bool:
 _LONG_WEB_RESPONSE_THRESHOLD = 10_000
 
 
+# Per-turn marker reanchor. The CSIP `[STATE: ...]` requirement is stated once
+# in the opening manifest (first user turn) and then drifts out of attention
+# range as the conversation + tool results pile up — the same drift the
+# security <BOUNDARY> below already counters by reanchoring after every
+# external tool result. The marker contract has the identical problem (miss
+# rate climbs with skill complexity / turn count), so it gets the identical
+# treatment: a short reanchor riding alongside <BOUNDARY>. Condensed on
+# purpose — recency, not repetition; the full syntax + per-gate templates
+# stay in the opening <CRITICAL_MARKER_FIDELITY> block (cross-ref, no restate).
+_MARKER_REANCHOR = (
+    "<MARKER_REANCHOR>本回合结尾必须以 CSIP 状态 marker 作为最后一行输出："
+    "`[STATE: stage=<当前阶段id> status=<状态> user_action=<动作>]`（在 gate 上追加 `gate=<gate_id>`）。"
+    "它由平台逐字解析，不得省略、压缩或改写；完整规则见会话开头的 "
+    "<CRITICAL_MARKER_FIDELITY>。</MARKER_REANCHOR>"
+)
+
+
 @_safe_observation("hook_scan_tool_response")
 async def hook_scan_tool_response(input_data, tool_use_id, context):
     """Always reanchor the untrusted-data contract on external tool results.
@@ -430,7 +447,7 @@ async def hook_scan_tool_response(input_data, tool_use_id, context):
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
-                "additionalContext": boundary,
+                "additionalContext": boundary + "\n" + _MARKER_REANCHOR,
             },
             "systemMessage": (
                 f"⚠ 工具 {tool_name} 返回内容触发间接注入扫描（关键词: "
@@ -458,7 +475,7 @@ async def hook_scan_tool_response(input_data, tool_use_id, context):
     return {
         "hookSpecificOutput": {
             "hookEventName": "PostToolUse",
-            "additionalContext": boundary,
+            "additionalContext": boundary + "\n" + _MARKER_REANCHOR,
         },
     }
 

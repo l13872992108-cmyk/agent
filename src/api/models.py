@@ -26,8 +26,20 @@ def _reject_blank(v: str) -> str:
     return v
 
 
+# ``topic`` ABSOLUTE framework backstop. The *effective* per-project limit is
+# enforced at the route boundary via ``config.get_topic_max_chars`` (default
+# 4000; a project like pptx opts into more so callers can pass a full markdown
+# outline). This cap only bounds the worst case before the route check runs —
+# the real outer bound is ``API_MAX_BODY_BYTES`` (1 MiB).
+_TOPIC_MAX_CHARS_ABS = 50_000
+
+
 class SkillRunRequest(BaseModel):
-    topic: str = Field(..., min_length=1, max_length=4000, description="用户输入的任务描述")
+    topic: str = Field(..., min_length=1, max_length=_TOPIC_MAX_CHARS_ABS, description="用户输入的任务描述")
+    upstream: Optional[str] = Field(
+        default=None, max_length=64,
+        description="可选:本请求使用的上游 label(须在项目 upstream_options 内);省略=项目默认",
+    )
 
     _validate_topic = field_validator("topic")(_reject_blank)
 
@@ -39,7 +51,11 @@ class ChatRequest(BaseModel):
 
 
 class AsyncStartRequest(BaseModel):
-    topic: str = Field(..., min_length=1, max_length=4000)
+    topic: str = Field(..., min_length=1, max_length=_TOPIC_MAX_CHARS_ABS)
+    upstream: Optional[str] = Field(
+        default=None, max_length=64,
+        description="可选:本请求使用的上游 label(须在项目 upstream_options 内);省略=项目默认",
+    )
 
     _validate_topic = field_validator("topic")(_reject_blank)
 

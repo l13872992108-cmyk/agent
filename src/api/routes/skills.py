@@ -7,7 +7,7 @@ import logging
 from fastapi import FastAPI, Request
 from slowapi import Limiter
 
-from config import ProjectNotFoundError
+from config import ProjectNotFoundError, get_topic_max_chars
 from security import PromptInjectionError
 
 from .. import runner, sessions
@@ -23,9 +23,27 @@ from _logging import get_logger
 log = get_logger("api.routes.skills")
 
 
+def _check_topic_limit(request_id: str, project: str, topic: str) -> None:
+    """Enforce the per-project effective ``topic`` length at submit time.
+
+    The Pydantic model only bounds the absolute backstop; the real limit is
+    per-project (default 4000, raised for e.g. pptx so callers can pass a full
+    markdown outline). Reject early — before session/workspace allocation — and
+    for the async path too, so an over-limit input fails fast at submit rather
+    than surfacing later as ``async_status=error``.
+    """
+    limit = get_topic_max_chars(project)
+    if len(topic) > limit:
+        raise http_error(
+            request_id, 400,
+            f"topic too long: {len(topic)} chars exceeds this project's limit of {limit}.",
+        )
+
+
 async def _execute_sync(request: Request, project: str, skill: str, req: SkillRunRequest) -> SkillRunResponse:
     from _logging import set_session
     request_id = request.state.request_id
+    _check_topic_limit(request_id, project, req.topic)
     session_id = sessions.new_session_id()
     set_session(session_id)
     log.info("sync project=%s skill=%s topic_len=%d", project, skill, len(req.topic))
@@ -35,6 +53,7 @@ async def _execute_sync(request: Request, project: str, skill: str, req: SkillRu
             skill_name=skill,
             topic=req.topic,
             project_name=project,
+            upstream=req.upstream,
         )
     except ProjectNotFoundError as exc:
         raise http_error(request_id, 404, str(exc)) from exc
@@ -47,11 +66,13 @@ async def _execute_sync(request: Request, project: str, skill: str, req: SkillRu
 
 
 async def _execute_async(request: Request, project: str, skill: str, req: AsyncStartRequest) -> AsyncStartResponse:
+    _check_topic_limit(request.state.request_id, project, req.topic)
     log.info("async-execute project=%s skill=%s", project, skill)
     session_id = await runner.start_async(
         skill_name=skill,
         topic=req.topic,
         project_name=project,
+        upstream=req.upstream,
     )
     return AsyncStartResponse(session_id=session_id, status=sessions.AsyncStatus.QUEUED.value)
 

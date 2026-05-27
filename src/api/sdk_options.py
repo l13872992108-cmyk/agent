@@ -23,6 +23,7 @@ def build_options(
     project_name: Optional[str],
     *,
     model: Optional[str] = None,
+    upstream_label: Optional[str] = None,
     resume: Optional[str] = None,
     cwd_override: Optional[str] = None,
     session_id: Optional[str] = None,
@@ -36,6 +37,7 @@ def build_options(
     return build_agent_options(
         project_name=project_name,
         model=model,
+        upstream_label=upstream_label,
         resume=resume,
         cwd_override=cwd_override,
         session_id=session_id,

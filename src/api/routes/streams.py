@@ -162,6 +162,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             lang=lang,
             main_channel=entry.channel,
             thinking_channel=thinking_channel,
+            upstream=req.upstream,
         ))
 
         async def _gen() -> AsyncIterator[bytes]:

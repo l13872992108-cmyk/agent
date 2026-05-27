@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from api.models import (
+    _TOPIC_MAX_CHARS_ABS,
     AsyncContinueRequest,
     AsyncStartRequest,
     ChatRequest,
@@ -14,8 +15,17 @@ from api.models import (
 
 
 def test_skill_run_request_rejects_oversize_topic():
+    # The model cap is the ABSOLUTE backstop (per-project effective limits are
+    # enforced at the route layer); only > this raises at the model.
     with pytest.raises(ValidationError):
-        SkillRunRequest(topic="x" * 4001)
+        SkillRunRequest(topic="x" * (_TOPIC_MAX_CHARS_ABS + 1))
+
+
+def test_skill_run_request_accepts_up_to_absolute_cap():
+    # Below the model cap is accepted here; the 4000-default per-project limit
+    # is a route-layer concern (see test_main + test_per_project_overrides).
+    req = SkillRunRequest(topic="x" * (_TOPIC_MAX_CHARS_ABS - 1))
+    assert len(req.topic) == _TOPIC_MAX_CHARS_ABS - 1
 
 
 def test_chat_request_rejects_oversize_feedback():

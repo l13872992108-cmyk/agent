@@ -373,6 +373,13 @@ async def _publish_terminal_error(
         # Message authoritatively lives on the exception (guard.py:616) —
         # don't duplicate the literal here.
         msg = str(exc)
+    elif isinstance(exc, config.UpstreamOptionError):
+        # Caller requested an upstream label the project doesn't allow — a
+        # request error, not a transient outage. Distinct non-retryable code so
+        # the frontend stops the SSE retry loop (mirrors the sync path's HTTP
+        # 400 fail-loud). Message is on the exception (no keyword echo concern).
+        code = "invalid_upstream"
+        msg = str(exc)
     elif is_cancel:
         code = "interrupted"
         msg = "Turn interrupted"
@@ -385,7 +392,7 @@ async def _publish_terminal_error(
     # interrupted (user/watchdog cancel) and content-policy rejection
     # (audited separately via INJECTION_REJECTED) from real SDK failure
     # so we don't false-positive on intentional cancels.
-    if not is_cancel and not isinstance(exc, PromptInjectionError):
+    if not is_cancel and not isinstance(exc, (PromptInjectionError, config.UpstreamOptionError)):
         logger.warning(
             "[turn-failed] stream path type=%s exc=%r",
             type(exc).__name__, exc,
@@ -713,6 +720,7 @@ async def _stream_producer(
             resume=sdk_session_id,
             cwd_override=workspace,
             session_id=session_id,
+            upstream_label=meta.get("upstream_label"),
         )
         skill_name = meta.get("skill_name") or ""
         _load_metrics.bind_session(session_id, skill_name)
@@ -778,6 +786,7 @@ async def _stream_producer(
                 model=meta.get("model"),
                 cwd_override=workspace,
                 session_id=session_id,
+                upstream_label=meta.get("upstream_label"),
             )
             client, used_pool, drive_result = await _attempt(options)
 
@@ -911,6 +920,7 @@ async def _run_skill_stream_producer(
     lang: str,
     main_channel,
     thinking_channel,
+    upstream: Optional[str] = None,
 ) -> None:
     """Streaming counterpart of :func:`runner_batch.run_skill`."""
     set_session(session_id)
@@ -946,6 +956,7 @@ async def _run_skill_stream_producer(
         workspace = ws.provision_workspace(session_id, project_name)
         options = csip.build_options(
             project_name, cwd_override=str(workspace), session_id=session_id,
+            upstream_label=upstream,
         )
         skill_prompt = csip.build_skill_prompt(skill_name, topic, str(workspace))
         catalog = skill_prompt.catalog
@@ -985,6 +996,7 @@ async def _run_skill_stream_producer(
                 "skill_name": skill_name,
                 "project_name": project_name,
                 "model": getattr(options, "model", None),
+                "upstream_label": upstream,
                 "created_at": now,
                 "last_active_at": now,
                 "status": "completed" if done_flag else "active",

@@ -29,6 +29,7 @@ from api.csip import (
     _format_marker_quick_reference,
 )
 from config import _TOOL_DISPATCH_POLICY, _UNTRUSTED_DATA_ANCHOR
+from security.guard import _MARKER_REANCHOR
 
 
 def _count_tag(text: str, tag: str) -> tuple[int, int]:
@@ -48,6 +49,7 @@ def _count_tag(text: str, tag: str) -> tuple[int, int]:
         ("_UNTRUSTED_DATA_ANCHOR", _UNTRUSTED_DATA_ANCHOR, "SECURITY_CONTRACT"),
         ("_TOOL_DISPATCH_POLICY", _TOOL_DISPATCH_POLICY, "TOOL_DISPATCH_POLICY"),
         ("_OUTPUTS_BLOCK_HEADER", _OUTPUTS_BLOCK_HEADER, "OUTPUTS"),
+        ("_MARKER_REANCHOR", _MARKER_REANCHOR, "MARKER_REANCHOR"),
     ],
 )
 def test_self_contained_prompt_constant_is_balanced(name, text, expected_tag):

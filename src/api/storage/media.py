@@ -14,6 +14,7 @@ _MEDIA_TYPE_MAP: dict[str, str] = {
     ".txt": "text/plain",
     ".csv": "text/csv",
     ".pdf": "application/pdf",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",

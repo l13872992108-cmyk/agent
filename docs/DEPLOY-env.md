@@ -130,3 +130,21 @@ done
 - [ ] 服务器跑 `bash server_load_and_run.sh` 成功，self-check PASS
 - [ ] 手动跑 [`DEPLOY.md §6`](DEPLOY.md) 的探针矩阵，白名单全通 + 非白名单全 403
 - [ ] 宿主机服务（YS KB / 其他白名单 host:port）独立部署完毕，[`DEPLOY.md §1.1`](DEPLOY.md) 白名单清单里列的都能通
+
+---
+
+## 6. PPTX skill 运行时依赖（node + pptxgenjs）
+
+`pptx-generator` skill 用 `node compile.js`（pptxgenjs，纯 JS）生成 .pptx。`node` 在 bash 白名单内（`npm` 不在——只在构建期用）。
+
+- **生产镜像**：`Dockerfile` 多阶段从官方 `node:22-bookworm-slim` 拷 `node` 二进制 + 在 node 阶段装好的 `pptxgenjs`（最终镜像不含 npm、不碰 Debian nodejs apt 包树），并设 `ENV NODE_PATH=/usr/local/lib/node_modules`。无需额外宿主机设置。
+- **本地 dev**：
+  ```bash
+  brew install node
+  npm install -g pptxgenjs
+  export NODE_PATH=$(npm root -g)   # 与启动 uvicorn 同一 shell
+  uv run uvicorn src.api.main:app --port 8000 --reload
+  ```
+  agent 的 Bash 子进程继承 uvicorn 进程环境 → `NODE_PATH` 自动可见。
+- **校验**：`NODE_PATH=$(npm root -g) node -e "require('pptxgenjs')"` 不报错。未设 NODE_PATH 时该 skill 会因 `Cannot find module 'pptxgenjs'` 失败。
+

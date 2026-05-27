@@ -250,6 +250,16 @@ async def lifespan(app: FastAPI):
         log.error("[startup] DB init failed: %s", exc)
         raise
 
+    # Any async task left ``queued`` / ``running`` in SQLite has no live
+    # asyncio.Task after this restart — flip it to a terminal ``error`` so a
+    # client poll resolves instead of hanging on a ghost task. Non-fatal.
+    try:
+        reconciled = await sessions.reconcile_orphaned_async()
+        if reconciled:
+            log.info("[startup] reconciled %d orphaned async task(s) → error", reconciled)
+    except Exception as exc:
+        log.warning("[startup] async reconcile failed: %s", exc)
+
     # Diff-sync mode (clean=False): only writes/replaces symlinks that need
     # updating. Idempotent and won't rmtree projects/ out from under any
     # SDK subprocess that may be reading. For a full clean rebuild during
@@ -268,6 +278,46 @@ async def lifespan(app: FastAPI):
         validate_all_skill_frontmatter(REPO_ROOT / "projects")
     except Exception as exc:
         log.warning("[startup] skill frontmatter validation failed: %s", exc)
+
+    # Register every active skill's dir basename as an output-redaction token,
+    # so the model can never surface an internal skill identifier (e.g.
+    # "single-site-positioning-workflow") to the user — it is rewritten to
+    # ``[内部工具]`` by ``sanitize_text`` across output, thinking, and streaming.
+    # Source: ``project_sources/skills/<category>/<name>/SKILL.md`` (category
+    # dirs prefixed ``_`` like ``_upstream`` / ``_shared`` are non-runtime and
+    # skipped). One scan at startup — skills don't change at runtime.
+    try:
+        from paths import REPO_ROOT
+        from security import register_reference_files, register_skill_names
+        skills_root = REPO_ROOT / "project_sources" / "skills"
+        names = [
+            p.parent.name
+            for p in skills_root.glob("*/*/SKILL.md")
+            if not p.parent.parent.name.startswith("_")
+        ]
+        register_skill_names(names)
+        # references/<file> basenames → [内部文件] (same scan, runtime skills only)
+        ref_files = {
+            f.name
+            for f in skills_root.glob("*/*/references/**/*")
+            if f.is_file() and not f.relative_to(skills_root).parts[0].startswith("_")
+        }
+        register_reference_files(ref_files)
+        # MCP tool names (mcp__<server>__<tool>) → [内部工具] denylist. Single
+        # source: mcp_servers.ALL_MCP_TOOL_NAMES, so a new MCP tool is covered
+        # the moment it's added there — no per-leak regex patch. Belt-and-
+        # suspenders to the shape regex in sanitize.py (immune to its boundary /
+        # escape edge cases for these known names).
+        from mcp_servers import ALL_MCP_TOOL_NAMES
+        from security import register_mcp_tool_names
+        register_mcp_tool_names(ALL_MCP_TOOL_NAMES)
+        log.info(
+            "[startup] registered %d skill names + %d reference files + "
+            "%d MCP tool names for output redaction",
+            len(names), len(ref_files), len(ALL_MCP_TOOL_NAMES),
+        )
+    except Exception as exc:
+        log.warning("[startup] skill-name redaction registration failed: %s", exc)
 
     try:
         cleanup_expired_results()

@@ -30,7 +30,10 @@ from .guard import (
 from .grounding import find_missing_kb_files
 from .sanitize import sanitize_text, scan_output_patterns, scrub_csip_marker_for_thinking
 from .skill_registry import (
+    register_mcp_tool_names,
+    register_reference_files,
     register_skill_content,
+    register_skill_names,
     scrub_skill_text,
     unregister_skill_content,
 )
@@ -69,7 +72,10 @@ __all__ = [
     "make_hook_protect_sensitive_files",
     "make_hook_protect_writes",
     "observe_stage",
+    "register_mcp_tool_names",
+    "register_reference_files",
     "register_skill_content",
+    "register_skill_names",
     "sanitize_text",
     "scan_output_patterns",
     "scrub_csip_marker_for_thinking",

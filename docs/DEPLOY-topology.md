@@ -78,7 +78,7 @@ default via 10.88.0.1 dev eth1
 
 ---
 
-## 4. 三种请求的完整 trace
+## 4. 四种请求的完整 trace（4.4 仅 litellm 网关启用时）
 
 ### 4.1 白名单公网 `https://api.anthropic.com`
 
@@ -175,6 +175,34 @@ TCP 流量永远没出去过 squid 的 eth1——被拦在应用层。
 **关键**：到宿主机走 **eth1（podman 这条腿）**——`--internal` 的 skill-app-net 没默认路由出不去，所以 squid 必须双网络挂载，第二条腿才有路由到宿主机 IP。
 **注意 ACL 顺序**：squid.conf 里 `allow host_internal host_port_9000` 必须排在 `deny internal_ip` 之前，因为宿主机真实 IP 在云上经常落在 RFC 1918（172.16-31.x），会被通用 internal_ip 规则误杀——所以白名单优先于通用防御。
 
+### 4.4 litellm 协议网关（per-project upstream，`deploy/litellm.env` 存在即自动启用）
+
+平台讲 Anthropic `/v1/messages`；要把某项目换成 OpenAI 协议上游（如 qwen），插一个 litellm sidecar 做翻译。仅当项目在 `metadata.toml` 配了 `upstream = "<label>"` 且该 label 的 `.env` profile（`UPSTREAM_<KEY>_BASE_URL`）指向网关时走这条；`config.py:build_agent_options` 按 project 把 `ANTHROPIC_BASE_URL=http://skill-litellm:4000` + auth + model 注入 `ClaudeAgentOptions.env`（SDK 把这份 env 叠加在 `os.environ` 之上传给 `claude` CLI 子进程）。未配 `upstream` 的项目仍走 §4.1 的默认全局 `ANTHROPIC_BASE_URL`。
+
+```
+[app 容器]
+  claude CLI: POST http://skill-litellm:4000/v1/messages   (Anthropic 协议, model=qwen)
+  读 NO_PROXY（含 skill-litellm）→ 这一跳【不】走 squid
+  ↓
+  ① DNS: skill-litellm → aardvark 解析到它在 skill-app-net 的 IP
+  ② TCP connect skill-litellm:4000  （同网段 eth0 直连，不经 squid）
+  ↓ 经 skill-app-net 网桥
+[litellm 容器 skill-litellm:4000]
+  ③ 收 Anthropic /v1/messages → 按 model_name 在 model_list 里路由 → 翻成 OpenAI /chat/completions
+  ④ 出站读 HTTPS_PROXY=skill-squid:3128 → CONNECT dashscope.aliyuncs.com:443 发给 squid
+  ↓ 经 skill-app-net（litellm 也只有这一条 --internal 腿）
+[squid 容器 eth0]
+  ⑤ ACL public_whitelist（dashscope.aliyuncs.com）→ allow → eth1 NAT 出公网
+  ↓
+[公网 → dashscope qwen]  ← 响应原路回 litellm → 翻回 Anthropic 格式 → 回 app
+```
+
+**关键**：
+- app→litellm 这一跳**故意不经 squid**（`NO_PROXY` 含 `skill-litellm`）——squid 不放行未白名单的内部 `:4000`，而 litellm 与 app 同网段，直连即可。
+- **litellm 自己的上游出口仍过 squid**（④）——OpenAI 协议这条公网出口没绕过 egress 防火墙。新上游 host 必须进 `public_whitelist`，否则 ⑤ 被拒、`server_load_and_run.sh` 的 litellm→上游自检 `exit 1`。
+- **litellm 是协议翻译器，不是 egress 边界**；`:4000` 不发布到宿主机，只有同网段的 app 能访问（网络隔离即其访问边界）。
+- per-project：同一个 app 容器逐请求决定走网关还是默认，不分容器。详见 [`DEPLOY.md`](DEPLOY.md) §6 / §6.6。
+
 ---
 
 ## 5. 为什么 app 不能挂 podman 默认网络
@@ -194,21 +222,21 @@ TCP 流量永远没出去过 squid 的 eth1——被拦在应用层。
 ## 6. 一张图概括
 
 ```
-         skill-app-net               podman bridge
-         (--internal)                (default)
-         无默认路由                   有默认路由 → 10.88.0.1
-   ┌─────────┴─────────┐         ┌─────────┴─────────┐
-   │                   │         │                   │
-[app:10.89.0.5]   [squid:10.89.0.2]            [squid:10.88.0.7]
-   │ 唯一一条腿       │ 入口腿                    │ 出口腿
-   │                   │                           │
-   └── http proxy ────►│                           │
-                       │── ACL 通过 → 内部转发 ──►│── NAT ──► 公网
-                       │── ACL 通过 → 内部转发 ──►│────────► 10.88.0.1:9000 (宿主机 YS KB)
-                       │── ACL 拒绝 → 403 给 app
+         skill-app-net  (--internal, 无默认路由)              podman bridge (default)
+   ┌──────────┬───────────────┬──────────────┐          ┌────────┴────────┐
+[app]   [skill-litellm]   [squid eth0]                          [squid eth1]
+ 唯一腿   (opt-in :4000)    入口腿                                出口腿
+   │          ▲   │           │                                   │
+   │  NO_PROXY│   │HTTPS_PROXY│                                   │
+   ├──直连────┘   └──=squid──►│                                   │
+   │ (realestate 等          │── ACL 通过 → 内部转发 ───────────►│── NAT ──► 公网
+   │  LLM, 经网关翻译)        │   (含 litellm→dashscope qwen)      │
+   │                          │── ACL 通过 → 内部转发 ───────────►│────────► 宿主机:9000 (YS KB)
+   └── http proxy ───────────►│── ACL 拒绝 → 403 给 app
+      (默认 LLM / 搜索 / amap)
 ```
 
-squid 的"两条腿"本质是"既能听 app 又能出去"。少任何一条就破——这就是 `--network skill-app-net --network podman` 两个都得写的原因。
+两层各司其职：**squid = egress 防火墙**（所有出网的安全边界，两条腿"既能听 app 又能出去"，少一条就破——故 `--network skill-app-net --network podman` 两个都写）；**litellm = 协议翻译器**（opt-in，只在 per-project 路由到它的 LLM 调用链上出现，app 直连它、它自己出网仍过 squid，不是 egress 边界）。
 
 ---
 

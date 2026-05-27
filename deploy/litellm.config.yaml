@@ -1,0 +1,37 @@
+# LiteLLM proxy — production config for the Anthropic→OpenAI protocol gateway.
+#
+# Role: terminates the platform's Anthropic /v1/messages calls (the app sets
+# ANTHROPIC_BASE_URL=http://skill-litellm:4000) and re-issues them as OpenAI
+# /chat/completions to an OpenAI-compatible upstream. This is NOT an egress
+# firewall — squid still gates all outbound. The litellm container itself runs
+# behind squid (HTTPS_PROXY=skill-squid:3128), so its call to the upstream
+# (e.g. dashscope.aliyuncs.com, already in deploy/squid.conf public_whitelist)
+# stays on the gated egress path.
+#
+# Multi-upstream: one model_list entry per OpenAI-protocol upstream, routed by
+# the requested `model` name (= a per-project profile's UPSTREAM_*_MODEL value;
+# see docs/DEPLOY.md §6.6). Add an upstream = add an entry below + its key to
+# deploy/litellm.env (referenced as os.environ/<NAME>_API_KEY) + its host to
+# deploy/squid.conf public_whitelist. Upstream keys live ONLY on this gateway
+# side (litellm.env), never in the app. Inbound auth is the --internal network
+# isolation (:4000 is not published to the host); add a general_settings
+# master_key here for defense-in-depth if desired.
+
+model_list:
+  # One entry per OpenAI-protocol upstream. The app selects an upstream by the
+  # `model` it sends (= the per-project profile's UPSTREAM_*_MODEL value).
+  - model_name: qwen
+    litellm_params:
+      model: openai/qwen3.7-max
+      api_base: https://dashscope.aliyuncs.com/compatible-mode/v1
+      api_key: os.environ/QWEN_API_KEY
+  # Add more upstreams as projects need them (each needs its host in
+  # deploy/squid.conf public_whitelist + its key in deploy/litellm.env):
+  # - model_name: deepseek
+  #   litellm_params:
+  #     model: openai/deepseek-chat
+  #     api_base: https://api.deepseek.com
+  #     api_key: os.environ/DEEPSEEK_API_KEY
+
+litellm_settings:
+  drop_params: true

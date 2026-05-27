@@ -299,6 +299,23 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
             sdk_session_id = msg.session_id
             duration_ms = msg.duration_ms
             cost_usd = msg.total_cost_usd
+            # Always-on per-run stop signal. ``num_turns`` is the SDK's INTERNAL
+            # agentic turn count (tool-use cycles) bounded by ``max_turns`` —
+            # distinct from the platform's ``llm_turns`` in [request-summary]
+            # (= query/collect cycles, usually 1). This is the headroom signal
+            # for "are runs approaching the cap?": grep '[turn-stop]' to audit
+            # the sdk_turns distribution + stop_reason without waiting for a
+            # run to actually hit the cap. Unconditional (not just is_error) so
+            # a max_turns truncation that the SDK doesn't flag as an error is
+            # still visible. See docs/93.
+            logger.info(
+                "[turn-stop] source=batch sdk_turns=%s stop_reason=%s subtype=%s "
+                "is_error=%s duration_ms=%s",
+                # ``num_turns`` via getattr — observability must never crash a
+                # turn if a message shape / SDK version lacks the field.
+                getattr(msg, "num_turns", None),
+                msg.stop_reason, msg.subtype, msg.is_error, duration_ms,
+            )
             # Per-turn token usage. Third-party gateways may diverge from
             # the Anthropic field names, so we log the well-known counts
             # explicitly *and* dump the raw dict for any custom estimator

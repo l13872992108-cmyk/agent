@@ -46,6 +46,44 @@ SQUID_NAME="${SQUID_NAME:-skill-squid}"
 SQUID_IMAGE="${SQUID_IMAGE:-docker.io/ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029}"
 SKIP_EGRESS_PROXY="${SKIP_EGRESS_PROXY:-0}"
 
+# --- LiteLLM protocol gateway (auto-detected) -------------------------------
+# When enabled, a litellm sidecar translates the platform's Anthropic
+# /v1/messages into OpenAI /chat/completions for an OpenAI-compatible upstream
+# (e.g. qwen on DashScope). The app points ANTHROPIC_BASE_URL at
+# http://${LITELLM_NAME}:${LITELLM_PORT}; litellm itself egresses THROUGH squid
+# (HTTP(S)_PROXY=squid) so the upstream call stays on the gated path. This is
+# NOT an egress firewall — squid's role is unchanged. Requires the egress proxy
+# (incompatible with SKIP_EGRESS_PROXY=1). Enablement is auto-detected from
+# deploy/litellm.env (present = on); set USE_LITELLM=1/0 to force on/off.
+#
+# Upstream is configured via deploy/litellm.env (see deploy/litellm.env.example)
+# and deploy/litellm.config.yaml. The :4000 port is NOT published to the host —
+# only skill-app-net peers (the app) can reach it.
+# Gating is auto-detected: start the gateway when deploy/litellm.env exists
+# (its presence means the operator configured an upstream key — i.e. intends to
+# use litellm). USE_LITELLM overrides the auto-detect: 1=force on, 0=force off,
+# unset/other=auto. Auto-detect removes the footgun of forgetting a flag while a
+# project routes to the gateway (the app would then point at a dead :4000).
+USE_LITELLM="${USE_LITELLM:-auto}"
+LITELLM_NAME="${LITELLM_NAME:-skill-litellm}"
+LITELLM_PORT="${LITELLM_PORT:-4000}"
+# Pin by digest in production — same rationale as SQUID_IMAGE. To get it:
+# ``podman pull ghcr.io/berriai/litellm:v1.86.1`` then copy the "Digest:" line
+# (or ``podman inspect ... --format '{{ index .RepoDigests 0 }}'``).
+LITELLM_IMAGE="${LITELLM_IMAGE:-ghcr.io/berriai/litellm:v1.86.1}"
+case "$USE_LITELLM" in
+  1) LITELLM_ENABLED=yes ;;
+  0) LITELLM_ENABLED=no ;;
+  *) if [ -f "$REMOTE_DIR/deploy/litellm.env" ]; then LITELLM_ENABLED=yes; else LITELLM_ENABLED=no; fi ;;
+esac
+echo "LiteLLM gateway:     ${LITELLM_ENABLED} (USE_LITELLM=${USE_LITELLM}; deploy/litellm.env $([ -f "$REMOTE_DIR/deploy/litellm.env" ] && echo present || echo absent))"
+
+if [ "$LITELLM_ENABLED" = 'yes' ] && [ "$SKIP_EGRESS_PROXY" = '1' ]; then
+  echo 'FAIL: litellm gateway requires the egress proxy (incompatible with SKIP_EGRESS_PROXY=1).'
+  echo '      The litellm sidecar reaches its upstream only through squid.'
+  exit 1
+fi
+
 cd "$REMOTE_DIR"
 
 if [ "$SKIP_EGRESS_PROXY" != '1' ]; then
@@ -141,6 +179,70 @@ if [ "$SKIP_EGRESS_PROXY" != '1' ]; then
   fi
 fi
 
+# --- LiteLLM protocol gateway container (opt-in) ----------------------------
+# Stateless translator (no session state), so we always replace it rather than
+# the conf-hash dance squid uses. On skill-app-net only; its egress to the LLM
+# upstream goes through squid via HTTP(S)_PROXY. NO_PROXY covers loopback + the
+# squid host so litellm's own health checks don't bounce through the proxy.
+if [ "$LITELLM_ENABLED" = 'yes' ]; then
+  LITELLM_CONF="$REMOTE_DIR/deploy/litellm.config.yaml"
+  LITELLM_ENV="$REMOTE_DIR/deploy/litellm.env"
+  for f in "$LITELLM_CONF" "$LITELLM_ENV"; do
+    if [ ! -f "$f" ]; then
+      echo "FAIL: ${f} missing (config from repo; env from deploy/litellm.env.example)"
+      exit 1
+    fi
+  done
+
+  echo "=== (Re)start LiteLLM gateway (${LITELLM_NAME}) ==="
+  if podman container exists "$LITELLM_NAME"; then
+    podman rm -f -t 0 "$LITELLM_NAME"
+  fi
+  podman run -d --name "$LITELLM_NAME" \
+    --network "$EGRESS_NETWORK" \
+    -e "HTTP_PROXY=http://${SQUID_NAME}:3128" \
+    -e "HTTPS_PROXY=http://${SQUID_NAME}:3128" \
+    -e "NO_PROXY=localhost,127.0.0.1,${SQUID_NAME},${LITELLM_NAME}" \
+    --env-file "$LITELLM_ENV" \
+    --read-only \
+    --tmpfs /tmp \
+    --cap-drop=ALL \
+    --security-opt no-new-privileges \
+    --restart unless-stopped \
+    -v "$LITELLM_CONF:/app/config.yaml:ro,Z" \
+    "$LITELLM_IMAGE" \
+    --config /app/config.yaml --port "$LITELLM_PORT" --host 0.0.0.0
+
+  # Verify litellm actually came up before pointing the app at it. A fixed
+  # sleep is racy (litellm's import is heavy) and a startup crash (bad
+  # config.yaml / missing os.environ key) would otherwise surface LATER as a
+  # misleading "cannot reach upstream" in the egress self-check. Poll the
+  # container status (catch crash) + its own /health/liveliness from INSIDE the
+  # container — :${LITELLM_PORT} is not published to the host, only on
+  # skill-app-net. Fail loud with logs.
+  LITELLM_HEALTH_TIMEOUT_SECS="${LITELLM_HEALTH_TIMEOUT_SECS:-30}"
+  litellm_up=0
+  for _ in $(seq 1 "$LITELLM_HEALTH_TIMEOUT_SECS"); do
+    st=$(podman inspect --format '{{.State.Status}}' "$LITELLM_NAME" 2>/dev/null || echo missing)
+    if [ "$st" != 'running' ]; then
+      echo "FAIL: litellm container status='${st}' (crashed on startup — check config.yaml / deploy/litellm.env keys)"
+      podman logs --tail 40 "$LITELLM_NAME" 2>/dev/null || true
+      exit 1
+    fi
+    if podman exec "$LITELLM_NAME" python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:${LITELLM_PORT}/health/liveliness',timeout=3).status==200 else 1)" 2>/dev/null; then
+      echo "LiteLLM gateway:     PASS (healthy) after polling"
+      litellm_up=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$litellm_up" != '1' ]; then
+    echo "FAIL: litellm did not become healthy within ${LITELLM_HEALTH_TIMEOUT_SECS}s"
+    podman logs --tail 40 "$LITELLM_NAME" 2>/dev/null || true
+    exit 1
+  fi
+fi
+
 echo "=== Load image from ${TAR_FILE} ==="
 podman load < "$TAR_FILE"
 
@@ -200,7 +302,12 @@ else
   APP_NET_ARGS+=(--network "$EGRESS_NETWORK")
   APP_NET_ARGS+=(-e "HTTP_PROXY=http://${SQUID_NAME}:3128")
   APP_NET_ARGS+=(-e "HTTPS_PROXY=http://${SQUID_NAME}:3128")
-  APP_NET_ARGS+=(-e "NO_PROXY=localhost,127.0.0.1,${SQUID_NAME}")
+  # When the litellm gateway is in play, the app→litellm hop must bypass squid
+  # (squid would deny the un-whitelisted internal :4000). litellm's OWN egress
+  # to the LLM upstream still goes through squid (set in its container above).
+  APP_NO_PROXY="localhost,127.0.0.1,${SQUID_NAME}"
+  [ "$LITELLM_ENABLED" = 'yes' ] && APP_NO_PROXY="${APP_NO_PROXY},${LITELLM_NAME}"
+  APP_NET_ARGS+=(-e "NO_PROXY=${APP_NO_PROXY}")
 fi
 
 podman run -d \
@@ -339,6 +446,46 @@ except Exception:
     podman logs --tail 30 "$SQUID_NAME" 2>/dev/null || true
     exit 1
   fi
+
+  # With the litellm gateway, the whitelist probe above only proved app→litellm
+  # (that hop bypasses squid by design). The real public egress is
+  # litellm→upstream. Multi-upstream: one api_base per model_name in
+  # litellm.config.yaml — pull them from the gateway's own mounted config
+  # (litellm ships pyyaml) and probe EACH through squid from the litellm
+  # container (same urllib PROBE_PY + HTTPS_PROXY env as the app probe).
+  if [ "$LITELLM_ENABLED" = 'yes' ]; then
+    mapfile -t UPSTREAMS < <(podman exec "$LITELLM_NAME" python3 -c "
+import yaml
+d = yaml.safe_load(open('/app/config.yaml'))
+seen = set()
+for m in d.get('model_list', []):
+    b = (m.get('litellm_params') or {}).get('api_base')
+    if b and b not in seen:
+        seen.add(b); print(b.rstrip('/'))
+" 2>/dev/null)
+    if [ "${#UPSTREAMS[@]}" -eq 0 ]; then
+      echo 'FAIL: no api_base found in deploy/litellm.config.yaml model_list'
+      podman logs --tail 30 "$LITELLM_NAME" 2>/dev/null || true
+      exit 1
+    fi
+    for up in "${UPSTREAMS[@]}"; do
+      GW_UP='000'
+      for attempt in 1 2 3; do
+        GW_UP=$(podman exec "$LITELLM_NAME" python3 -c "$PROBE_PY" "${up}/models" 2>/dev/null || echo '000')
+        [ "$GW_UP" != '000' ] && break
+        sleep 2
+      done
+      echo "  litellm→upstream (${up}/models via squid): HTTP ${GW_UP}  (expect non-000)"
+      if [ "$GW_UP" = '000' ]; then
+        echo "FAIL: litellm cannot reach upstream ${up} through squid"
+        echo '       add its host to deploy/squid.conf public_whitelist (§1.2).'
+        podman logs --tail 30 "$SQUID_NAME" 2>/dev/null || true
+        podman logs --tail 30 "$LITELLM_NAME" 2>/dev/null || true
+        exit 1
+      fi
+    done
+  fi
+
   echo 'Egress proxy:        PASS'
 fi
 

@@ -9,6 +9,12 @@ RUN pip install --no-cache-dir uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --no-dev
 
+# Node dependency stage — install pptxgenjs with the official node toolchain.
+# Isolated here so the final image never needs npm or the Debian nodejs apt
+# tree (~370 micro-packages, slow + mirror-flaky). pptxgenjs is pure JS.
+FROM node:22-bookworm-slim AS nodedeps
+RUN npm install -g --prefix /opt/node pptxgenjs
+
 FROM python:3.12-slim-bookworm
 
 # OCI image metadata — passed from CI (.github/workflows/docker-release.yml).
@@ -27,6 +33,16 @@ WORKDIR /app
 # Copy virtual environment from builder
 COPY --from=builder /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH"
+
+# Node.js for the pptx-generator skill (``node compile.js``; pptxgenjs is pure
+# JS). Copy the node binary + pptxgenjs from the official node image instead of
+# apt-installing nodejs/npm — no Debian node package tree, no npm in the runtime
+# image. The base python:slim already ships libstdc++6/libgcc-s1, node's only
+# extra runtime libs. NODE_PATH lets ``require('pptxgenjs')`` resolve from any
+# workspace cwd.
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=nodedeps /opt/node/lib/node_modules /usr/local/lib/node_modules
+ENV NODE_PATH=/usr/local/lib/node_modules
 
 # Copy source code + skill assets
 COPY src/ ./src/

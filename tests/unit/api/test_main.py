@@ -181,6 +181,35 @@ def test_run_task_uses_same_handler(client, monkeypatch):
     assert body["session_state"]["status"] == "completed"
 
 
+def test_topic_over_project_limit_rejected_before_runner(client, monkeypatch):
+    """Non-pptx projects keep the 4000-char effective limit; an over-limit
+    topic is rejected (400) at submit, before the runner is touched."""
+    called = {"ran": False}
+
+    async def _should_not_run(**kwargs):
+        called["ran"] = True
+        return _ok_run_result()
+
+    monkeypatch.setattr(runner, "run_skill", _should_not_run)
+    resp = client.post(
+        "/api/v1/projects/datavibe/tasks/oneshot/run",
+        json={"topic": "x" * 4001},  # passes the 50000 model cap, over datavibe's 4000
+    )
+    assert resp.status_code == 400
+    assert called["ran"] is False
+
+
+def test_pptx_allows_topic_over_default_limit(client, monkeypatch):
+    """pptx raises topic_max_chars to 50000 — a >4000 topic passes the check
+    and reaches the runner."""
+    monkeypatch.setattr(runner, "run_skill", AsyncMock(return_value=_ok_run_result()))
+    resp = client.post(
+        "/api/v1/projects/pptx/tasks/pptx-generator/run",
+        json={"topic": "x" * 10000},
+    )
+    assert resp.status_code == 200
+
+
 # ---------------------------------------------------------------------------
 # Sync /chat
 # ---------------------------------------------------------------------------
