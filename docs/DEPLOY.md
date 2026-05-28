@@ -51,15 +51,25 @@ docker buildx build --platform linux/amd64 \
 
 ### 查看运行中容器的镜像版本
 
-最快:`cat ${REMOTE_DIR}/VERSION`——`scripts/server_load_and_run.sh` 在加载 image 时从镜像里抽出 `/app/VERSION`(`local_build_upload.sh` 打包前 `git describe` 写入)落到项目目录,无需 podman 命令。
+最快:`cat ${REMOTE_DIR}/VERSION`——`scripts/server_load_and_run.sh` 在加载 image 时从镜像里抽出 `/app/VERSION`(`local_build_upload.sh` 打包前 `git describe` + commit SHA + 时间戳写入)落到项目目录,无需 podman 命令。
 
 ```bash
 cat /home/platform/svr/agent-skill-platform/VERSION
-# 输出: v1.2.3-5-g0393174        (tag 后 5 个 commit,在 0393174)
-#  或 : v1.2.3                   (恰好打在 tag 上)
-#  或 : v1.2.3-5-g0393174-dirty  (打包时本地有未提交改动 — 非纯 release)
-#  或 : dev                      (git 不可用的 fallback)
+# 输出三行(自描述):
+#   version: v1.2.3-5-g0393174
+#   commit:  0393174abc...full SHA
+#   built:   2026-05-28T12:45:39Z
 ```
+
+`version` 字段含义(`git describe` 标准格式):
+
+| 形态 | 含义 |
+|---|---|
+| `v1.2.3` | 恰好打在 tag 上——干净 release |
+| `v1.2.3-5-g0393174` | tag `v1.2.3` 之后第 5 个 commit,SHA 是 `0393174`(`g` = "git" 前缀,标准 `git describe` 输出) |
+| `v1.2.3-5-g0393174-dirty` | 打包时本地有未提交改动——**非 reproducible**,排查问题优先怀疑 |
+| `0393174` | 仓库无 tag,fallback 到 short SHA |
+| `dev` | 打包时 git 不可用的 fallback(不应该在生产看到) |
 
 OCI 标准 label 是同一信息的权威源(podman inspect 读得到),`VERSION` 文件是给操作员的 shortcut:
 

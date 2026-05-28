@@ -30,12 +30,18 @@ LABEL org.opencontainers.image.title="agent-skill-platform" \
 
 WORKDIR /app
 
-# Bake the version into a literal file so server_load_and_run.sh can
-# extract it post-load (cat /app/VERSION). Mirrors the LABEL above, but
-# as a file so an operator on the server can `cat ${REMOTE_DIR}/VERSION`
-# without running podman inspect. The label is still the OCI canonical;
-# this file is the human shortcut.
-RUN printf '%s\n' "${VERSION}" > /app/VERSION
+# Bake a self-describing VERSION file so an operator on the server reads
+# the deployed identity with a single ``cat ${REMOTE_DIR}/VERSION`` (rather
+# than ``podman inspect``-and-parse-labels). Three columns:
+#   version: git describe output — ``<tag>`` on a clean release,
+#            ``<tag>-<n>-g<sha>`` mid-tag, ``<sha>`` if no tags,
+#            ``-dirty`` suffix when the working tree had uncommitted changes
+#   commit:  full git SHA (auditable; first 8 chars suffice for human use)
+#   built:   build timestamp in UTC ISO-8601
+# Same data lives in the OCI labels above (canonical); this file is the
+# human-readable shortcut. Column-padded for tidy ``cat`` output.
+RUN printf 'version: %s\ncommit:  %s\nbuilt:   %s\n' \
+    "${VERSION}" "${REVISION}" "${CREATED}" > /app/VERSION
 
 # Copy virtual environment from builder
 COPY --from=builder /app/.venv /app/.venv

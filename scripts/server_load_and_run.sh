@@ -180,10 +180,14 @@ if [ "$SKIP_EGRESS_PROXY" != '1' ]; then
 fi
 
 # --- LiteLLM protocol gateway container (opt-in) ----------------------------
-# Stateless translator (no session state), so we always replace it rather than
-# the conf-hash dance squid uses. On skill-app-net only; its egress to the LLM
-# upstream goes through squid via HTTP(S)_PROXY. NO_PROXY covers loopback + the
-# squid host so litellm's own health checks don't bounce through the proxy.
+# Same conf-hash dance as squid: restart ONLY when an input changes
+# (config.yaml / litellm.env / cache_logger.py / image tag). Recycling a
+# running litellm kills every in-flight LLM HTTP/SSE stream — the app
+# survives because Anthropic SDK retries, but the user-visible latency
+# spike is real, so the cheap "did anything actually change" check is worth
+# it. On skill-app-net only; its egress to the LLM upstream goes through
+# squid via HTTP(S)_PROXY. NO_PROXY covers loopback + the squid host so
+# litellm's own health checks don't bounce through the proxy.
 if [ "$LITELLM_ENABLED" = 'yes' ]; then
   LITELLM_CONF="$REMOTE_DIR/deploy/litellm.config.yaml"
   LITELLM_ENV="$REMOTE_DIR/deploy/litellm.env"
@@ -197,25 +201,42 @@ if [ "$LITELLM_ENABLED" = 'yes' ]; then
     fi
   done
 
-  echo "=== (Re)start LiteLLM gateway (${LITELLM_NAME}) ==="
-  if podman container exists "$LITELLM_NAME"; then
-    podman rm -f -t 0 "$LITELLM_NAME"
+  # Hash the four inputs that, if any change, mandate a restart. The image
+  # tag is included so bumping ``LITELLM_IMAGE`` (or its pinned digest)
+  # triggers a recycle even when files are untouched. ``litellm.env`` carries
+  # upstream API keys — a key rotation MUST restart so the new key is
+  # actually loaded.
+  LITELLM_CONF_HASH=$( ( cat "$LITELLM_CONF" "$LITELLM_ENV" "$LITELLM_LOGGER" \
+    && printf '%s\n' "$LITELLM_IMAGE" ) | sha256sum | awk '{print $1}')
+  RUNNING_HASH=$(podman inspect "$LITELLM_NAME" \
+    --format '{{ index .Config.Labels "conf_hash" }}' 2>/dev/null || true)
+  RUNNING_STATUS=$(podman inspect "$LITELLM_NAME" \
+    --format '{{.State.Status}}' 2>/dev/null || echo missing)
+
+  if [ "$LITELLM_CONF_HASH" = "$RUNNING_HASH" ] && [ "$RUNNING_STATUS" = 'running' ]; then
+    echo "=== LiteLLM gateway: conf+image unchanged, reusing running container ==="
+  else
+    echo "=== (Re)start LiteLLM gateway (${LITELLM_NAME}) ==="
+    if podman container exists "$LITELLM_NAME"; then
+      podman rm -f -t 0 "$LITELLM_NAME"
+    fi
+    podman run -d --name "$LITELLM_NAME" \
+      --network "$EGRESS_NETWORK" \
+      -e "HTTP_PROXY=http://${SQUID_NAME}:3128" \
+      -e "HTTPS_PROXY=http://${SQUID_NAME}:3128" \
+      -e "NO_PROXY=localhost,127.0.0.1,${SQUID_NAME},${LITELLM_NAME}" \
+      --env-file "$LITELLM_ENV" \
+      --read-only \
+      --tmpfs /tmp \
+      --cap-drop=ALL \
+      --security-opt no-new-privileges \
+      --restart unless-stopped \
+      --label "conf_hash=$LITELLM_CONF_HASH" \
+      -v "$LITELLM_CONF:/app/config.yaml:ro,Z" \
+      -v "$LITELLM_LOGGER:/app/cache_logger.py:ro,Z" \
+      "$LITELLM_IMAGE" \
+      --config /app/config.yaml --port "$LITELLM_PORT" --host 0.0.0.0
   fi
-  podman run -d --name "$LITELLM_NAME" \
-    --network "$EGRESS_NETWORK" \
-    -e "HTTP_PROXY=http://${SQUID_NAME}:3128" \
-    -e "HTTPS_PROXY=http://${SQUID_NAME}:3128" \
-    -e "NO_PROXY=localhost,127.0.0.1,${SQUID_NAME},${LITELLM_NAME}" \
-    --env-file "$LITELLM_ENV" \
-    --read-only \
-    --tmpfs /tmp \
-    --cap-drop=ALL \
-    --security-opt no-new-privileges \
-    --restart unless-stopped \
-    -v "$LITELLM_CONF:/app/config.yaml:ro,Z" \
-    -v "$LITELLM_LOGGER:/app/cache_logger.py:ro,Z" \
-    "$LITELLM_IMAGE" \
-    --config /app/config.yaml --port "$LITELLM_PORT" --host 0.0.0.0
 
   # Verify litellm actually came up before pointing the app at it. A fixed
   # sleep is racy (litellm's import is heavy) and a startup crash (bad
@@ -251,18 +272,21 @@ echo "=== Load image from ${TAR_FILE} ==="
 podman load < "$TAR_FILE"
 
 # Extract the baked-in /app/VERSION to ${REMOTE_DIR}/VERSION so an operator
-# can answer "what's deployed?" with a plain `cat`. Uses --rm + cat to
-# avoid leaving a dangling container; falls back to the OCI label if the
-# file is missing (e.g. images built before this stamp was added). The
-# trailing newline normalisation keeps `cat` output single-line clean.
+# answers "what's deployed?" with a plain ``cat`` (no podman inspect, no
+# label parsing). The file is 3 self-describing lines — see Dockerfile.
+# Fallback: older images built before this stamp don't have /app/VERSION;
+# reconstruct the same 3-line shape from the OCI labels so the readout
+# stays uniform regardless of image vintage.
 VERSION_OUT="${REMOTE_DIR}/VERSION"
 if podman run --rm --entrypoint cat "$IMAGE_TAG" /app/VERSION 2>/dev/null > "$VERSION_OUT"; then
-  echo "=== Image version: $(cat "$VERSION_OUT") ==="
+  echo "=== Image version: $(head -1 "$VERSION_OUT" | cut -d: -f2- | sed 's/^ //') ==="
 else
-  echo "WARN: /app/VERSION not found in image; falling back to OCI label" >&2
-  podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' \
-    "$IMAGE_TAG" > "$VERSION_OUT" 2>/dev/null || echo "unknown" > "$VERSION_OUT"
-  echo "=== Image version (label): $(cat "$VERSION_OUT") ==="
+  echo "WARN: /app/VERSION not found in image; reconstructing from OCI labels" >&2
+  _v=$(podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE_TAG" 2>/dev/null || echo unknown)
+  _r=$(podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_TAG" 2>/dev/null || echo unknown)
+  _c=$(podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.created" }}' "$IMAGE_TAG" 2>/dev/null || echo unknown)
+  printf 'version: %s\ncommit:  %s\nbuilt:   %s\n' "$_v" "$_r" "$_c" > "$VERSION_OUT"
+  echo "=== Image version (from labels): ${_v} ==="
 fi
 
 echo "=== Stop and replace container ==="
