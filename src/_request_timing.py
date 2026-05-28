@@ -67,8 +67,23 @@ class RequestTiming:
         for name in sorted(self.stages):
             parts.append(f"{name}_ms={self.stages[name]}")
         for k in sorted(self.extras):
-            parts.append(f"{k}={self.extras[k]}")
+            parts.append(f"{k}={_fmt_extra(self.extras[k])}")
         return " ".join(parts)
+
+
+def _fmt_extra(v: Any) -> str:
+    """Render an extras value for the kv pair in [request-summary].
+
+    Python's ``str(bool)`` returns ``"True"`` / ``"False"``; the rest of the
+    log-spec docs (docs/93.logging.md, docs/05.api-runtime-protocol.md) and
+    every grep recipe in docs/95.test-prompts.md / .claude/commands use the
+    JSON-shaped ``true`` / ``false``. Lowercase here so the line readers can
+    grep with lowercase booleans without having to know which side of the
+    Python-vs-JSON convention any given field happens to land on.
+    """
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v)
 
 
 _current: ContextVar["RequestTiming | None"] = ContextVar(

@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Optional
 
-from _logging import get_logger
+from _logging import get_logger, session_context
 
 from . import _db
 from .storage import cleanup as results_mod
@@ -237,13 +237,22 @@ def _delete_sync(session_id: str) -> bool:
         return (cur.rowcount or 0) > 0
 
 
-def _cleanup_expired_sync(cutoff_iso: str) -> int:
+def _cleanup_expired_sync(cutoff_iso: str) -> list[str]:
+    """Delete TTL-expired sessions and return the IDs that were evicted.
+
+    Uses ``DELETE ... RETURNING`` (SQLite 3.35+, available in Debian
+    bookworm's 3.40 and macOS 11+) so the delete + id capture is one
+    atomic statement — no SELECT-then-DELETE race where a session
+    transitions to ``active`` between the two.
+    """
     with _connect() as conn:
         cur = conn.execute(
-            "DELETE FROM sessions WHERE status IN ('completed', 'closed') AND last_active_at < ?",
+            "DELETE FROM sessions "
+            "WHERE status IN ('completed', 'closed') AND last_active_at < ? "
+            "RETURNING session_id",
             (cutoff_iso,),
         )
-        return cur.rowcount or 0
+        return [row[0] for row in cur.fetchall()]
 
 
 # ---------------------------------------------------------------------------
@@ -362,12 +371,39 @@ async def close(session_id: str) -> bool:
 
 
 async def cleanup_expired() -> int:
-    """Evict completed/closed sessions whose last_active_at is older than TTL."""
+    """Evict completed/closed sessions whose last_active_at is older than TTL.
+
+    Emits a `[session-close] reason=ttl` line for EACH evicted session
+    (under that session's adapter prefix) before the aggregated
+    `[session-cleanup]` summary line. The per-session lines let an
+    operator grep `[session-close] sid=<id>` and trace why session X
+    disappeared — without them the cleanup path was the only
+    session-end channel that didn't say which sessions ended.
+    """
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=SESSION_TTL_HOURS)).isoformat()
-    removed = await asyncio.to_thread(_cleanup_expired_sync, cutoff)
-    if removed:
-        logger.info("[session-cleanup] evicted %d expired sessions", removed)
-    return removed
+    evicted_ids = await asyncio.to_thread(_cleanup_expired_sync, cutoff)
+    for sid in evicted_ids:
+        # session_context binds the sid for the duration of the log call so
+        # the adapter's [sid=...] prefix points at the session that actually
+        # ended, not at whatever the periodic cleanup task happens to inherit.
+        with session_context(sid):
+            log_close(logger, reason="ttl")
+    if evicted_ids:
+        logger.info("[session-cleanup] evicted %d expired sessions", len(evicted_ids))
+    return len(evicted_ids)
+
+
+def log_close(caller_logger, reason: str = "completed") -> None:
+    """Emit the terminal-lifecycle `[session-close]` marker.
+
+    Pairs with the TTL-eviction `[session-cleanup]` above — both forms of
+    "this session is no longer active". Centralised here so the literal
+    stays consistent across batch.py / stream.py call sites (3 sites
+    today; trivial drift hazard but easy to remove). Takes the CALLER's
+    logger so the `[sid=... req=...]` adapter prefix reflects the request
+    that ended, not this module.
+    """
+    caller_logger.info("[session-close] reason=%s", reason)
 
 
 # ---------------------------------------------------------------------------

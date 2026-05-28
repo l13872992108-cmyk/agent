@@ -913,6 +913,13 @@ async def _stream_producer(
         await inflight.release_stream(session_id)
         set_timing_extras(
             done=done_flag,
+            # Mirror batch's status vocabulary ("completed" / "active") so
+            # grep recipes that filter ``status=completed`` across paths
+            # don't have to know the entrypoint. Stream-specific terminal
+            # states (interrupted / errored / unknown) live in the
+            # ``[stream-close] reason=`` field, which is the right place
+            # for the stream-only nuance.
+            status="completed" if done_flag else "active",
             llm_turns=request_usage.llm_turns,
             search_calls=request_usage.online_search_calls,
             kb_calls=request_usage.knowledge_qa_calls,
@@ -928,9 +935,7 @@ async def _stream_producer(
         accumulate_to_session(session_id, request_usage)
         if done_flag:
             finalize_session_usage(session_id, logger)
-            # Lifecycle marker — mirrors batch._record_request_into_session.
-            # Pairs with TTL-driven [session-cleanup].
-            logger.info("[session-close] reason=completed")
+            sessions.log_close(logger)
 
 
 async def _run_skill_stream_producer(
@@ -1108,6 +1113,8 @@ async def _run_skill_stream_producer(
         await inflight.release_stream(session_id)
         set_timing_extras(
             done=done_flag,
+            # See ``_stream_producer`` for the status-vocabulary rationale.
+            status="completed" if done_flag else "active",
             llm_turns=request_usage.llm_turns,
             search_calls=request_usage.online_search_calls,
             kb_calls=request_usage.knowledge_qa_calls,
@@ -1120,5 +1127,4 @@ async def _run_skill_stream_producer(
         accumulate_to_session(session_id, request_usage)
         if done_flag:
             finalize_session_usage(session_id, logger)
-            # Lifecycle marker — see batch._record_request_into_session.
-            logger.info("[session-close] reason=completed")
+            sessions.log_close(logger)

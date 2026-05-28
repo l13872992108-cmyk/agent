@@ -15,7 +15,6 @@ retry. Bounded to one retry; surviving misses propagate as
 
 from __future__ import annotations
 
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -127,12 +126,9 @@ def _record_request_into_session(session_id: str, request_usage, done: bool) -> 
     _load_metrics.record_request_done(_load_metrics.skill_for(session_id))
     if done:
         finalize_session_usage(session_id, logger)
-        # Terminal lifecycle marker. Pairs with the TTL-eviction
-        # [session-cleanup] (see api/sessions.py) — both forms of "this
-        # session is no longer active". reason=completed = workflow done;
-        # reason=cleanup = TTL-evicted. grep '\[session-(close|cleanup)\]'
-        # for the full set of session-end signals.
-        logger.info("[session-close] reason=completed")
+        # Terminal lifecycle marker — see ``sessions.log_close``. Pairs with
+        # the TTL-eviction ``[session-cleanup]`` in ``api/sessions.py``.
+        sessions.log_close(logger)
 
 
 def _sum_opt(a, b):
@@ -444,6 +440,15 @@ async def run_skill(
     _load_metrics.bind_session(session_id, skill_name)
     with request_timing_scope("run_skill", logger), \
             request_usage_scope(logger) as request_usage:
+        # Pre-init [request-summary] extras so the line ALWAYS carries
+        # done/status/model/upstream — even when build_options / _run_turn /
+        # _finalize_done_turn raises before the success-path set_timing_extras
+        # below. Mirrors the stream paths' pre-init pattern. Later calls below
+        # override (set_extras is dict.update, last write wins).
+        set_timing_extras(
+            done=False, status="unknown",
+            model="-", upstream=upstream or "-",
+        )
         logger.info(
             "[run-skill-start] skill=%s project=%s topic_len=%d",
             skill_name, project_name, len(topic),
@@ -531,6 +536,13 @@ async def chat(*, session_id: str, feedback: str) -> dict:
     set_session(session_id)
     with request_timing_scope("chat", logger), \
             request_usage_scope(logger) as request_usage:
+        # Pre-init [request-summary] extras — see ``run_skill`` for rationale.
+        # ``upstream`` is unknown until meta loads (unlike run_skill where it's
+        # a function arg), so it starts at ``-`` and is overridden after the
+        # meta fetch below.
+        set_timing_extras(
+            done=False, status="unknown", model="-", upstream="-",
+        )
         logger.info("[chat-start] feedback_len=%d", len(feedback))
         check_prompt_injection(feedback)
 

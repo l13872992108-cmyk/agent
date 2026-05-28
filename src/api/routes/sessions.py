@@ -86,7 +86,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
     async def continue_async_endpoint(request: Request, session_id: str, req: AsyncContinueRequest):
         request_id = request.state.request_id
         set_session(session_id)
-        log.info("[recv-chat-async]")
+        log.info("[recv-chat-async] feedback_len=%d", len(req.feedback))
 
         # Validate up front — the inflight factory runs inside a lock and
         # can't surface async errors cleanly; bouncing 404 here also avoids

@@ -206,8 +206,12 @@ if [ "$LITELLM_ENABLED" = 'yes' ]; then
   # triggers a recycle even when files are untouched. ``litellm.env`` carries
   # upstream API keys — a key rotation MUST restart so the new key is
   # actually loaded.
-  LITELLM_CONF_HASH=$( ( cat "$LITELLM_CONF" "$LITELLM_ENV" "$LITELLM_LOGGER" \
-    && printf '%s\n' "$LITELLM_IMAGE" ) | sha256sum | awk '{print $1}')
+  # ``sha256sum file1 file2 file3`` prints one ``<hash>  <path>`` line per file,
+  # which has unambiguous boundaries (vs ``cat`` which concatenates raw bytes
+  # with no separator — content that crosses a missing-trailing-newline could
+  # collide). Pipe through a second sha256sum so the final value is one hash.
+  LITELLM_CONF_HASH=$( ( sha256sum "$LITELLM_CONF" "$LITELLM_ENV" "$LITELLM_LOGGER" \
+    && printf 'image %s\n' "$LITELLM_IMAGE" ) | sha256sum | awk '{print $1}')
   RUNNING_HASH=$(podman inspect "$LITELLM_NAME" \
     --format '{{ index .Config.Labels "conf_hash" }}' 2>/dev/null || true)
   RUNNING_STATUS=$(podman inspect "$LITELLM_NAME" \
@@ -271,23 +275,21 @@ fi
 echo "=== Load image from ${TAR_FILE} ==="
 podman load < "$TAR_FILE"
 
-# Extract the baked-in /app/VERSION to ${REMOTE_DIR}/VERSION so an operator
-# answers "what's deployed?" with a plain ``cat`` (no podman inspect, no
-# label parsing). The file is 3 self-describing lines — see Dockerfile.
-# Fallback: older images built before this stamp don't have /app/VERSION;
-# reconstruct the same 3-line shape from the OCI labels so the readout
-# stays uniform regardless of image vintage.
+# Write ${REMOTE_DIR}/VERSION from the OCI labels we baked into the image
+# (Dockerfile ARG VERSION/REVISION/CREATED → LABEL …). One ``cat`` answers
+# "what's deployed?" with no ``podman inspect`` ceremony.
+#
+# Labels (not /app/VERSION) are the source of truth here: they're already
+# in image metadata, so we avoid spinning up a throwaway container per
+# deploy just to extract a file that holds the same three values. The
+# image's own /app/VERSION still exists as an in-container shortcut
+# (``podman exec <ctr> cat /app/VERSION``).
 VERSION_OUT="${REMOTE_DIR}/VERSION"
-if podman run --rm --entrypoint cat "$IMAGE_TAG" /app/VERSION 2>/dev/null > "$VERSION_OUT"; then
-  echo "=== Image version: $(head -1 "$VERSION_OUT" | cut -d: -f2- | sed 's/^ //') ==="
-else
-  echo "WARN: /app/VERSION not found in image; reconstructing from OCI labels" >&2
-  _v=$(podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE_TAG" 2>/dev/null || echo unknown)
-  _r=$(podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_TAG" 2>/dev/null || echo unknown)
-  _c=$(podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.created" }}' "$IMAGE_TAG" 2>/dev/null || echo unknown)
-  printf 'version: %s\ncommit:  %s\nbuilt:   %s\n' "$_v" "$_r" "$_c" > "$VERSION_OUT"
-  echo "=== Image version (from labels): ${_v} ==="
-fi
+_v=$(podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE_TAG" 2>/dev/null || echo unknown)
+_r=$(podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_TAG" 2>/dev/null || echo unknown)
+_c=$(podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.created" }}' "$IMAGE_TAG" 2>/dev/null || echo unknown)
+printf 'version: %s\ncommit:  %s\nbuilt:   %s\n' "$_v" "$_r" "$_c" > "$VERSION_OUT"
+echo "=== Image version: ${_v} ==="
 
 echo "=== Stop and replace container ==="
 # -f -t 0: SIGKILL immediately + tear down rootlessport in one step.

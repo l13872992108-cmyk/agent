@@ -30,19 +30,6 @@ LABEL org.opencontainers.image.title="agent-skill-platform" \
 
 WORKDIR /app
 
-# Bake a self-describing VERSION file so an operator on the server reads
-# the deployed identity with a single ``cat ${REMOTE_DIR}/VERSION`` (rather
-# than ``podman inspect``-and-parse-labels). Three columns:
-#   version: git describe output — ``<tag>`` on a clean release,
-#            ``<tag>-<n>-g<sha>`` mid-tag, ``<sha>`` if no tags,
-#            ``-dirty`` suffix when the working tree had uncommitted changes
-#   commit:  full git SHA (auditable; first 8 chars suffice for human use)
-#   built:   build timestamp in UTC ISO-8601
-# Same data lives in the OCI labels above (canonical); this file is the
-# human-readable shortcut. Column-padded for tidy ``cat`` output.
-RUN printf 'version: %s\ncommit:  %s\nbuilt:   %s\n' \
-    "${VERSION}" "${REVISION}" "${CREATED}" > /app/VERSION
-
 # Copy virtual environment from builder
 COPY --from=builder /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH"
@@ -72,7 +59,18 @@ ENV UVICORN_RELOAD=false
 # Lifespan's ``regenerate_all`` writes per-project workspaces here on every
 # boot (diff-sync from project_sources/); ``logs/`` and ``results/`` are
 # the persistent volumes (mounted at deploy time).
-RUN mkdir -p /app/projects /app/logs /app/results
+#
+# Folded into the same RUN: bake a self-describing /app/VERSION (three
+# columns — ``version: <git describe>`` / ``commit:  <SHA>`` / ``built:
+# <UTC ISO-8601>``) so an in-container ``cat /app/VERSION`` answers
+# "what's deployed?" without parsing OCI labels. Same data is in the
+# LABELs at the top of the file (canonical); this is the operator
+# shortcut. ``version=dev`` / ``revision=unknown`` when invoked without
+# ``--build-arg`` (e.g. local ``docker build .``) — that's the marker
+# for "non-CI image".
+RUN mkdir -p /app/projects /app/logs /app/results && \
+    printf 'version: %s\ncommit:  %s\nbuilt:   %s\n' \
+        "${VERSION}" "${REVISION}" "${CREATED}" > /app/VERSION
 
 EXPOSE 8000
 
