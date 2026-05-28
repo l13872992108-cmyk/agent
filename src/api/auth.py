@@ -20,6 +20,10 @@ import secrets
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from _logging import get_logger
+
+logger = get_logger(__name__)
+
 
 # Paths that bypass auth — health checks must answer the load balancer
 # even when the token rotation is mid-flight.
@@ -54,6 +58,14 @@ class BearerTokenMiddleware:
         auth_header = headers.get(b"authorization", b"").decode("latin-1")
 
         if not auth_header.lower().startswith("bearer "):
+            # Distinguish ``missing`` (no Authorization header at all) from
+            # ``bad_scheme`` (header present but not ``Bearer ...``) so an
+            # operator can tell "client forgot the header" from "client sent
+            # ``Basic ...`` by mistake" without grepping the raw header.
+            reason = "missing" if not auth_header else "bad_scheme"
+            logger.warning(
+                "[auth-reject] reason=%s path=%s", reason, scope["path"],
+            )
             await self._send_error(send, 401, "Authorization header missing or invalid")
             return
 
@@ -62,6 +74,9 @@ class BearerTokenMiddleware:
         # and let a remote attacker recover the secret one byte per request.
         token = auth_header[len("bearer "):].strip()
         if not secrets.compare_digest(token, self._token):
+            logger.warning(
+                "[auth-reject] reason=invalid_token path=%s", scope["path"],
+            )
             await self._send_error(send, 401, "Invalid token")
             return
 

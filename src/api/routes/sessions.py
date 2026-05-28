@@ -32,7 +32,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
     async def chat_endpoint(request: Request, session_id: str, req: ChatRequest):
         request_id = request.state.request_id
         set_session(session_id)
-        log.info("chat feedback_len=%d", len(req.feedback))
+        log.info("[recv-chat] feedback_len=%d", len(req.feedback))
 
         # In-flight concurrency control:
         # - same session_id + same prompt fingerprint → attach to running task
@@ -86,7 +86,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
     async def continue_async_endpoint(request: Request, session_id: str, req: AsyncContinueRequest):
         request_id = request.state.request_id
         set_session(session_id)
-        log.info("async-continue")
+        log.info("[recv-chat-async]")
 
         # Validate up front — the inflight factory runs inside a lock and
         # can't surface async errors cleanly; bouncing 404 here also avoids
@@ -198,7 +198,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         closed = await sessions_mod.close(session_id)
         if not (cancelled or closed):
             raise http_error(request.state.request_id, 404, f"Session not found: {session_id}")
-        log.info("session deleted")
+        log.info("[session-deleted]")
         return {"message": "Session deleted", "session_id": session_id}
 
     @app.get("/api/v1/sessions")

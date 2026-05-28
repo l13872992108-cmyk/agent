@@ -57,6 +57,7 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - 请求边界（`run_skill` / `chat` / SSE producer）必须包 `request_timing_scope`（batch path 已包，SSE 是手动 `start_request_timing` / `finalize_request_timing`）；它最终吐出一行 `[request-summary] entrypoint=... total_ms=... <stage>_ms=... done=... status=...`，**这是查耗时的主入口**。新增异步阶段时用 `@timed("stage-name")` 装饰函数，分段会自动累加进 summary。
 - `[request-usage]` → `[request-summary]` → `[session-usage]` 是请求结束三连发，顺序由 `runner.batch._record_request_into_session` / `runner.stream._stream_producer` 的 finally 控制；改这两块时保留 token → timing → session 的顺序，反过来会让 grep 读起来跟因果反。
 - 含外部输入（用户 prompt、工具返回、SDK ResultMessage）的字段先过 `sanitize_text` 再 log，否则 token / 路径 / 内部 mcp 工具名可能落进 `logs/agent.log` 没被红线。
+- 上面前两条(get_logger / `[kebab-name]` tag)由 **`tests/unit/test_logging_spec.py` 锁死**——pre-commit 跑全部 pytest,违规直接红。新增合法例外(如新的 audit-style sink)在该测试里 inline 加白名单 + 鉴权理由,**不要静默改测试跳过**。
 
 ## Prompt 清单
 

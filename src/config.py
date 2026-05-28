@@ -4,7 +4,6 @@ Centralises ClaudeAgentOptions construction and project-path resolution
 so that CLI runner and API adapter share the same security policy.
 """
 
-import logging
 import os
 import tomllib
 from collections import deque
@@ -13,6 +12,8 @@ from typing import Any, Callable, Deque, Dict, List, Optional, cast
 
 from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 from claude_agent_sdk.types import HookCallback, HookEvent, SystemPromptPreset
+
+from _logging import get_logger
 
 # Cap each captured stderr line so a runaway subprocess can't blow up
 # ``agent.log``. 4 KiB fits any realistic CLI message; longer payloads (stack
@@ -70,7 +71,14 @@ def _make_sdk_stderr_handler(session_id: Optional[str]) -> Optional[Callable[[st
     if not session_id:
         return None
 
-    sdk_logger = logging.getLogger("sdk.subprocess")
+    # ``get_logger`` (not ``logging.getLogger``) so the _ContextAdapter prefix
+    # still appears on the line. The adapter's sid reflects the CURRENT caller's
+    # ContextVar — which may differ from this stderr line's owner, since the
+    # SDK subprocess can emit stderr on the caller of an *unrelated* request
+    # whose task pumped the SDK output buffer. Per docs/93.logging.md §2's
+    # cross-session exception, the message therefore carries ``session=<id>``
+    # explicitly to identify the stderr's true owner, separate from the prefix.
+    sdk_logger = get_logger("sdk.subprocess")
 
     def _handler(line: str) -> None:
         stripped = line.rstrip()
@@ -82,7 +90,7 @@ def _make_sdk_stderr_handler(session_id: Optional[str]) -> Optional[Callable[[st
             session_id, deque(maxlen=_SDK_STDERR_BUFFER_MAX_LINES),
         )
         buf.append(stripped)
-        sdk_logger.info("[sid=%s] [sdk-stderr] %s", session_id, stripped)
+        sdk_logger.info("[sdk-stderr] session=%s %s", session_id, stripped)
 
     return _handler
 

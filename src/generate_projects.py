@@ -157,20 +157,20 @@ def regenerate_all(clean: bool = False, dry_run: bool = False, project: str | No
 
     if clean and projects_root.exists() and not dry_run:
         if not confirmator.confirm(f"将删除 {get_projects_root()}，确认？"):
-            logger.info("已取消")
+            logger.info("[gen-cancelled] user declined the clean confirmation")
             return
         shutil.rmtree(projects_root)
-        logger.info("已删除 projects/: %s", projects_root)
+        logger.info("[gen-cleaned] removed projects_root=%s", projects_root)
 
     if dry_run:
         logger.info("[dry-run] 将在以下路径生成项目: %s", projects_root)
     else:
         projects_root.mkdir(parents=True, exist_ok=True)
-        logger.info("项目生成目录: %s", projects_root)
+        logger.info("[gen-target] projects_root=%s", projects_root)
 
     for project_name, project_config in target_projects.items():
         generate_project(
             project_name, project_config, project_meta, projects_root, dry_run=dry_run
         )
 
-    logger.info("完成")
+    logger.info("[gen-done] generated %d project(s)", len(target_projects))

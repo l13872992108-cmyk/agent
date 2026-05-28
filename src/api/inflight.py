@@ -89,7 +89,11 @@ async def acquire(
             entry = InFlightTurn(
                 task=task,
                 prompt_fingerprint=prompt_fingerprint,
-                started_at=time.time(),
+                # monotonic (not time.time) so task_age_ms in [interrupt-state]
+                # stays accurate across NTP-style clock jumps. Only consumer is
+                # runner/__init__._interrupt_session, which subtracts using the
+                # same clock.
+                started_at=time.monotonic(),
             )
             _inflight[session_id] = entry
             task.add_done_callback(_make_cleanup(session_id))
@@ -176,7 +180,8 @@ async def acquire_stream(
             entry = InFlightStreamTurn(
                 channel=ch,
                 prompt_fingerprint=prompt_fingerprint,
-                started_at=time.time(),
+                # monotonic — see InFlightTurn for rationale.
+                started_at=time.monotonic(),
             )
             _inflight_streams[session_id] = entry
             return ("new", entry)

@@ -46,7 +46,7 @@ async def _execute_sync(request: Request, project: str, skill: str, req: SkillRu
     _check_topic_limit(request_id, project, req.topic)
     session_id = sessions.new_session_id()
     set_session(session_id)
-    log.info("sync project=%s skill=%s topic_len=%d", project, skill, len(req.topic))
+    log.info("[recv-skill] project=%s skill=%s topic_len=%d", project, skill, len(req.topic))
     try:
         result = await runner.run_skill(
             session_id=session_id,
@@ -67,7 +67,7 @@ async def _execute_sync(request: Request, project: str, skill: str, req: SkillRu
 
 async def _execute_async(request: Request, project: str, skill: str, req: AsyncStartRequest) -> AsyncStartResponse:
     _check_topic_limit(request.state.request_id, project, req.topic)
-    log.info("async-execute project=%s skill=%s", project, skill)
+    log.info("[recv-skill-async] project=%s skill=%s", project, skill)
     session_id = await runner.start_async(
         skill_name=skill,
         topic=req.topic,

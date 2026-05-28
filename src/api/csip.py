@@ -665,7 +665,7 @@ def _load_skill(
 ) -> Optional[tuple[str, list[dict], list[OutputSpec]]]:
     skill_path = Path(workspace_dir) / ".claude" / "skills" / skill_name / "SKILL.md"
     if not skill_path.exists():
-        logger.warning("SKILL.md missing at %s", skill_path)
+        logger.warning("[skill-missing] SKILL.md missing at %s", skill_path)
         return None
     content = skill_path.read_text(encoding="utf-8")
     frontmatter = _parse_frontmatter(content)

@@ -127,6 +127,12 @@ def _record_request_into_session(session_id: str, request_usage, done: bool) -> 
     _load_metrics.record_request_done(_load_metrics.skill_for(session_id))
     if done:
         finalize_session_usage(session_id, logger)
+        # Terminal lifecycle marker. Pairs with the TTL-eviction
+        # [session-cleanup] (see api/sessions.py) — both forms of "this
+        # session is no longer active". reason=completed = workflow done;
+        # reason=cleanup = TTL-evicted. grep '\[session-(close|cleanup)\]'
+        # for the full set of session-end signals.
+        logger.info("[session-close] reason=completed")
 
 
 def _sum_opt(a, b):
@@ -438,13 +444,24 @@ async def run_skill(
     _load_metrics.bind_session(session_id, skill_name)
     with request_timing_scope("run_skill", logger), \
             request_usage_scope(logger) as request_usage:
-        logger.info("skill=%s project=%s topic_len=%d", skill_name, project_name, len(topic))
+        logger.info(
+            "[run-skill-start] skill=%s project=%s topic_len=%d",
+            skill_name, project_name, len(topic),
+        )
         check_prompt_injection(topic)
 
         workspace = ws.provision_workspace(session_id, project_name)
         options = csip.build_options(
             project_name, cwd_override=str(workspace), session_id=session_id,
             upstream_label=upstream,
+        )
+        # Announce the resolved routing immediately — one grep on the request_id
+        # answers "which upstream/model handled this?" without waiting for the
+        # [request-summary] line at the end (also useful on errored / timed-out
+        # runs that never reach the summary).
+        logger.info(
+            "[upstream-resolved] upstream=%s model=%s",
+            upstream or "-", getattr(options, "model", None) or "-",
         )
         skill_prompt = csip.build_skill_prompt(skill_name, topic, str(workspace))
         catalog = skill_prompt.catalog
@@ -462,7 +479,9 @@ async def run_skill(
         if sdk_session_id:
             await sessions.bind_sdk_session(session_id, sdk_session_id)
         else:
-            logger.warning("no sdk_session_id returned — chat() will not be resumable")
+            logger.warning(
+                "[no-sdk-session] returned — chat() will not be resumable",
+            )
 
         now = datetime.now(timezone.utc)
         await sessions.upsert(session_id, {
@@ -485,18 +504,17 @@ async def run_skill(
         finalized["session_id"] = session_id
         _attach_request_usage(finalized, request_usage, session_id)
         # Surface end-of-request facts on the ``[request-summary]`` line so
-        # one grep answers "did this finish, and as what".
+        # one grep answers "did this finish, and as what" — including the
+        # upstream/model that actually handled it (mirrors the start-time
+        # ``upstream=X model=Y`` line; here for grep without joining lines).
         set_timing_extras(
             done=bool(finalized.get("done")),
             status=finalized.get("session_state", {}).get("status") or "unknown",
             llm_turns=request_usage.llm_turns,
             search_calls=request_usage.online_search_calls,
             kb_calls=request_usage.knowledge_qa_calls,
-        )
-        logger.info(
-            "done=%s status=%s",
-            finalized.get("done"),
-            finalized.get("session_state", {}).get("status"),
+            model=getattr(options, "model", None) or "-",
+            upstream=upstream or "-",
         )
     # ``request_usage_scope`` and ``request_timing_scope`` have now exited
     # (``[request-usage]`` and ``[request-summary]`` emitted); rolling
@@ -513,7 +531,7 @@ async def chat(*, session_id: str, feedback: str) -> dict:
     set_session(session_id)
     with request_timing_scope("chat", logger), \
             request_usage_scope(logger) as request_usage:
-        logger.info("feedback_len=%d", len(feedback))
+        logger.info("[chat-start] feedback_len=%d", len(feedback))
         check_prompt_injection(feedback)
 
         meta = sessions.get(session_id)
@@ -533,6 +551,11 @@ async def chat(*, session_id: str, feedback: str) -> dict:
             cwd_override=workspace,
             session_id=session_id,
             upstream_label=meta.get("upstream_label"),
+        )
+        # See ``run_skill`` for the start-time announce rationale.
+        logger.info(
+            "[upstream-resolved] upstream=%s model=%s",
+            meta.get("upstream_label") or "-", meta.get("model") or "-",
         )
         skill_name = meta.get("skill_name") or ""
         _load_metrics.bind_session(session_id, skill_name)
@@ -568,11 +591,8 @@ async def chat(*, session_id: str, feedback: str) -> dict:
             llm_turns=request_usage.llm_turns,
             search_calls=request_usage.online_search_calls,
             kb_calls=request_usage.knowledge_qa_calls,
-        )
-        logger.info(
-            "done=%s status=%s",
-            finalized.get("done"),
-            finalized.get("session_state", {}).get("status"),
+            model=meta.get("model") or "-",
+            upstream=meta.get("upstream_label") or "-",
         )
     # See ``run_skill`` — log order request-usage → request-summary → session-usage.
     _record_request_into_session(session_id, request_usage, bool(finalized.get("done")))

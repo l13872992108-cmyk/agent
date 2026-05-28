@@ -588,10 +588,10 @@ async def _drive_stream_turn(
                 # keeping — keep the original turn's data and let the
                 # csip-no-marker line fire as before.
                 logger.warning("[csip-stream-retry] failed: %s", exc)
-            retry_elapsed_ms = (time.monotonic() - retry_started_at) * 1000
+            retry_duration_ms = (time.monotonic() - retry_started_at) * 1000
             logger.info(
                 "[csip-stream-retry-result] outcome=%s retry_duration_ms=%.0f",
-                "success" if csip_logged else "still_no_marker", retry_elapsed_ms,
+                "success" if csip_logged else "still_no_marker", retry_duration_ms,
             )
     finally:
         # Emit even on cancellation / exception so partial-turn audits
@@ -606,7 +606,12 @@ async def _drive_stream_turn(
         # marker despite the nudge.
         if not csip_logged:
             logger.info("[csip-no-marker] turn ended without CSIP marker (retry attempted, still missing)")
-        elapsed_ms = (time.monotonic() - turn_started_at) * 1000
+        # Wall-clock turn duration measured at the platform — distinct from
+        # the SDK-self-reported ``duration_ms`` captured around line 518 from
+        # the result message. Both end up under the spec-mandated output field
+        # name ``duration_ms=`` but they describe different things; named
+        # explicitly here to avoid the shadow.
+        turn_wall_ms = (time.monotonic() - turn_started_at) * 1000
 
         def _fmt(t: Optional[float]) -> str:
             return f"{(t - turn_started_at) * 1000:.0f}" if t is not None else "n/a"
@@ -614,13 +619,13 @@ async def _drive_stream_turn(
         logger.info(
             "[sdk-latency] summary first_msg=%sms first_thinking=%sms first_text=%sms first_tool=%sms total=%.0fms",
             _fmt(first_msg_at), _fmt(first_thinking_at),
-            _fmt(first_text_at), _fmt(first_tool_at), elapsed_ms,
+            _fmt(first_text_at), _fmt(first_tool_at), turn_wall_ms,
         )
-        logger.info("[turn] end duration_ms=%.0f", elapsed_ms)
+        logger.info("[turn] end duration_ms=%.0f", turn_wall_ms)
         # Feed the request-timing accumulator so the SSE path's
         # ``[request-summary]`` line lists ``turn_ms`` the same way the
         # batch path does (which gets it for free via ``@timed("turn")``).
-        _record_stage("turn", elapsed_ms)
+        _record_stage("turn", turn_wall_ms)
 
     terminal_reason = _classify_terminal_reason(session_state, saw_invalid_marker)
     if terminal_reason == "invalid_marker":
@@ -673,7 +678,7 @@ async def _stream_producer(
 ) -> None:
     """Run one streaming **continued** chat turn."""
     set_session(session_id)
-    logger.info("stream feedback_len=%d", len(feedback))
+    logger.info("[stream-chat-start] feedback_len=%d", len(feedback))
     inflight.register_thinking_channel(session_id, thinking_channel)
     grace_ms = int(os.environ.get("STREAM_NO_SUBSCRIBER_GRACE_MS", "30000"))
     watchdog_task = asyncio.create_task(
@@ -702,6 +707,10 @@ async def _stream_producer(
     # ``errored`` in the except handler.
     t_stream_start = time.monotonic()
     close_reason: str = "unknown"
+    # Pre-init for the [request-summary] line in case meta load fails before
+    # we can capture them — keeps the finally block defensive.
+    upstream_for_summary: str = "-"
+    model_for_summary: str = "-"
     try:
         check_prompt_injection(feedback)
         meta = sessions.get(session_id)
@@ -721,6 +730,14 @@ async def _stream_producer(
             cwd_override=workspace,
             session_id=session_id,
             upstream_label=meta.get("upstream_label"),
+        )
+        # Announce + capture upstream/model for the [request-summary] line.
+        # See ``runner.batch.run_skill`` for the same announce pattern.
+        upstream_for_summary = meta.get("upstream_label") or "-"
+        model_for_summary = meta.get("model") or "-"
+        logger.info(
+            "[upstream-resolved] upstream=%s model=%s",
+            upstream_for_summary, model_for_summary,
         )
         skill_name = meta.get("skill_name") or ""
         _load_metrics.bind_session(session_id, skill_name)
@@ -852,7 +869,7 @@ async def _stream_producer(
             pool.touch(session_id)
     except (Exception, asyncio.CancelledError) as exc:
         is_cancel, _code, _msg = await _publish_terminal_error(
-            exc=exc, session_id=session_id, log_tag="stream",
+            exc=exc, session_id=session_id, log_tag="stream-chat-start",
             main_channel=main_channel, thinking_channel=thinking_channel,
         )
         close_reason = "interrupted" if is_cancel else "errored"
@@ -899,6 +916,8 @@ async def _stream_producer(
             llm_turns=request_usage.llm_turns,
             search_calls=request_usage.online_search_calls,
             kb_calls=request_usage.knowledge_qa_calls,
+            model=model_for_summary,
+            upstream=upstream_for_summary,
         )
         finalize_request_usage(logger)
         finalize_request_timing(logger)
@@ -909,6 +928,9 @@ async def _stream_producer(
         accumulate_to_session(session_id, request_usage)
         if done_flag:
             finalize_session_usage(session_id, logger)
+            # Lifecycle marker — mirrors batch._record_request_into_session.
+            # Pairs with TTL-driven [session-cleanup].
+            logger.info("[session-close] reason=completed")
 
 
 async def _run_skill_stream_producer(
@@ -926,7 +948,7 @@ async def _run_skill_stream_producer(
     set_session(session_id)
     _load_metrics.bind_session(session_id, skill_name)
     logger.info(
-        "stream-start skill=%s project=%s topic_len=%d",
+        "[stream-skill-start] skill=%s project=%s topic_len=%d",
         skill_name, project_name, len(topic),
     )
     inflight.register_thinking_channel(session_id, thinking_channel)
@@ -950,6 +972,9 @@ async def _run_skill_stream_producer(
     # See ``_stream_producer`` for the [stream-close] reason contract.
     t_stream_start = time.monotonic()
     close_reason: str = "unknown"
+    # Pre-init for [request-summary] — upstream is a function arg (always
+    # bound), model only known after build_options succeeds.
+    model_for_summary: str = "-"
     try:
         check_prompt_injection(topic)
 
@@ -957,6 +982,12 @@ async def _run_skill_stream_producer(
         options = csip.build_options(
             project_name, cwd_override=str(workspace), session_id=session_id,
             upstream_label=upstream,
+        )
+        # See ``runner.batch.run_skill`` for the start-time announce rationale.
+        model_for_summary = getattr(options, "model", None) or "-"
+        logger.info(
+            "[upstream-resolved] upstream=%s model=%s",
+            upstream or "-", model_for_summary,
         )
         skill_prompt = csip.build_skill_prompt(skill_name, topic, str(workspace))
         catalog = skill_prompt.catalog
@@ -988,7 +1019,7 @@ async def _run_skill_stream_producer(
                 await sessions.bind_sdk_session(session_id, sdk_returned)
             else:
                 logger.warning(
-                    "no sdk_session_id returned — chat() will not be resumable"
+                    "[no-sdk-session] returned — chat() will not be resumable"
                 )
 
             now = datetime.now(timezone.utc)
@@ -1044,7 +1075,7 @@ async def _run_skill_stream_producer(
             pool.unmark_in_use(session_id)
     except (Exception, asyncio.CancelledError) as exc:
         is_cancel, _code, _msg = await _publish_terminal_error(
-            exc=exc, session_id=session_id, log_tag="stream-start",
+            exc=exc, session_id=session_id, log_tag="stream-skill-start",
             main_channel=main_channel, thinking_channel=thinking_channel,
         )
         close_reason = "interrupted" if is_cancel else "errored"
@@ -1080,6 +1111,8 @@ async def _run_skill_stream_producer(
             llm_turns=request_usage.llm_turns,
             search_calls=request_usage.online_search_calls,
             kb_calls=request_usage.knowledge_qa_calls,
+            model=model_for_summary,
+            upstream=upstream or "-",
         )
         finalize_request_usage(logger)
         finalize_request_timing(logger)
@@ -1087,3 +1120,5 @@ async def _run_skill_stream_producer(
         accumulate_to_session(session_id, request_usage)
         if done_flag:
             finalize_session_usage(session_id, logger)
+            # Lifecycle marker — see batch._record_request_into_session.
+            logger.info("[session-close] reason=completed")

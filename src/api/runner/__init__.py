@@ -113,7 +113,9 @@ async def interrupt_turn(session_id: str) -> dict:
         if stream_entry is not None else None
     )
     task_age_ms = (
-        int((time.time() - entry.started_at) * 1000)
+        # monotonic matches the clock used at registration in inflight.py;
+        # mixing time.time + monotonic deltas would mis-report on NTP jumps.
+        int((time.monotonic() - entry.started_at) * 1000)
         if entry is not None else None
     )
     logger.info(
@@ -222,7 +224,7 @@ async def _async_run_task(session_id: str, skill_name: str, topic: str, project_
         )
         raise
     except Exception as exc:
-        logger.exception("async run task failed")
+        logger.exception("[async-task-failed] kind=run")
         await sessions.set_async_status(session_id, sessions.AsyncStatus.ERROR, error=str(exc))
 
 
@@ -237,7 +239,7 @@ async def _async_chat_task(session_id: str, feedback: str) -> None:
         )
         raise
     except Exception as exc:
-        logger.exception("async chat task failed")
+        logger.exception("[async-task-failed] kind=chat")
         await sessions.set_async_status(session_id, sessions.AsyncStatus.ERROR, error=str(exc))
 
 
@@ -253,7 +255,7 @@ async def start_async(*, skill_name: str, topic: str, project_name: str, upstrea
     })
     task = asyncio.create_task(_async_run_task(session_id, skill_name, topic, project_name, upstream))
     await sessions.register_task(session_id, task)
-    logger.info("queued skill=%s project=%s", skill_name, project_name)
+    logger.info("[async-skill-queued] skill=%s project=%s", skill_name, project_name)
     return session_id
 
 
@@ -270,7 +272,7 @@ async def continue_async(*, session_id: str, feedback: str) -> asyncio.Task:
     await sessions.set_async_status(session_id, sessions.AsyncStatus.QUEUED)
     task = asyncio.create_task(_async_chat_task(session_id, feedback))
     await sessions.register_task(session_id, task)
-    logger.info("queued continuation feedback_len=%d", len(feedback))
+    logger.info("[async-chat-queued] feedback_len=%d", len(feedback))
     return task
 
 
