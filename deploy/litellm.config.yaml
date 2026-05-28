@@ -25,8 +25,24 @@ model_list:
       model: openai/qwen3.7-max
       api_base: https://dashscope.aliyuncs.com/compatible-mode/v1
       api_key: os.environ/QWEN_API_KEY
+      # Prompt caching: NOTHING to configure here — and deliberately so.
+      # OpenAI-compatible upstreams (qwen/DashScope, DeepSeek, OpenAI) all cache
+      # AUTOMATICALLY: any byte-identical prefix ≥1024 tokens is reused, reported
+      # in usage.prompt_tokens_details.cached_tokens. The platform's large stable
+      # system-prompt anchor is exactly such a prefix → it caches for free. The
+      # only lever is keeping that prefix stable (marker reanchor appends to the
+      # suffix, so it doesn't break it). See docs/DEPLOY.md §6.7.
+      #
+      # Do NOT add cache_control_injection_points here: VERIFIED 2026-05-28 that
+      # litellm v1.86.1 STRIPS cache_control from the outbound request to a
+      # DashScope openai-compatible upstream (tested with openai/ + dashscope/
+      # prefixes and supports_prompt_caching:true — the wire body never carries
+      # it). It's an Anthropic-protocol field; for OpenAI-protocol upstreams it's
+      # a no-op at best (silently dropped) and a 400 at worst (e.g. OpenRouter).
+      # Confirm cache hits via the [cache-audit] log line (callbacks below).
   # Add more upstreams as projects need them (each needs its host in
-  # deploy/squid.conf public_whitelist + its key in deploy/litellm.env):
+  # deploy/squid.conf public_whitelist + its key in deploy/litellm.env). Caching
+  # is automatic for all OpenAI-protocol upstreams — no per-upstream cache config:
   # - model_name: deepseek
   #   litellm_params:
   #     model: openai/deepseek-chat
@@ -35,3 +51,12 @@ model_list:
 
 litellm_settings:
   drop_params: true
+  # Cache audit: emit one [cache-audit] line per completion (model, prompt /
+  # cached / completion tokens, plus cc_blocks = cache_control blocks seen on the
+  # INBOUND request — informational; litellm strips them before the wire for
+  # openai-compatible upstreams) plus a [cache-audit-usage] line with the full
+  # usage object. This is the ONLY place cache hits are visible: the Anthropic
+  # /v1/messages response litellm returns does NOT carry cached_tokens, so the
+  # app's own [request-usage] can't see them. Grep: `podman logs skill-litellm |
+  # grep cache-audit`. Loads deploy/cache_logger.py (mounted /app/cache_logger.py).
+  callbacks: cache_logger.handler

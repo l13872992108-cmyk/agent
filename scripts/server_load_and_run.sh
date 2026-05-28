@@ -187,7 +187,10 @@ fi
 if [ "$LITELLM_ENABLED" = 'yes' ]; then
   LITELLM_CONF="$REMOTE_DIR/deploy/litellm.config.yaml"
   LITELLM_ENV="$REMOTE_DIR/deploy/litellm.env"
-  for f in "$LITELLM_CONF" "$LITELLM_ENV"; do
+  # Cache-audit callback (config.yaml's `callbacks: cache_logger.handler` loads
+  # it as a module from litellm's /app cwd). Shipped from repo like the config.
+  LITELLM_LOGGER="$REMOTE_DIR/deploy/cache_logger.py"
+  for f in "$LITELLM_CONF" "$LITELLM_ENV" "$LITELLM_LOGGER"; do
     if [ ! -f "$f" ]; then
       echo "FAIL: ${f} missing (config from repo; env from deploy/litellm.env.example)"
       exit 1
@@ -210,6 +213,7 @@ if [ "$LITELLM_ENABLED" = 'yes' ]; then
     --security-opt no-new-privileges \
     --restart unless-stopped \
     -v "$LITELLM_CONF:/app/config.yaml:ro,Z" \
+    -v "$LITELLM_LOGGER:/app/cache_logger.py:ro,Z" \
     "$LITELLM_IMAGE" \
     --config /app/config.yaml --port "$LITELLM_PORT" --host 0.0.0.0
 

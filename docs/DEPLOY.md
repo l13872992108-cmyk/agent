@@ -393,7 +393,8 @@ app 容器  ──Anthropic /v1/messages──▶  skill-litellm:4000  ──Ope
 
 | 文件 | 作用 |
 |------|------|
-| `deploy/litellm.config.yaml` | 网关配置：每个 OpenAI 协议上游一条 `model_name`，按请求 model 名路由 |
+| `deploy/litellm.config.yaml` | 网关配置：每个 OpenAI 协议上游一条 `model_name`，按请求 model 名路由；含缓存审计回调（§6.7）|
+| `deploy/cache_logger.py` | 缓存审计回调（`callbacks: cache_logger.handler`），挂 `/app/cache_logger.py`；每轮打 `[cache-audit]`（§6.7）|
 | `deploy/litellm.env`（gitignore；模板 `.example`） | **网关侧**：各上游真实 key（`QWEN_API_KEY` 等），被 config.yaml 的 `os.environ/...` 读 |
 | `<app>/.env` | **app 侧**：per-project profile `UPSTREAM_<LABEL>_BASE_URL/_AUTH/_MODEL` |
 | `project_sources/metadata.toml` | `[project.X] upstream = "<label>"` 选 profile |
@@ -424,7 +425,7 @@ app 容器  ──Anthropic /v1/messages──▶  skill-litellm:4000  ──Ope
 
 ### 6.4 已知代价（迁移前必须接受）
 
-- **prompt caching 失效**:`cache_control` 被 `drop_params` 丢弃，~30k system prompt 每轮全量重发不缓存 → 成本/延迟上升。
+- **prompt caching 仍工作（自动隐式），但可观测性需自建**（2026-05-28 实测纠正前述"失效"结论）:OpenAI 兼容上游(qwen/DashScope 等)**自动缓存**逐字节相同的 ≥1024 token 前缀——和 OpenAI 原生缓存同机制,无需 `cache_control`。`drop_params` 丢 `cache_control` 不影响(它本就是 Anthropic 字段,litellm 也不会转发给上游)。唯一抓手是前缀稳定(平台已满足)。**不能拿显式缓存**:实测 litellm 把 `cache_control` 从出向 body 剥掉。注意 **Anthropic `/v1/messages` 响应不回填 `cached_tokens`**,命中只能在 litellm 侧看:`deploy/cache_logger.py` 每轮打 `[cache-audit]`。详见 §6.7。
 - **原生 server-side 工具失效**:Anthropic 的 `WebSearch`/`WebFetch` 经代理打到 OpenAI 上游不被执行；改用 in-process MCP（`mcp__online__search` 等，不走本网关，独立 key/出口）。
 - **CSIP marker 命中率随复杂度下降**:换非 Claude 模型，`[STATE:]` marker 首发命中会掉、retry 增多（实测见 `worktree litellm-poc` 的 POC 记录）。
 
@@ -487,3 +488,21 @@ UPSTREAM_DEEPSEEK_MODEL=deepseek
 curl -X POST .../projects/realestate/conversations/<skill>/start \
   -d '{"topic":"…","upstream":"qwen-max"}'
 ```
+
+### 6.7 Prompt caching + 缓存审计
+
+经网关到 **OpenAI 兼容上游**(qwen/DashScope、DeepSeek、OpenAI)时,prompt caching 是**上游 provider 自动管的**——和 OpenAI 原生缓存一个机制,与 Anthropic 的 `cache_control` 无关:
+
+- **自动、无需配置**:任何**逐字节相同**的前缀(≥1024 token)被自动复用,命中数报在 `usage.prompt_tokens_details.cached_tokens`。平台 ~30k 的 system prompt anchor 正是这种稳定前缀 → 免费命中。
+- **唯一抓手 = 前缀稳定**(provider 无关,OpenAI/DeepSeek/qwen 一视同仁):静态内容(system prompt / 工具 / few-shot)在前、变动内容(用户轮)在后。平台已满足:anchor 是静态常量,marker reanchor 追加在 user/tool **尾部**,不破前缀。
+- **不要加 `cache_control_injection_points`**(2026-05-28 实测纠正):litellm v1.86.1 在 `openai/` + `dashscope/` provider 前缀、以及 `supports_prompt_caching: true` 三种配置下,**都把 `cache_control` 从发往 dashscope 的出向 body 里剥掉**(抓 `--detailed_debug` 的 `POST Request Sent from LiteLLM` 段确认 body 无 `cache_control`)。它是 Anthropic 协议字段,对 OpenAI 协议上游空操作(被丢)甚至报错(OpenRouter 会 400)。所以经 litellm 这条路**只有自动隐式缓存**,DashScope 文档说的"显式缓存 10% 命中 / 5min 保证"拿不到。
+
+> DashScope 缓存档位参考(隐式命中价 = 标准输入价 20%、不保证、内容 <256 token 不缓存;显式 10% / 5min 保证但**经 litellm 拿不到**)。实测 cached_tokens 随同前缀重发 0→1024/2048,1024 token 一块。
+
+**可观测性缺口**:litellm 翻译回 Anthropic `/v1/messages` 响应时**不带 `cached_tokens`**(只有 `input_tokens`/`output_tokens`),所以平台侧 `[request-usage]` 看不到命中。命中只在 litellm 侧可见:
+
+- **`deploy/cache_logger.py`**(`callbacks: cache_logger.handler`,容器挂 `/app/cache_logger.py`)每次 completion 打 `[cache-audit]`(model / prompt / cached / completion tokens + `cc_blocks`=入站 cache_control 块数,纯信息——litellm 随后会剥)+ `[cache-audit-usage]`(原始 usage)。
+- 审查命中:`podman logs skill-litellm | grep cache-audit`,看暖轮 `cached_tokens` >0。
+- 切任意 OpenAI 协议上游(DeepSeek/OpenAI 等)缓存都自动、审计 logger 通用,无任何 per-upstream 缓存配置。
+
+> 本地复现/压测:`litellm-poc/`(gitignore,本地脚手架)有同款 `config.yaml` + `cache_logger.py` + `run.sh`,`./run.sh` 起 :4000;README「缓存验证」段有同前缀连发两次看 `cached_tokens` 的脚本。
