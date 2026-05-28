@@ -28,8 +28,22 @@ REMOTE_DIR="${REMOTE_DIR:-/home/platform/svr/agent-skill-platform}"
 IMAGE_TAG="${IMAGE_TAG:-agent-skill-platform:latest}"
 TAR_FILE="agent-skill-platform.tar.gz"
 
-echo "=== Build image (linux/amd64) ==="
-docker buildx build --platform linux/amd64 -t "$IMAGE_TAG" .
+# Version stamp: ``git describe`` picks the nearest tag (preferred for
+# release deploys), falls back to a short SHA on tag-less branches.
+# ``--dirty`` suffix flags uncommitted local changes so an operator on the
+# server can tell a "real release" image from an ad-hoc local build.
+# Baked into the image two ways: an OCI LABEL (canonical) and /app/VERSION
+# (human shortcut — server_load_and_run.sh extracts it next to the project
+# dir so ``cat ${REMOTE_DIR}/VERSION`` answers "what's deployed?").
+VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+REVISION="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "=== Build image (linux/amd64) version=${VERSION} revision=${REVISION:0:8} ==="
+docker buildx build --platform linux/amd64 \
+  --build-arg "VERSION=${VERSION}" \
+  --build-arg "REVISION=${REVISION}" \
+  --build-arg "CREATED=${CREATED}" \
+  -t "$IMAGE_TAG" .
 
 echo "=== Save and compress image ==="
 docker save "$IMAGE_TAG" | gzip > "$TAR_FILE"

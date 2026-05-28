@@ -250,6 +250,21 @@ fi
 echo "=== Load image from ${TAR_FILE} ==="
 podman load < "$TAR_FILE"
 
+# Extract the baked-in /app/VERSION to ${REMOTE_DIR}/VERSION so an operator
+# can answer "what's deployed?" with a plain `cat`. Uses --rm + cat to
+# avoid leaving a dangling container; falls back to the OCI label if the
+# file is missing (e.g. images built before this stamp was added). The
+# trailing newline normalisation keeps `cat` output single-line clean.
+VERSION_OUT="${REMOTE_DIR}/VERSION"
+if podman run --rm --entrypoint cat "$IMAGE_TAG" /app/VERSION 2>/dev/null > "$VERSION_OUT"; then
+  echo "=== Image version: $(cat "$VERSION_OUT") ==="
+else
+  echo "WARN: /app/VERSION not found in image; falling back to OCI label" >&2
+  podman inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' \
+    "$IMAGE_TAG" > "$VERSION_OUT" 2>/dev/null || echo "unknown" > "$VERSION_OUT"
+  echo "=== Image version (label): $(cat "$VERSION_OUT") ==="
+fi
+
 echo "=== Stop and replace container ==="
 # -f -t 0: SIGKILL immediately + tear down rootlessport in one step.
 # Plain stop+rm returns before rootlessport releases the host port, so the

@@ -30,6 +30,13 @@ LABEL org.opencontainers.image.title="agent-skill-platform" \
 
 WORKDIR /app
 
+# Bake the version into a literal file so server_load_and_run.sh can
+# extract it post-load (cat /app/VERSION). Mirrors the LABEL above, but
+# as a file so an operator on the server can `cat ${REMOTE_DIR}/VERSION`
+# without running podman inspect. The label is still the OCI canonical;
+# this file is the human shortcut.
+RUN printf '%s\n' "${VERSION}" > /app/VERSION
+
 # Copy virtual environment from builder
 COPY --from=builder /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH"

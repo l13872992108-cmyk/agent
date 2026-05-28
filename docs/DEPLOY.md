@@ -51,7 +51,17 @@ docker buildx build --platform linux/amd64 \
 
 ### 查看运行中容器的镜像版本
 
-镜像由 CI 注入 OCI 标准 label（`Dockerfile` 的 `ARG VERSION/REVISION/CREATED` + workflow 的 `--build-arg`），读出来即可：
+最快:`cat ${REMOTE_DIR}/VERSION`——`scripts/server_load_and_run.sh` 在加载 image 时从镜像里抽出 `/app/VERSION`(`local_build_upload.sh` 打包前 `git describe` 写入)落到项目目录,无需 podman 命令。
+
+```bash
+cat /home/platform/svr/agent-skill-platform/VERSION
+# 输出: v1.2.3-5-g0393174        (tag 后 5 个 commit,在 0393174)
+#  或 : v1.2.3                   (恰好打在 tag 上)
+#  或 : v1.2.3-5-g0393174-dirty  (打包时本地有未提交改动 — 非纯 release)
+#  或 : dev                      (git 不可用的 fallback)
+```
+
+OCI 标准 label 是同一信息的权威源(podman inspect 读得到),`VERSION` 文件是给操作员的 shortcut:
 
 ```bash
 # 快看：容器名 + image tag
@@ -68,7 +78,7 @@ podman inspect agent-skill-platform --format '{{.ImageDigest}}'
 # 然后翻 https://github.com/orgs/YS-Insight/packages 找匹配 digest 的 tag
 ```
 
-本地 dev build 没传 `--build-arg` 时 `version=dev` / `revision=unknown` —— 这就是"是 CI 镜像还是本地手搓"的判据。
+本地 dev build 没传 `--build-arg` 时 `version=dev` / `revision=unknown` —— 这就是"是 CI 镜像还是本地手搓"的判据。`local_build_upload.sh` 已自动走 `git describe`,所以本地 ship 出去的也带版本(`-dirty` 后缀标识未 commit 改动)。
 
 ---
 
