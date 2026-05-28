@@ -268,7 +268,7 @@ def test_pool_evict_idle_skips_in_use_even_at_zero_ttl(monkeypatch):
         async def disconnect(self): self.disconnected = True
 
     sid = "s1"
-    pool_mod.cache_client(sid, _Stub())  # type: ignore[arg-type]
+    asyncio.run(pool_mod.cache_client(sid, _Stub()))  # type: ignore[arg-type]
     pool_mod.mark_in_use(sid)
 
     asyncio.run(pool_mod.evict_idle_clients())
@@ -292,7 +292,7 @@ def test_pool_evict_returns_session_after_unmark(monkeypatch):
 
     sid = "s2"
     client = _Stub()
-    pool_mod.cache_client(sid, client)  # type: ignore[arg-type]
+    asyncio.run(pool_mod.cache_client(sid, client))  # type: ignore[arg-type]
     pool_mod.mark_in_use(sid)
     pool_mod.unmark_in_use(sid)
 

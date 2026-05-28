@@ -43,18 +43,78 @@ _pool_last_use: dict[str, float] = {}
 # 60-second sweep. Discovered in the first PR-D integration run.
 _in_use: set[str] = set()
 _POOL_TTL_SECONDS = int(os.getenv("CLIENT_POOL_TTL_SECONDS", "300"))
+# Hard cap on cached subprocess count. Each ``claude`` CLI child is ~50-100 MB
+# RSS + a handful of FDs; at 100 that's 5-10 GB worst case, fits comfortably
+# under a single-uvicorn deploy with typical 16-32 GB. The 60s sweep evicts
+# idle clients on TTL, but a burst of new sessions arriving inside one sweep
+# window can otherwise push the pool unboundedly — this cap is the inline
+# backstop. Override via env when sizing for larger hosts.
+_POOL_MAX_SIZE = int(os.getenv("CLIENT_POOL_MAX_SIZE", "100"))
 
 
 def get_cached(session_id: str) -> Optional[ClaudeSDKClient]:
     return _pool.get(session_id)
 
 
-def cache_client(session_id: str, client: ClaudeSDKClient) -> None:
+def _lru_idle_session() -> Optional[str]:
+    """Return the oldest cached session that is NOT mid-turn (``_in_use``).
+
+    Returns ``None`` when every cached client is in_use — caller decides
+    whether to skip caching (preferred: pool is best-effort) rather than
+    kill someone else's live turn.
+    """
+    candidates = [
+        (t, sid) for sid, t in _pool_last_use.items() if sid not in _in_use
+    ]
+    if not candidates:
+        return None
+    candidates.sort()
+    return candidates[0][1]
+
+
+async def cache_client(session_id: str, client: ClaudeSDKClient) -> bool:
+    """Insert ``client`` into the pool, evicting an LRU idle client when full.
+
+    Returns ``True`` when the client was cached, ``False`` when the cap is
+    reached and every existing entry is in_use (no eviction candidate). On
+    a ``False`` return the caller keeps the client alive for the current
+    turn only — pool semantics are best-effort, so missing a cache slot
+    just forces the next continuation onto the cold path.
+    """
+    if session_id not in _pool and len(_pool) >= _POOL_MAX_SIZE:
+        victim_sid = _lru_idle_session()
+        if victim_sid is None:
+            logger.info(
+                "[pool-cap] full and all in_use — skip caching session=%s",
+                session_id,
+            )
+            return False
+        victim = _pool.pop(victim_sid, None)
+        _pool_last_use.pop(victim_sid, None)
+        # Skill fingerprints + load-metrics binding share pool lifetime
+        # (same teardown as ``evict_idle_clients``). No further turns can
+        # land on the victim session without rebinding, which would
+        # re-register both, so dropping them here is safe.
+        unregister_skill_content(victim_sid)
+        _load_metrics.unbind_session(victim_sid)
+        if victim is not None:
+            try:
+                await victim.disconnect()
+            except Exception as exc:
+                logger.warning(
+                    "[pool-cap] disconnect failed for session=%s: %s",
+                    victim_sid, exc,
+                )
+        logger.info(
+            "[pool-cap] LRU evict session=%s to admit session=%s",
+            victim_sid, session_id,
+        )
     _pool[session_id] = client
     _pool_last_use[session_id] = time.monotonic()
     # Feed the window peak: pool size == number of live ``claude`` subprocesses,
     # the dominant memory/FD pressure signal for capacity planning.
     _load_metrics.observe_cli(len(_pool))
+    return True
 
 
 def touch(session_id: str) -> None:

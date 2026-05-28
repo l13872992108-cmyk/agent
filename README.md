@@ -20,10 +20,15 @@ agent-skill-platform/
 ├── project_sources/              # 可复用 skills 和 CLAUDE 文件源库
 │   ├── metadata.toml             # 项目元数据
 │   ├── skills/                   # 可复用 skills 源
-│   │   ├── workflow/             # 流程型 skill（CSIP stage/gate 多轮）
+│   │   ├── index.md              # 全套件映射 + 目录角色 + 铁律（新增/改 skill 必同步）
+│   │   ├── workflow/             # 流程型 skill（**真源**，运行时只读这里）
 │   │   │   ├── conversation-style/
 │   │   │   └── datavibe/
-│   │   └── tools/                # 工具型 skill（保留供未来 skill 包装外部脚本/API）
+│   │   ├── tools/                # 工具型 skill（保留供未来 skill 包装外部脚本/API）
+│   │   ├── _upstream/<suite>/    # 外部原样快照（产品/OSS vendored；**永不手改**、不被注册/扫描）
+│   │   │                         #   ↑ 看起来像 workflow/ 的双份？是故意的——见 docs/91 §14
+│   │   │                         #     每个 suite 带 ADAPTATIONS.md（不变量）+ CHANGELOG.md（交付历史）
+│   │   └── _shared/<suite>/      # 跨 skill 共享资产 canonical（vendored 进各 skill；CI 字节比对）
 │   └── claude/                   # 场景化 CLAUDE 文件
 │       └── conversation.md       # 对话式通用行为约束
 ├── projects/                     # 自动生成（不 git 管理）
@@ -147,8 +152,11 @@ YSINSIGHT_KNOWLEDGE_QA_TOKEN=your-mcp-token
 ### 目录结构说明
 
 - `project_sources/` — 权威 skills 和 CLAUDE 文件源库，人工维护
-  - `skills/workflow/<name>/` — 流程型 skill（CSIP stage/gate 多轮对话）
+  - `skills/workflow/<name>/` — 流程型 skill（CSIP stage/gate 多轮对话）**——运行时真源**
   - `skills/tools/<name>/` — 工具型 skill（脚本封装、MCP 客户端等）
+  - `skills/_upstream/<suite>/` — 外部 skill 原样快照（产品 / 第三方 OSS）。`_` 前缀使其**不进 `metadata.toml`、不进 `projects/`、不被测试扫描**；每次外部交付时**整体覆盖**，平台改造按 `ADAPTATIONS.md` 重应用到 `workflow/`。**永不手改**——设计哲学见 [`docs/91 §14`](docs/91.design-rationale.md)、操作流程见 [`docs/04 §5.5`](docs/04.skill-integration-guide.md)
+  - `skills/_shared/<suite>/` — 跨 skill 共享资产 canonical（vendored 进各 skill，由 `tests/unit/test_skill_shared_assets.py` 字节比对兜底）
+  - `skills/index.md` — 全套件 ↔ workflow 映射 + 目录角色铁律 + CSIP 分类
   - `claude/<name>.md` — 场景化 CLAUDE 文件
 - `projects/` — 由脚本自动生成，删除后重新运行即可重建
 - `src/generate_projects.py` — 项目生成脚本

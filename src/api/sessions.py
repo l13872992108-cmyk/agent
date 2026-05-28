@@ -39,6 +39,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Optional
 
+import _load_metrics
 from _logging import get_logger, session_context
 
 from . import _db
@@ -48,6 +49,15 @@ logger = get_logger(__name__)
 
 
 SESSION_TTL_HOURS = int(os.getenv("SESSION_TTL_HOURS", "24"))
+# In-memory ``_async_status`` entries hold the full result dict (message +
+# resources + session_state) for as long as a caller might poll. The durable
+# subset (status + error) is mirrored to the ``sessions`` SQLite row, so
+# dropping the in-memory entry after this TTL is non-destructive — a late
+# poller still gets the lifecycle enum from SQLite, and rebuilds deliverables
+# via ``GET /sessions/{id}/resources``. Keep this much shorter than
+# ``SESSION_TTL_HOURS`` so completed async results don't pile up in RAM for
+# the whole session TTL window (24h default → thousands of stale dicts).
+ASYNC_RESULT_TTL_HOURS = int(os.getenv("ASYNC_RESULT_TTL_HOURS", "1"))
 
 
 class AsyncStatus(str, Enum):
@@ -367,21 +377,83 @@ async def close(session_id: str) -> bool:
     async with _async_lock:
         _async_status.pop(session_id, None)
         _tasks.pop(session_id, None)
+    # ``_load_metrics._session_skill`` binding is paired with the request
+    # entry's ``bind_session(session_id, skill_name)`` call. Without this
+    # unbind, sessions that close without ever entering the pool (e.g. the
+    # pool was at cap + all in_use so ``cache_client`` declined) leave a
+    # session→skill row in RAM until process exit. The leak is small
+    # (~100 B per row) but the asymmetry is real and the fix is one line.
+    # Lock-free pop matches ``_load_metrics``' single-threaded-asyncio
+    # contract; see the module's top docstring.
+    _load_metrics.unbind_session(session_id)
     return deleted
 
 
 async def cleanup_expired() -> int:
     """Evict completed/closed sessions whose last_active_at is older than TTL.
 
-    Emits a `[session-close] reason=ttl` line for EACH evicted session
-    (under that session's adapter prefix) before the aggregated
+    Two-step sweep — both run on the same hourly schedule from
+    ``app.lifespan._periodic_cleanup``:
+
+    1. SQLite rows for completed/closed sessions past ``SESSION_TTL_HOURS``
+       are deleted; the matching ``_async_status`` and ``_tasks`` in-memory
+       entries are dropped in lockstep so the dicts can't outlive their
+       persisted rows.
+    2. Any ``_async_status`` entry whose ``updated_at`` is older than
+       ``ASYNC_RESULT_TTL_HOURS`` **and whose status is terminal**
+       (DONE / ERROR / CANCELLED) is dropped independently, along with
+       its paired ``_tasks`` entry. This catches the case where the
+       SQLite row is still active (e.g. session is in a long pause
+       between turns) but the result dict from a finished async turn
+       has been sitting in RAM unread. The terminal-status guard is
+       critical — without it, a long-running task whose ``updated_at``
+       reflects the QUEUED → RUNNING transition (datavibe / pptx single
+       turns legitimately run > 1 h with no further state writes) would
+       be falsely classified as stale and its cancel handle dropped
+       mid-flight.
+
+    Emits a `[session-close] reason=ttl` line for EACH SQLite-evicted
+    session (under that session's adapter prefix) before the aggregated
     `[session-cleanup]` summary line. The per-session lines let an
     operator grep `[session-close] sid=<id>` and trace why session X
     disappeared — without them the cleanup path was the only
-    session-end channel that didn't say which sessions ended.
+    session-end channel that didn't say which sessions ended. The
+    in-memory-only sweep gets its own ``[async-status-cleanup]`` summary
+    line for greppability without per-sid noise.
     """
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=SESSION_TTL_HOURS)).isoformat()
     evicted_ids = await asyncio.to_thread(_cleanup_expired_sync, cutoff)
+    async with _async_lock:
+        # Mirror the SQLite delete on both in-memory dicts so neither
+        # the result dict nor the asyncio.Task reference outlives the
+        # persisted row. ``_tasks`` is paired with ``_async_status``
+        # at the lifecycle level (same data path: register at start,
+        # update on every status transition, drop at session close).
+        for sid in evicted_ids:
+            _async_status.pop(sid, None)
+            _tasks.pop(sid, None)
+        # Sweep stale async result entries whose SQLite row is still
+        # live. Terminal-status requirement guards against dropping
+        # the cancel handle for a long-running task (see docstring).
+        async_cutoff = datetime.now(timezone.utc) - timedelta(
+            hours=ASYNC_RESULT_TTL_HOURS
+        )
+        stale_async = [
+            sid for sid, entry in _async_status.items()
+            if _async_entry_is_stale(entry, async_cutoff)
+        ]
+        for sid in stale_async:
+            _async_status.pop(sid, None)
+            _tasks.pop(sid, None)
+    # Unbind the session→skill row from ``_load_metrics._session_skill`` for
+    # everything we just dropped. The binding is set at request entry by
+    # ``bind_session``; without this it leaks for any session that closes
+    # without ever entering the pool (pool eviction is the only other
+    # unbind site). Outside ``_async_lock`` because ``_load_metrics``
+    # owns its own single-threaded-asyncio atomicity contract — no shared
+    # critical section with the dicts above.
+    for sid in (*evicted_ids, *stale_async):
+        _load_metrics.unbind_session(sid)
     for sid in evicted_ids:
         # session_context binds the sid for the duration of the log call so
         # the adapter's [sid=...] prefix points at the session that actually
@@ -390,7 +462,50 @@ async def cleanup_expired() -> int:
             log_close(logger, reason="ttl")
     if evicted_ids:
         logger.info("[session-cleanup] evicted %d expired sessions", len(evicted_ids))
+    if stale_async:
+        logger.info(
+            "[async-status-cleanup] dropped %d stale in-memory result(s) "
+            "older than %dh",
+            len(stale_async), ASYNC_RESULT_TTL_HOURS,
+        )
     return len(evicted_ids)
+
+
+# Entries in these terminal states are eligible for the stale sweep.
+# Non-terminal states (QUEUED / RUNNING) MUST NOT be swept — a stale
+# ``updated_at`` on a RUNNING entry just means the task is mid-flight
+# without status transitions (e.g. a 1+ h pptx generation turn). Dropping
+# the entry would orphan its ``_tasks`` cancel handle while the task
+# keeps running and eventually re-creates ``_async_status[sid]`` via its
+# DONE write — leaving us with a fresh status entry but no task handle.
+_TERMINAL_ASYNC_STATUSES = frozenset({
+    AsyncStatus.DONE.value,
+    AsyncStatus.ERROR.value,
+    AsyncStatus.CANCELLED.value,
+})
+
+
+def _async_entry_is_stale(entry: dict, cutoff: datetime) -> bool:
+    """True when ``entry`` is in a terminal status AND ``updated_at`` is
+    older than ``cutoff``.
+
+    Missing / unparseable ``updated_at`` returns False — we keep the
+    entry rather than risk dropping a freshly-written one whose timestamp
+    field is malformed. ``set_async_status`` always writes a valid ISO
+    timestamp, so this guard only fires on synthetic test data.
+
+    Non-terminal status (QUEUED / RUNNING) returns False unconditionally
+    — see ``_TERMINAL_ASYNC_STATUSES`` comment.
+    """
+    if entry.get("status") not in _TERMINAL_ASYNC_STATUSES:
+        return False
+    raw = entry.get("updated_at")
+    if not isinstance(raw, str):
+        return False
+    try:
+        return datetime.fromisoformat(raw) < cutoff
+    except ValueError:
+        return False
 
 
 def log_close(caller_logger, reason: str = "completed") -> None:

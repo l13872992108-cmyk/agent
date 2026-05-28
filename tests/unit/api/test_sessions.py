@@ -166,6 +166,276 @@ async def test_cleanup_keeps_active_sessions(monkeypatch):
     assert sessions_mod.get(sid) is not None
 
 
+@pytest.mark.asyncio
+async def test_cleanup_evicts_in_memory_async_status_in_lockstep_with_sqlite(
+    monkeypatch,
+):
+    """When the SQLite row is TTL-evicted, the matching ``_async_status``
+    entry must be dropped in the same sweep — otherwise the result dict
+    outlives its persisted row and leaks memory."""
+    monkeypatch.setattr(sessions_mod, "SESSION_TTL_HOURS", 1)
+
+    sid = sessions_mod.new_session_id()
+    old = datetime.now(timezone.utc) - timedelta(hours=2)
+    await sessions_mod.upsert(sid, {
+        "skill_name": "demo",
+        "status": "completed",
+        "last_active_at": old,
+        "created_at": old,
+    })
+    # Seed an in-memory async-status entry as if a finished async turn left
+    # its full result dict sitting in RAM.
+    sessions_mod._async_status[sid] = {
+        "status": sessions_mod.AsyncStatus.DONE.value,
+        "result": {"message": "done", "resources": []},
+        "error": None,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    assert await sessions_mod.cleanup_expired() == 1
+    assert sessions_mod.get(sid) is None
+    assert sid not in sessions_mod._async_status
+
+
+@pytest.mark.asyncio
+async def test_cleanup_drops_stale_async_status_even_when_session_active(
+    monkeypatch,
+):
+    """A live session may carry an old async result from a prior turn.
+    The independent in-memory TTL sweep should drop it without touching the
+    SQLite row."""
+    monkeypatch.setattr(sessions_mod, "ASYNC_RESULT_TTL_HOURS", 1)
+
+    sid = sessions_mod.new_session_id()
+    # Active session row (no TTL trigger).
+    await sessions_mod.upsert(sid, {
+        "skill_name": "demo",
+        "status": "active",
+        "last_active_at": datetime.now(timezone.utc),
+    })
+    # Stale in-memory async result (updated_at 2h ago).
+    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    sessions_mod._async_status[sid] = {
+        "status": sessions_mod.AsyncStatus.DONE.value,
+        "result": {"message": "old"},
+        "error": None,
+        "updated_at": stale_ts,
+    }
+
+    evicted = await sessions_mod.cleanup_expired()
+    assert evicted == 0, "SQLite row was active — must not be deleted"
+    assert sessions_mod.get(sid) is not None
+    assert sid not in sessions_mod._async_status
+
+
+@pytest.mark.asyncio
+async def test_cleanup_keeps_fresh_async_status(monkeypatch):
+    """A recently-updated async entry must survive the sweep."""
+    monkeypatch.setattr(sessions_mod, "ASYNC_RESULT_TTL_HOURS", 1)
+
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {
+        "skill_name": "demo",
+        "status": "active",
+        "last_active_at": datetime.now(timezone.utc),
+    })
+    sessions_mod._async_status[sid] = {
+        "status": sessions_mod.AsyncStatus.DONE.value,
+        "result": {"message": "fresh"},
+        "error": None,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    await sessions_mod.cleanup_expired()
+    assert sid in sessions_mod._async_status
+
+
+@pytest.mark.asyncio
+async def test_cleanup_keeps_running_async_status_even_when_timestamp_stale(
+    monkeypatch,
+):
+    """RUNNING tasks must NEVER be swept, even when their updated_at is
+    older than the TTL.
+
+    Long-running turns (e.g. pptx generation, request_timeout_seconds=3600)
+    legitimately keep one ``_async_status`` entry in RUNNING state with
+    a stale updated_at — the only writes between QUEUED→RUNNING and
+    RUNNING→DONE are nothing. Sweeping it would orphan the matching
+    ``_tasks`` cancel handle while the task keeps running.
+    """
+    monkeypatch.setattr(sessions_mod, "ASYNC_RESULT_TTL_HOURS", 1)
+
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {
+        "skill_name": "demo",
+        "status": "active",
+        "last_active_at": datetime.now(timezone.utc),
+    })
+    # RUNNING + 2h-old timestamp — a long-running turn pattern.
+    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    sessions_mod._async_status[sid] = {
+        "status": sessions_mod.AsyncStatus.RUNNING.value,
+        "result": None,
+        "error": None,
+        "updated_at": stale_ts,
+    }
+
+    await sessions_mod.cleanup_expired()
+    assert sid in sessions_mod._async_status, "RUNNING entry must not be swept"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_drops_tasks_alongside_async_status_for_evicted_sessions(
+    monkeypatch,
+):
+    """``_tasks`` is paired with ``_async_status``: a TTL-evicted SQLite
+    row must drop both in-memory entries in lockstep."""
+    monkeypatch.setattr(sessions_mod, "SESSION_TTL_HOURS", 1)
+
+    sid = sessions_mod.new_session_id()
+    old = datetime.now(timezone.utc) - timedelta(hours=2)
+    await sessions_mod.upsert(sid, {
+        "skill_name": "demo",
+        "status": "completed",
+        "last_active_at": old,
+        "created_at": old,
+    })
+
+    # A completed task that nobody close()'d. ``asyncio.create_task`` needs
+    # a coroutine; an already-finished one works fine for testing dict
+    # cleanup since we only care about the pop, not the task's state.
+    async def _done():
+        return None
+    task = asyncio.create_task(_done())
+    await task  # ensure done() before the sweep
+    sessions_mod._tasks[sid] = task
+    sessions_mod._async_status[sid] = {
+        "status": sessions_mod.AsyncStatus.DONE.value,
+        "result": {"message": "done"},
+        "error": None,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    assert await sessions_mod.cleanup_expired() == 1
+    assert sid not in sessions_mod._async_status
+    assert sid not in sessions_mod._tasks
+
+
+@pytest.mark.asyncio
+async def test_cleanup_drops_tasks_alongside_stale_async_status(monkeypatch):
+    """Stale-sweep path must drop the matching ``_tasks`` entry too,
+    not just ``_async_status``."""
+    monkeypatch.setattr(sessions_mod, "ASYNC_RESULT_TTL_HOURS", 1)
+
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {
+        "skill_name": "demo",
+        "status": "active",
+        "last_active_at": datetime.now(timezone.utc),
+    })
+    async def _done():
+        return None
+    task = asyncio.create_task(_done())
+    await task
+    sessions_mod._tasks[sid] = task
+
+    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    sessions_mod._async_status[sid] = {
+        "status": sessions_mod.AsyncStatus.DONE.value,
+        "result": {"message": "old"},
+        "error": None,
+        "updated_at": stale_ts,
+    }
+
+    await sessions_mod.cleanup_expired()
+    assert sid not in sessions_mod._async_status
+    assert sid not in sessions_mod._tasks
+
+
+# ---------------------------------------------------------------------------
+# _load_metrics._session_skill cleanup — paired with the existing
+# _async_status / _tasks lifecycle (see sessions.close / cleanup_expired).
+# ---------------------------------------------------------------------------
+
+import _load_metrics  # noqa: E402
+
+
+@pytest.fixture
+def reset_session_skill():
+    """Snapshot + restore the module-level skill binding dict so leaks /
+    cross-test contamination don't accumulate."""
+    snapshot = dict(_load_metrics._session_skill)
+    _load_metrics._session_skill.clear()
+    yield
+    _load_metrics._session_skill.clear()
+    _load_metrics._session_skill.update(snapshot)
+
+
+@pytest.mark.asyncio
+async def test_close_unbinds_session_skill(reset_session_skill):
+    """``sessions.close`` must drop the ``_load_metrics._session_skill``
+    row that ``bind_session`` set at request entry. Without this, sessions
+    that close without entering the pool (pool eviction is the only other
+    unbind site) leak the binding until process exit."""
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {"skill_name": "demo"})
+    _load_metrics.bind_session(sid, "demo")
+    assert sid in _load_metrics._session_skill
+
+    assert await sessions_mod.close(sid) is True
+    assert sid not in _load_metrics._session_skill
+
+
+@pytest.mark.asyncio
+async def test_cleanup_unbinds_session_skill_for_evicted_sessions(
+    monkeypatch, reset_session_skill,
+):
+    """SQLite TTL eviction path must unbind ``_session_skill`` alongside
+    the existing ``_async_status`` / ``_tasks`` pop."""
+    monkeypatch.setattr(sessions_mod, "SESSION_TTL_HOURS", 1)
+
+    sid = sessions_mod.new_session_id()
+    old = datetime.now(timezone.utc) - timedelta(hours=2)
+    await sessions_mod.upsert(sid, {
+        "skill_name": "demo",
+        "status": "completed",
+        "last_active_at": old,
+        "created_at": old,
+    })
+    _load_metrics.bind_session(sid, "demo")
+
+    assert await sessions_mod.cleanup_expired() == 1
+    assert sid not in _load_metrics._session_skill
+
+
+@pytest.mark.asyncio
+async def test_cleanup_unbinds_session_skill_for_stale_async_entries(
+    monkeypatch, reset_session_skill,
+):
+    """Stale-async sweep path must also unbind ``_session_skill`` — the
+    session row may still be live, but the binding ages out with the
+    paired in-memory state."""
+    monkeypatch.setattr(sessions_mod, "ASYNC_RESULT_TTL_HOURS", 1)
+
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {
+        "skill_name": "demo",
+        "status": "active",
+        "last_active_at": datetime.now(timezone.utc),
+    })
+    _load_metrics.bind_session(sid, "demo")
+    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    sessions_mod._async_status[sid] = {
+        "status": sessions_mod.AsyncStatus.DONE.value,
+        "result": {"message": "old"},
+        "error": None,
+        "updated_at": stale_ts,
+    }
+
+    await sessions_mod.cleanup_expired()
+    assert sid not in _load_metrics._session_skill
+
+
 # ---------------------------------------------------------------------------
 # Persistence — survives module reload (simulates uvicorn restart)
 # ---------------------------------------------------------------------------

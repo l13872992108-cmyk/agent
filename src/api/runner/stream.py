@@ -864,7 +864,7 @@ async def _stream_producer(
         # Cache the client for the next turn (mirrors batch path
         # behaviour). On failure paths below we drop it.
         if not used_pool:
-            pool.cache_client(session_id, client)
+            await pool.cache_client(session_id, client)
         else:
             pool.touch(session_id)
     except (Exception, asyncio.CancelledError) as exc:
@@ -1073,7 +1073,7 @@ async def _run_skill_stream_producer(
             close_reason = "completed"
 
             if not used_pool:
-                pool.cache_client(session_id, client)
+                await pool.cache_client(session_id, client)
             else:
                 pool.touch(session_id)
         finally:

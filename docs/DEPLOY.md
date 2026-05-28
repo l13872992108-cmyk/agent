@@ -343,7 +343,19 @@ podman exec agent-skill-platform sh -c "grep '\[load-snapshot-skill\]' logs/agen
 | `API_AUTH_TOKEN` | `/api/v1/*` 的 Bearer token；`/health` 不要 |
 | `CORS_ALLOWED_ORIGINS` | 逗号分隔；**不接受 `*`** |
 | `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN` | LLM 凭据；后者用于自建/兼容 gateway |
-| `STRICT_PRODUCTION_CHECK` | `1` 时启动期校验上面两项；生产强烈建议开 |
+| `STRICT_PRODUCTION_CHECK` | `1` 时启动期校验上面两项 + 拒绝多 worker misconfig（见下）；生产强烈建议开 |
+
+### 必避（多 worker 部署会被 `STRICT_PRODUCTION_CHECK=1` 拦下）
+
+Platform **强制单进程**——in-memory 状态（SDK pool / inflight registry / async_status / streaming channels / load metrics）全是 module-level，多 worker 下每个进程各持一份，session 在 worker 1 创建后到 worker 2 续话会**静默**失败成"Session not found"（单 turn 内每个请求看起来都正常，只有跨 turn 才漏）。
+
+| 变量 | 启动期检查 |
+|------|------|
+| `WEB_CONCURRENCY > 1` | strict mode 下 `raise RuntimeError` |
+| `GUNICORN_CMD_ARGS` 含 `-w/--workers > 1` | strict mode 下 `raise RuntimeError` |
+| `uvicorn --workers N` CLI flag | **检测不到**（在 worker 进程内拿不到原始 argv）——靠本文档约束 |
+
+水平扩展请起多个独立 uvicorn 进程 + 负载均衡层做 sticky-session 路由（按 `platform_session_id` hash），不要在单进程内开 worker。
 
 ### LLM / 模型路由
 

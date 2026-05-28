@@ -162,6 +162,16 @@ Canonical triage labels used as-is. See `docs/agents/triage-labels.md`.
 
 Multi-context repo — see `CONTEXT-MAP.md` at repo root. Skills read from three contexts: Platform (core behavior, security), Protocol (CSIP, runtime API), Operations (deploy, logging). Design rationale: `docs/91.design-rationale.md`. See `docs/agents/domain.md`.
 
+### Skill 目录布局（架构分析必读，避免误判 vendoring 为维护债）
+
+`project_sources/skills/` 下有两类目录前缀，**`_` 前缀的不是运行时目录**：
+
+- `workflow/<skill>/` —— 平台运行时**唯一真源**，日常维护改这里
+- `_upstream/<suite>/` —— 外部交付**原样快照**（产品 / 第三方 OSS）。**永不手改**；重新交付时整体覆盖，平台改造按 `ADAPTATIONS.md` 重应用到 `workflow/`
+- `_shared/<suite>/` —— 跨 skill 共享资产 canonical（如 `html-style-spec.md`）；由 `tests/unit/test_skill_shared_assets.py` 字节比对兜底
+
+**做架构分析 / codebase 审计时**：第一眼看 `_upstream/<skill>/SKILL.md` 1200+ 行 vs `workflow/<skill>/SKILL.md` 1200+ 行，**很容易判定为"双份维护、漂移债"**——但这是误判。先读 [`docs/91 §14 外部 skill 双树 vendoring`](docs/91.design-rationale.md)，再看 `_upstream/<suite>/ADAPTATIONS.md` 不变量清单，最后看 `git log -- project_sources/skills/_upstream/`（`_upstream/` 只有 `chore(upstream): vendor …` 形式的整体覆盖 commit，没有日常增量 = 没有日常维护）。证据齐了再评估是否真有问题。
+
 
 **修改 `src/` 文件后，必须同步更新以下内容（无需用户提醒）。**
 

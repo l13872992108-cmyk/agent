@@ -23,6 +23,8 @@ _VARS = (
     "CORS_ALLOWED_ORIGINS",
     "LLM_STARTUP_PROBE",
     "ANTHROPIC_BASE_URL",
+    "WEB_CONCURRENCY",
+    "GUNICORN_CMD_ARGS",
 )
 
 
@@ -89,6 +91,84 @@ def test_strict_check_blank_token_is_treated_as_missing(monkeypatch):
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
     with pytest.raises(RuntimeError, match="API_AUTH_TOKEN"):
         _verify_production_config()
+
+
+# ---------------------------------------------------------------------------
+# Multi-worker misconfig detection — see _detect_multi_worker_misconfig.
+# ---------------------------------------------------------------------------
+
+
+from api.app import _detect_multi_worker_misconfig  # noqa: E402
+
+
+@pytest.mark.parametrize("value", ["", "1"])
+def test_detect_multi_worker_passes_for_single_worker(monkeypatch, value):
+    """Unset or =1 is the single-process default — no misconfig."""
+    if value:
+        monkeypatch.setenv("WEB_CONCURRENCY", value)
+    assert _detect_multi_worker_misconfig() is None
+
+
+def test_detect_multi_worker_flags_web_concurrency(monkeypatch):
+    monkeypatch.setenv("WEB_CONCURRENCY", "4")
+    assert _detect_multi_worker_misconfig() == "WEB_CONCURRENCY=4"
+
+
+@pytest.mark.parametrize(
+    "gun_args,expected_match",
+    [
+        ("--workers 4", "GUNICORN_CMD_ARGS"),
+        ("-w 4", "GUNICORN_CMD_ARGS"),
+        ("--workers=4", "GUNICORN_CMD_ARGS"),
+        ("--bind 0.0.0.0:8000 --workers 8 --timeout 60", "GUNICORN_CMD_ARGS"),
+    ],
+)
+def test_detect_multi_worker_flags_gunicorn_args(monkeypatch, gun_args, expected_match):
+    monkeypatch.setenv("GUNICORN_CMD_ARGS", gun_args)
+    result = _detect_multi_worker_misconfig()
+    assert result is not None and expected_match in result
+
+
+def test_detect_multi_worker_ignores_gunicorn_args_with_workers_one(monkeypatch):
+    """A literal ``--workers 1`` is the explicit single-process declaration
+    and must pass — operators sometimes spell it out for clarity."""
+    monkeypatch.setenv("GUNICORN_CMD_ARGS", "--bind 0.0.0.0:8000 --workers 1")
+    assert _detect_multi_worker_misconfig() is None
+
+
+def test_detect_multi_worker_ignores_non_numeric_value(monkeypatch):
+    """Garbage values shouldn't crash the detector — under-detect rather than
+    misparse (operators see their malformed env on startup error anyway)."""
+    monkeypatch.setenv("WEB_CONCURRENCY", "auto")
+    assert _detect_multi_worker_misconfig() is None
+
+
+def test_strict_check_rejects_web_concurrency_gt_one(monkeypatch):
+    """The whole point of the new check: silent multi-worker corruption
+    becomes a startup crash."""
+    monkeypatch.setenv("STRICT_PRODUCTION_CHECK", "1")
+    monkeypatch.setenv("API_AUTH_TOKEN", "real-token-value")
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
+    monkeypatch.setenv("WEB_CONCURRENCY", "4")
+    with pytest.raises(RuntimeError, match="Multi-worker"):
+        _verify_production_config()
+
+
+def test_strict_check_rejects_gunicorn_workers(monkeypatch):
+    monkeypatch.setenv("STRICT_PRODUCTION_CHECK", "1")
+    monkeypatch.setenv("API_AUTH_TOKEN", "real-token-value")
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
+    monkeypatch.setenv("GUNICORN_CMD_ARGS", "--workers 8")
+    with pytest.raises(RuntimeError, match="Multi-worker"):
+        _verify_production_config()
+
+
+def test_strict_check_multi_worker_unenforced_without_strict_flag(monkeypatch):
+    """Dev workflow must not break: WEB_CONCURRENCY > 1 alone (without the
+    strict flag) is a no-op, matching the auth/CORS pattern. Strict mode
+    is the explicit opt-in to production guardrails."""
+    monkeypatch.setenv("WEB_CONCURRENCY", "4")
+    _verify_production_config()  # no raise
 
 
 # ---------------------------------------------------------------------------

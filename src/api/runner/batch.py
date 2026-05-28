@@ -338,7 +338,7 @@ async def _run_turn(
             raise
 
         if session_id is not None:
-            pool.cache_client(session_id, client)
+            await pool.cache_client(session_id, client)
         else:
             # Caller didn't opt into pooling — disconnect now to keep the old
             # "ephemeral client" semantics for any future code path that wants it.

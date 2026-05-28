@@ -72,6 +72,53 @@ def _resolve_cors_origins() -> list[str]:
     return origins
 
 
+def _detect_multi_worker_misconfig() -> str | None:
+    """Detect common env-var paths to multi-worker mode.
+
+    The platform's whole in-memory state — SDK client pool, inflight
+    registry, async-status / tasks, streaming channels, load metrics — is
+    module-level. Multiple worker processes each get their own copy of
+    every dict; a session created in worker 1 cannot resume in worker 2
+    (surfaces as ``"Session not found"`` / ``"Session has no SDK resume
+    id"``). The architecture is single-process by design (see CLAUDE.md
+    "single uvicorn process" + ``docs/01.index.md``); accidentally
+    enabling multi-worker is a footgun that costs hours to diagnose
+    because every individual request looks fine — only resume across
+    workers fails.
+
+    Detection covers the env-var paths used by common deployment
+    platforms (``WEB_CONCURRENCY`` for Heroku-style runners + uvicorn,
+    ``GUNICORN_CMD_ARGS`` for gunicorn-fronted setups). The ``uvicorn
+    --workers N`` CLI flag passed directly to the entrypoint cannot be
+    detected from inside the worker process — that case is documented in
+    ``DEPLOY.md`` as a known limitation.
+
+    Returns the offending env-var binding string for the error message,
+    or ``None`` when no multi-worker signal is present.
+    """
+    web_conc = os.environ.get("WEB_CONCURRENCY", "").strip()
+    if web_conc.isdigit() and int(web_conc) > 1:
+        return f"WEB_CONCURRENCY={web_conc}"
+
+    gun_args = os.environ.get("GUNICORN_CMD_ARGS", "").strip()
+    if gun_args:
+        # gunicorn accepts ``-w N`` / ``--workers N`` / ``--workers=N``.
+        # Crude split-on-whitespace parse is enough — env values that
+        # quote-escape workers (e.g. inside JSON) are exotic enough
+        # we'd rather under-detect than misparse.
+        tokens = gun_args.split()
+        for i, tok in enumerate(tokens):
+            value: str | None = None
+            if tok in ("-w", "--workers") and i + 1 < len(tokens):
+                value = tokens[i + 1]
+            elif tok.startswith("--workers="):
+                value = tok.split("=", 1)[1]
+            if value and value.isdigit() and int(value) > 1:
+                return f"GUNICORN_CMD_ARGS={gun_args!r}"
+
+    return None
+
+
 def _verify_production_config() -> None:
     """Fail fast on production misconfigurations.
 
@@ -100,6 +147,17 @@ def _verify_production_config() -> None:
         problems.append(
             "CORS_ALLOWED_ORIGINS is unset — browser clients can't call the API. "
             "List explicit origins (e.g. 'https://app.example.com,https://admin.example.com')."
+        )
+    multi_worker = _detect_multi_worker_misconfig()
+    if multi_worker is not None:
+        problems.append(
+            f"Multi-worker mode detected ({multi_worker}) — platform "
+            f"in-memory state (SDK client pool, inflight registry, "
+            f"async-status / tasks, streaming channels, load metrics) is "
+            f"module-level and per-process; sessions created in one worker "
+            f"cannot resume in another. To scale horizontally, run multiple "
+            f"independent uvicorn processes behind a load balancer with "
+            f"sticky-session routing on platform_session_id."
         )
 
     if problems:
