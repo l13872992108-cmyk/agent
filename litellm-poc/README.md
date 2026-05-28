@@ -8,12 +8,12 @@ Claude Agent SDK / claude CLI ──Anthropic /v1/messages──▶ LiteLLM:4000
 
 ## 跑起来
 
-首次使用(只做一次):
+首次使用(只做一次,项目用 uv,见仓库根 `.venv` / `pyproject.toml`):
 
 ```bash
 cd litellm-poc
-python3.11 -m venv .venv                # 隔离的 LiteLLM 安装,不污染项目 .venv
-.venv/bin/pip install 'litellm[proxy]'
+uv venv --python 3.12 .venv             # 隔离的 LiteLLM venv,不污染项目 .venv
+uv pip install --python .venv/bin/python 'litellm[proxy]'
 cp .env.example .env                    # 然后编辑 .env 填上游三变量
 ```
 
