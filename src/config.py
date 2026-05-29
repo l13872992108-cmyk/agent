@@ -187,6 +187,10 @@ _THINKING_MODE = os.getenv("ENABLE_THINKING", "adaptive").lower().strip()
 _THINKING_BUDGET = int(os.getenv("ENABLE_THINKING_BUDGET", "10000"))
 
 from mcp_servers.amap import TOOL_NAMES as _AMAP_TOOL_NAMES, build_amap_server
+from mcp_servers.csip_state import (
+    TOOL_NAMES as _PLATFORM_TOOL_NAMES,
+    build_platform_server,
+)
 from mcp_servers.knowledge_qa import (
     TOOL_NAMES as _KB_TOOL_NAMES,
     build_knowledge_qa_server,
@@ -755,6 +759,12 @@ def build_agent_options(
     knowledge_qa_enabled = knowledge_qa_server is not None
     amap_server = build_amap_server() if "amap" in enabled_mcps else None
     amap_enabled = amap_server is not None
+    # platform server is *always* mounted — it carries CSIP state reporting
+    # (``mcp__platform__report_state``) which every CSIP skill needs. Gating
+    # it per-project would mean every new project must remember to opt in,
+    # and the runtime would silently degrade to prose-only marker parsing
+    # for any project that forgot. See ``mcp_servers/csip_state.py``.
+    platform_server = build_platform_server()
 
     # Write/Edit are allowed but confined to the session's workspace by
     # ``make_hook_protect_writes`` below. Bash is allowed but parsed and
@@ -766,6 +776,8 @@ def build_agent_options(
     # in claude-agent-sdk 0.1.77 (#924) and the ``skills`` option offers
     # finer-grained control (per-skill allowlist + ``[]`` to disable).
     allowed_tools = ["Read", "Bash", "Write", "Edit"]
+    # Platform CSIP state channel — always allowed (server is always mounted).
+    allowed_tools.extend(_PLATFORM_TOOL_NAMES)
     disallowed_tools: list[str] = []
 
     if online_enabled:
@@ -782,7 +794,7 @@ def build_agent_options(
     if extra_allowed_tools:
         allowed_tools.extend(extra_allowed_tools)
 
-    mcp_servers: dict[str, Any] = {}
+    mcp_servers: dict[str, Any] = {"platform": platform_server}
     if online_server:
         mcp_servers["online"] = online_server
     if knowledge_qa_server:

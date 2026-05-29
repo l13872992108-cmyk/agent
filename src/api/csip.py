@@ -478,6 +478,44 @@ Stages (in order):
 {marker_quick_reference}{outputs_block}"""
 
 
+# Phase 1 of the marker → tool_use migration. Introduces the
+# ``mcp__platform__report_state`` tool as the *preferred* state channel
+# while keeping the prose ``[STATE: ...]`` marker as a fallback. The
+# manifest places this section BEFORE the marker reference so the model
+# reads "tool first, prose as backup" rather than the reverse.
+#
+# Why both run in parallel during Phase 1: see conversation analysis
+# (marker miss rate ~25-33% in production prose-only mode). Tool_use is
+# expected to be substantially more reliable due to schema enforcement +
+# SDK-level RLHF on tool calls. We need real production data to confirm
+# before deprecating prose; running both channels lets the runtime audit
+# ``STATE_SOURCE source=tool_use|prose|none`` per turn for direct
+# hit-rate comparison.
+_CSIP_STATE_CHANNEL = """
+<CSIP_STATE_CHANNEL>
+
+The `mcp__platform__report_state` tool is the primary state channel + the **hard end-of-turn signal**. Calling it ENDS your turn — no further tools, no further text, no next stage. Treat its invocation the same way you would treat finishing your assistant message.
+
+Arguments describe the state of the turn you JUST finished:
+
+- `stage_id` — the stage your turn's content was about
+- `status` — in_progress / waiting_for_confirmation / waiting_for_choice / waiting_for_input / blocked / completed / error
+- `user_action` — none / confirm / revise / provide_info / choose / retry
+- `gate_id` — required when status is waiting_for_* at a declared gate; omit otherwise
+
+Calling rules — all are hard constraints:
+
+1. Call the tool EXACTLY ONCE per turn, as your FINAL action. Not at each stage's completion within a turn — only when you have nothing else to do this turn.
+2. Multi-stage flow within one turn (e.g. transitioning through gateless stages) MUST emit one tool call at the very end, naming the FINAL stage you reached. NEVER call the tool at intermediate stage transitions inside a single turn.
+3. After the tool returns, your turn IS OVER. Do NOT call any more tools (search / KB / Bash / file ops / agents — all forbidden). Do NOT write any more text. Do NOT begin a "next stage". The user must reply before any further work happens.
+4. The tool's response will literally tell you the turn is ended — treat that as authoritative. Continuing past it is a protocol violation that will surface in audit and be treated as a bug.
+
+Legacy prose marker fallback: also append the `[STATE: ...]` prose marker as the LAST line of your output. The platform reads tool_use first and falls back to prose; dual emission is the Phase 1 contract.
+
+</CSIP_STATE_CHANNEL>
+"""
+
+
 # The quick-reference block listed at every session start. Skill bodies
 # **never** spell out literal ``[STATE: ...]`` examples — they only
 # describe trigger conditions in prose ("treat as blocked when X" /
@@ -624,6 +662,17 @@ def _format_marker_quick_reference(stages: list[dict]) -> str:
     triggers — e.g. "if KB returns empty, enter gate_knowledge_fallback")
     but never the marker syntax itself.
     """
+    # CSIP state-channel architecture — LOCKED DECISION (see
+    # docs/91.design-rationale.md §15): prose ``[STATE: ...]`` marker is
+    # the PRIMARY state channel. The tool_use channel was registered in
+    # Phase 1 (commit d269cfb) and made primary, but Step A's STOP-
+    # imperative + interrupt bolt-ons surfaced two new failure modes
+    # (datavibe boundary violation + conversation spam loop). The tool
+    # stays REGISTERED (mcp_servers + allowed_tools) so models that
+    # spontaneously call it get audited via STATE_TOOL_INVOKED, but the
+    # manifest no longer promotes it — model uses prose by default.
+    # ``_CSIP_STATE_CHANNEL`` is retained for unit-test references but
+    # NOT injected here.
     parts = [_MARKER_REFERENCE_HEADER]
 
     # Build the per-gate section

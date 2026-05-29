@@ -14,10 +14,12 @@ them. Two consumers read it so a new tool is covered by both from one edit:
 """
 
 from .amap import TOOL_NAMES as _AMAP_TOOL_NAMES
+from .csip_state import TOOL_NAMES as _PLATFORM_TOOL_NAMES
 from .knowledge_qa import TOOL_NAMES as _KB_TOOL_NAMES
 from .online_search import TOOL_NAMES as _ONLINE_TOOL_NAMES
 
 ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
+    *_PLATFORM_TOOL_NAMES,
     *_ONLINE_TOOL_NAMES,
     *_KB_TOOL_NAMES,
     *_AMAP_TOOL_NAMES,

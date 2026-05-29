@@ -21,8 +21,10 @@ class _FakeTextBlock:
 
 
 class _FakeToolUseBlock:
-    def __init__(self, name: str):
+    def __init__(self, name: str, input: dict | None = None, id: str = "tu-x"):
         self.name = name
+        self.input = input
+        self.id = id
 
 
 class _FakeAssistantMessage:
@@ -255,6 +257,132 @@ async def test_collect_turn_parses_marker_on_first_pass():
     assert result["sdk_session_id"] == "sdk-x"
     assert result["message"] == "Working on it."  # marker stripped
     assert client.queries == []  # no retry
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 audit shape — STATE_SOURCE captures source / status / retry /
+# tool_reason / session, so ops can distinguish "model never called the
+# tool" (tool_reason=no_marker) from "model called but args invalid"
+# (tool_reason=invalid_status etc.) without losing it to the prose fallback.
+# ---------------------------------------------------------------------------
+
+
+def _report_state_block(**args) -> _FakeToolUseBlock:
+    return _FakeToolUseBlock("mcp__platform__report_state", input=args)
+
+
+def _turn_with_tool(text: str, tool_block: _FakeToolUseBlock | None) -> list:
+    """Like _turn() but injects a report_state tool_use block in the assistant message."""
+    blocks: list = [_FakeTextBlock(text)]
+    if tool_block is not None:
+        blocks.append(tool_block)
+    return [
+        _FakeAssistantMessage(blocks),
+        _FakeResultMessage(session_id="sdk-x", duration_ms=50, cost_usd=0.001),
+    ]
+
+
+def _state_source_lines(records: list) -> list[str]:
+    return [
+        r.getMessage()
+        for r in records
+        if r.name == "audit" and r.getMessage().startswith("STATE_SOURCE")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_audit_state_source_tool_use_success(caplog):
+    """Valid tool_use args → source=tool_use, tool_reason=- (no failure to report)."""
+    import logging
+    tool = _report_state_block(stage_id="s1", status="in_progress", user_action="none")
+    client = _FakeClient([_turn_with_tool("doing work.", tool)])
+    audit = logging.getLogger("audit")
+    audit.addHandler(caplog.handler)
+    audit.setLevel(logging.INFO)
+    try:
+        await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
+    finally:
+        audit.removeHandler(caplog.handler)
+    lines = _state_source_lines(caplog.records)
+    assert len(lines) == 1
+    line = lines[0]
+    assert "source=tool_use" in line
+    assert "status=in_progress" in line
+    assert "retry=False" in line
+    assert "tool_reason=-" in line
+    assert "session=" in line  # value depends on contextvar; just verify field is present
+
+
+@pytest.mark.asyncio
+async def test_audit_state_source_tool_malformed_then_prose(caplog):
+    """tool_use args invalid AND prose marker present → source=prose,
+    tool_reason=invalid_status. This is the diagnostic case Phase 2 needs."""
+    import logging
+    bad_tool = _report_state_block(
+        stage_id="s1", status="made_up", user_action="none",
+    )
+    text_with_prose = "doing. [STATE: stage=s1 status=in_progress user_action=none]"
+    client = _FakeClient([_turn_with_tool(text_with_prose, bad_tool)])
+    audit = logging.getLogger("audit")
+    audit.addHandler(caplog.handler)
+    audit.setLevel(logging.INFO)
+    try:
+        result = await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
+    finally:
+        audit.removeHandler(caplog.handler)
+    # Prose won the parse (tool was malformed)
+    assert result["session_state"]["status"] == "in_progress"
+    lines = _state_source_lines(caplog.records)
+    assert len(lines) == 1
+    line = lines[0]
+    assert "source=prose" in line
+    assert "tool_reason=invalid_status" in line, line
+
+
+@pytest.mark.asyncio
+async def test_audit_state_source_no_tool_call(caplog):
+    """No tool_use call → tool_reason=no_marker. Prose marker present → source=prose."""
+    import logging
+    client = _FakeClient([_turn(
+        "doing. [STATE: stage=s1 status=in_progress user_action=none]"
+    )])
+    audit = logging.getLogger("audit")
+    audit.addHandler(caplog.handler)
+    audit.setLevel(logging.INFO)
+    try:
+        await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
+    finally:
+        audit.removeHandler(caplog.handler)
+    line = _state_source_lines(caplog.records)[0]
+    assert "source=prose" in line
+    assert "tool_reason=no_marker" in line
+
+
+@pytest.mark.asyncio
+async def test_audit_state_source_prose_wins_over_valid_tool(caplog):
+    """LOCKED architectural invariant (docs/91 §15): when BOTH prose marker
+    AND a valid tool_use call are present, prose wins. The tool_use call
+    is still recorded (tool_reason=- meaning successfully parsed) but does
+    not take precedence. This was the inverse before B; reverting this
+    behavior would re-enable the Phase 1 failure modes."""
+    import logging
+    tool = _report_state_block(stage_id="s1", status="in_progress", user_action="none")
+    text_with_prose = "doing. [STATE: stage=s1 status=in_progress user_action=none]"
+    client = _FakeClient([_turn_with_tool(text_with_prose, tool)])
+    audit = logging.getLogger("audit")
+    audit.addHandler(caplog.handler)
+    audit.setLevel(logging.INFO)
+    try:
+        await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
+    finally:
+        audit.removeHandler(caplog.handler)
+    line = _state_source_lines(caplog.records)[0]
+    assert "source=prose" in line, line
+    # tool_reason="-" means tool_use parser parsed successfully (no error)
+    assert "tool_reason=-" in line, line
+    # prose_also makes less sense in this scheme (both present is normal); the
+    # row still records the fact for backward-compat with audit consumers.
+    assert "prose_also=true" in line, line
 
 
 @pytest.mark.asyncio

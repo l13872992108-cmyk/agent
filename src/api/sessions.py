@@ -509,7 +509,7 @@ def _async_entry_is_stale(entry: dict, cutoff: datetime) -> bool:
 
 
 def log_close(caller_logger, reason: str = "completed") -> None:
-    """Emit the terminal-lifecycle `[session-close]` marker.
+    """Emit the terminal-lifecycle `[session-close]` marker + SESSION_SUMMARY audit.
 
     Pairs with the TTL-eviction `[session-cleanup]` above — both forms of
     "this session is no longer active". Centralised here so the literal
@@ -517,8 +517,37 @@ def log_close(caller_logger, reason: str = "completed") -> None:
     today; trivial drift hazard but easy to remove). Takes the CALLER's
     logger so the `[sid=... req=...]` adapter prefix reflects the request
     that ended, not this module.
+
+    SESSION_SUMMARY drains the per-session aggregator (turns / source_*
+    counts / retries / boundary_violations / prose_also) into ONE audit
+    row so production scans don't need to fold per-turn STATE_SOURCE rows
+    by session. Emitted on EVERY close (success / error / cancelled /
+    ttl) so failure analysis isn't blind. Skill + project come from the
+    bind_session map; the SQLite row is intentionally NOT consulted here
+    so a deleted row mid-flight doesn't blank the summary.
     """
     caller_logger.info("[session-close] reason=%s", reason)
+    # Lazy imports — keep sessions.py importable from very early bootstrap.
+    # Use the unaliased ``get_audit_logger`` name so the AST-based logging
+    # spec test (tests/unit/test_logging_spec.py) recognises this as an
+    # audit-sink call and exempts it from the kebab-tag rule.
+    from _logging import current_session
+    from _load_metrics import (
+        drain_session_aggregator,
+        project_for,
+        skill_for,
+    )
+    from security import get_audit_logger
+    sid = current_session() or "-"
+    agg = drain_session_aggregator(sid)
+    get_audit_logger().info(
+        "SESSION_SUMMARY session=%s skill=%s project=%s reason=%s "
+        "total_turns=%d source_tool_use=%d source_prose=%d source_none=%d "
+        "retry_count=%d boundary_violations=%d prose_also=%d",
+        sid, skill_for(sid), project_for(sid), reason,
+        agg["turns"], agg["source_tool_use"], agg["source_prose"],
+        agg["source_none"], agg["retries"], agg["bvio"], agg["prose_also"],
+    )
 
 
 # ---------------------------------------------------------------------------

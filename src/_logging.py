@@ -87,6 +87,40 @@ def current_client_ip() -> str:
     return _client_ip.get()
 
 
+# Phase 1 analytics — projection of the active session's identity into the
+# audit row. Skill / project / model fields make production log scanning
+# answer "tool_use hit rate per skill" / "behavior by project" / "model
+# version effect" without re-deriving from the sessions DB. Set at runner
+# entry (batch + stream paths) so any downstream emission picks them up.
+_project_name: ContextVar[str] = ContextVar("project_name", default="-")
+_skill_name: ContextVar[str] = ContextVar("skill_name", default="-")
+_model_name: ContextVar[str] = ContextVar("model_name", default="-")
+
+
+def set_project(name: str) -> None:
+    _project_name.set(name or "-")
+
+
+def set_skill(name: str) -> None:
+    _skill_name.set(name or "-")
+
+
+def set_model(name: str) -> None:
+    _model_name.set(name or "-")
+
+
+def current_project() -> str:
+    return _project_name.get()
+
+
+def current_skill() -> str:
+    return _skill_name.get()
+
+
+def current_model() -> str:
+    return _model_name.get()
+
+
 @contextmanager
 def session_context(session_id: str) -> Iterator[None]:
     """Bind ``session_id`` for the duration of the block; restore on exit."""

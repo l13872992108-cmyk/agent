@@ -60,7 +60,9 @@ def force_online(monkeypatch):
 def test_allowed_tools_offline_snapshot(force_offline):
     opts = build_agent_options()
     assert opts.allowed_tools == [
-        "Read", "Bash", "Write", "Edit", "WebSearch", "WebFetch",
+        "Read", "Bash", "Write", "Edit",
+        "mcp__platform__report_state",
+        "WebSearch", "WebFetch",
     ], (
         "allowed_tools drifted — every change to this list is a security "
         "decision; update the snapshot intentionally and audit the new tool's "
@@ -72,10 +74,14 @@ def test_allowed_tools_offline_snapshot(force_offline):
 def test_allowed_tools_online_snapshot(force_online):
     """When DASHSCOPE_API_KEY is set, native web tools are disabled and the
     platform's MCP search is mounted in their place. The LLM should see exactly
-    one search facility (no native WebSearch/WebFetch + the MCP tool)."""
+    one search facility (no native WebSearch/WebFetch + the MCP tool).
+
+    ``mcp__platform__report_state`` is always present — it's the CSIP state
+    channel mounted unconditionally regardless of project metadata."""
     opts = build_agent_options()
     assert opts.allowed_tools == [
         "Read", "Bash", "Write", "Edit",
+        "mcp__platform__report_state",
         config._ONLINE_SEARCH_TOOL_NAME,
     ]
     # Native web tools must be on the deny list so they don't leak through if

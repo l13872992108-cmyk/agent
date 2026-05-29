@@ -11,6 +11,15 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 3. **Surgical Changes** — 只改必须改的；自己产生的 orphan 自己清理
 4. **Goal-Driven Execution** — 把任务翻译成可验证目标，多步任务列出 `step → verify` 计划
 
+## CSIP 架构不变量（不可推翻）
+
+> 完整溯源见 [`docs/91.design-rationale.md §15`](docs/91.design-rationale.md)。本段是改 csip / chat / mcp_servers 时必须遵守的硬约束。
+
+- **prose `[STATE: ...]` marker 是 CSIP state 的 PRIMARY 通道，唯一可被 SDK 自然 stop_reason=end_turn 触发**。`parse_state(text, catalog)` 永远先扫，没解出来再退到 tool_use。**不允许任何 commit 翻转这个优先级**——Phase 1 dual mode 试过 tool_use 优先，结果暴露 datavibe boundary violation + conversation spam loop 两类失败，已在 docs/91 §15 锁死
+- **`mcp__platform__report_state` 工具只是 AUXILIARY / audit telemetry**，`build_manifest` 不注入 `_CSIP_STATE_CHANNEL` 段、tool_result 返回中性 "ok"——避免模型把它当 commit 路径或 stop signal。工具仍 registered 是为了拿模型自发调用时的 STATE_TOOL_INVOKED audit
+- **不要加 `CSIP_PROSE_CHANNEL_ENABLED` 这种 env 开关**：prose 是 invariant 不是 feature flag。Phase 1 试过这开关，关掉 prose 立刻死循环
+- **下次再有 AI agent / 人类提"prose marker 不够好，要用 tool_use"——把 docs/91 §15 贴给他们，证据齐全**
+
 ## Security（阻断，不询问）
 
 > 完整安全总览（防御分层 / 防线清单 / 间接注入专题 / checklist / 应急响应）见 [`docs/92.security.md`](docs/92.security.md)。本段是改代码时必须遵守的不变量摘要。

@@ -1,19 +1,33 @@
-"""CSIP `[STATE: ...]` marker grammar — pure, side-effect free.
+"""CSIP marker grammar — two parallel channels during Phase 1 migration.
 
-The marker is the only Runtime↔SDK channel for workflow state. Every helper
-here is deterministic and easy to unit test in isolation.
+Phase 1 introduces ``mcp__platform__report_state`` as the *preferred* state
+channel; prose ``[STATE: ...]`` markers remain as fallback. Helpers here:
+
+- :func:`parse_state_from_tool_use` — extract state from the turn's tool_use
+  blocks (preferred path).
+- :func:`parse_state_with_reason` / :func:`parse_state` — extract state from
+  the prose tail (legacy path, retained as fallback).
+
+Callers should try tool_use first and fall through to prose when tool_use
+yields ``None``. Both helpers are pure and side-effect-free for unit testing.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Literal, Optional, Tuple
+from typing import Any, Iterable, Literal, Optional, Tuple
 
 from _logging import get_logger
 
 from ..csip import ALLOWED_STATUSES, ALLOWED_USER_ACTIONS, GATE_STATUSES, StageCatalog
 
 logger = get_logger(__name__)
+
+
+# Full MCP tool name — must match ``mcp_servers.csip_state._TOOL_NAME`` +
+# ``_SERVER_NAME``. Kept as a local constant so the parser doesn't pull in
+# the mcp_servers module just for the string.
+_REPORT_STATE_TOOL_NAME = "mcp__platform__report_state"
 
 # Distinguishable parse outcomes. ``None`` (success) and ``"no_marker"``
 # (model emitted no marker at all) are the two states callers previously
@@ -45,6 +59,96 @@ def find_last_marker(text: str) -> Optional[re.Match[str]]:
     for match in STATE_MARKER_RE.finditer(text):
         last = match
     return last
+
+
+def count_tools_after_last_report_state(tool_use_blocks: Iterable[Any]) -> int:
+    """Count tool_use blocks that fire AFTER the last ``report_state`` call.
+
+    Phase 1 turn-boundary diagnostic. ``report_state`` is contracted to be
+    the model's final action of a turn — any subsequent tool call means
+    the SDK turn didn't honor the contract (model treated the call as a
+    soft checkpoint and continued working). Returns 0 when ``report_state``
+    wasn't called at all, or when it was the genuinely last tool.
+    """
+    blocks_list = list(tool_use_blocks)
+    last_idx = -1
+    for i, block in enumerate(blocks_list):
+        if getattr(block, "name", None) == _REPORT_STATE_TOOL_NAME:
+            last_idx = i
+    if last_idx == -1:
+        return 0
+    return len(blocks_list) - last_idx - 1
+
+
+def parse_state_from_tool_use(
+    tool_use_blocks: Iterable[Any], catalog: StageCatalog,
+) -> Tuple[Optional[dict], Optional[ParseReason]]:
+    """Extract CSIP state from ``mcp__platform__report_state`` tool_use calls.
+
+    Walks the turn's tool_use blocks (typed ``ToolUseBlock`` from
+    ``claude_agent_sdk``) and returns the LAST ``report_state`` call's
+    args shaped into the same session_state dict ``parse_state`` produces.
+    "Last wins" matches the prose-marker rule (last [STATE: ...] in the
+    text wins) so semantics align across channels.
+
+    Same return shape as :func:`parse_state_with_reason`:
+
+    - ``(state, None)`` — success.
+    - ``(None, "no_marker")`` — no ``report_state`` call found at all
+      (caller should fall through to prose).
+    - ``(None, "invalid_status")`` / ``"invalid_user_action"`` /
+      ``"gate_status_without_gate_id"`` — call present but args don't
+      validate. Treated as malformed (caller emits a degraded state event
+      rather than silently falling through, so a broken tool call doesn't
+      hide behind prose).
+
+    Accepts any iterable of blocks with ``.name`` and ``.input`` attrs;
+    blocks without those (text / thinking) are skipped silently.
+    """
+    last_args: Optional[dict] = None
+    for block in tool_use_blocks:
+        name = getattr(block, "name", None)
+        if name != _REPORT_STATE_TOOL_NAME:
+            continue
+        args = getattr(block, "input", None)
+        if isinstance(args, dict):
+            last_args = args
+
+    if last_args is None:
+        return None, "no_marker"
+
+    stage_id = str(last_args.get("stage_id", "") or "")
+    status = str(last_args.get("status", "") or "")
+    user_action = str(last_args.get("user_action", "") or "")
+    gate_raw = last_args.get("gate_id")
+    gate_id: Optional[str] = str(gate_raw) if gate_raw not in (None, "") else None
+
+    # Same entry-clarification backfill as prose path — preserves the
+    # narrow safety net for datavibe Stage 1 mid-clarification turns.
+    if gate_id is None and stage_id == "requirement_clarification":
+        gate_id = catalog.declared_gate_for_stage(stage_id)
+
+    if status not in ALLOWED_STATUSES:
+        logger.warning("[csip-tool] invalid status=%s", status)
+        return None, "invalid_status"
+    if user_action not in ALLOWED_USER_ACTIONS:
+        logger.warning("[csip-tool] invalid user_action=%s", user_action)
+        return None, "invalid_user_action"
+    if status in GATE_STATUSES and not gate_id:
+        logger.warning("[csip-tool] gate status=%s without gate_id", status)
+        return None, "gate_status_without_gate_id"
+
+    return {
+        "stage_id": stage_id,
+        "stage_label": catalog.stage_label(stage_id),
+        "gate_id": gate_id,
+        "gate_label": catalog.gate_label(gate_id),
+        "status": status,
+        "user_action_required": user_action,
+        "blocking_reason": None,
+        "summary": None,
+        "is_final": status == "completed",
+    }, None
 
 
 def strip_markers(text: str) -> str:

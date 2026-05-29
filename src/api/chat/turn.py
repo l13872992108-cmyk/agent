@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from claude_agent_sdk import (
@@ -40,11 +40,25 @@ from security import (
     scan_output_patterns,
 )
 
-from _logging import current_session, get_logger, timed
+from _logging import (
+    current_project,
+    current_session,
+    current_skill,
+    get_logger,
+    set_model,
+    timed,
+)
+from _load_metrics import bump_boundary_violation, bump_turn
 from _request_usage import record_llm_turn
 from ..csip import StageCatalog
 from ._usage import log_turn_usage
-from .marker import default_state, parse_state, strip_markers
+from .marker import (
+    count_tools_after_last_report_state as _count_tools_after_last_report_state,
+    default_state,
+    parse_state,
+    parse_state_from_tool_use,
+    strip_markers,
+)
 
 logger = get_logger(__name__)
 
@@ -118,13 +132,26 @@ _CONTEXT_USAGE_PROBE_TIMEOUT = float(
 
 @dataclass
 class _TurnFrame:
-    """Raw aggregate of a single SDK turn before marker post-processing."""
+    """Raw aggregate of a single SDK turn before marker post-processing.
+
+    ``tool_use_blocks`` carries every ``ToolUseBlock`` the model emitted
+    this turn, in order. The Phase 1 state channel
+    (``mcp__platform__report_state``) is parsed from this list — see
+    ``marker.parse_state_from_tool_use``. Non-CSIP tool calls (Bash, KB
+    queries, etc.) are also captured but ignored by the state parser.
+    """
 
     text: str
     skill_loaded: bool
     sdk_session_id: Optional[str]
     duration_ms: Optional[int]
     cost_usd: Optional[float]
+    tool_use_blocks: list = field(default_factory=list)
+    # Model that actually served this turn — pulled from ResultMessage usage
+    # so the audit row reflects fallback behavior (declared model vs the
+    # one that actually replied when the primary errored). "-" when the
+    # SDK didn't surface a model name (e.g. transport-level failure).
+    model_name: str = "-"
 
 
 def _append_chunk(chunks: list[str], text: str) -> None:
@@ -144,6 +171,12 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
     sdk_session_id: Optional[str] = None
     duration_ms: Optional[int] = None
     cost_usd: Optional[float] = None
+    model_name: str = "-"
+    # Per-turn capture of the model's tool_use blocks. The Phase 1 state
+    # channel (mcp__platform__report_state) is extracted from this list
+    # downstream; we accumulate every ToolUseBlock (not just CSIP ones) so
+    # the parser can run a single "find last report_state" scan.
+    tool_use_blocks: list = []
 
     # Latency profiling: monotonic-clock from the moment we begin draining
     # (callers invoke client.query() right before, so this is effectively
@@ -209,6 +242,12 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                         )
                     if block.name == "Skill":
                         skill_loaded = True
+                    # Capture for the Phase 1 state-channel parser. We
+                    # save *every* ToolUseBlock (not just report_state)
+                    # so the parser stays the single point that knows
+                    # the CSIP tool name; if Phase 2 expands the contract
+                    # the parser changes without touching this loop.
+                    tool_use_blocks.append(block)
                     # Inputs already go to the audit log via PreToolUse hook,
                     # but having them on the regular logger too lets ops
                     # correlate "what did the model decide to call" against
@@ -300,6 +339,15 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
             sdk_session_id = msg.session_id
             duration_ms = msg.duration_ms
             cost_usd = msg.total_cost_usd
+            # Capture the model that actually served — usage["model"] is the
+            # SDK-reported actual model (post-fallback). Keeps the last-seen
+            # value when ResultMessage carries no usage dict (rare; transport-
+            # level failures), so a successful early turn isn't overwritten by
+            # a late no-usage frame.
+            if msg.usage:
+                got = msg.usage.get("model")
+                if got:
+                    model_name = str(got)
             # Always-on per-run stop signal. ``num_turns`` is the SDK's INTERNAL
             # agentic turn count (tool-use cycles) bounded by ``max_turns`` —
             # distinct from the platform's ``llm_turns`` in [request-summary]
@@ -388,19 +436,32 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
         sdk_session_id=sdk_session_id,
         duration_ms=duration_ms,
         cost_usd=cost_usd,
+        tool_use_blocks=tool_use_blocks,
+        model_name=model_name,
     )
 
 
 def _merge_retry_frame(initial: _TurnFrame, retry: _TurnFrame) -> _TurnFrame:
     """Keep the user-visible prose from the first frame; carry SDK metadata
     from whichever frame produced it; sum cost / duration so accounting reflects
-    both LLM round-trips."""
+    both LLM round-trips.
+
+    ``tool_use_blocks`` follows the retry frame when the retry happened —
+    the nudge typically asks the model to re-emit just the state, so the
+    retry's blocks are the authoritative state-channel signal. Initial
+    frame's prose is still kept (user-visible content stays unchanged),
+    only the protocol channels get refreshed.
+    """
     return _TurnFrame(
         text=initial.text,
         skill_loaded=initial.skill_loaded or retry.skill_loaded,
         sdk_session_id=retry.sdk_session_id or initial.sdk_session_id,
         duration_ms=_sum(initial.duration_ms, retry.duration_ms),
         cost_usd=_sum(initial.cost_usd, retry.cost_usd),
+        tool_use_blocks=retry.tool_use_blocks or initial.tool_use_blocks,
+        # Same fallback rationale as sdk_session_id — retry overrides initial
+        # only when it actually carried a model name.
+        model_name=retry.model_name if retry.model_name != "-" else initial.model_name,
     )
 
 
@@ -461,7 +522,74 @@ async def collect_turn(
     session_state, sdk_session_id, duration_ms, cost_usd.
     """
     first = await asyncio.wait_for(_consume_stream(client), timeout=timeout)
-    state = parse_state(first.text, catalog)
+    # Carry the model name (post-fallback truth) into the ContextVar so any
+    # downstream emission inside this request scope (clean_summary, audit)
+    # sees it without having to re-extract from the ResultMessage.
+    set_model(first.model_name)
+    # Phase 1 turn-boundary diagnostic: if the model called report_state
+    # and then continued calling other tools in the SAME turn, the SDK
+    # turn never honored the "tool ends turn" contract. Quantifies the
+    # datavibe-style failure mode (model hallucinates user input mid-turn
+    # to bridge to next stage). Audit row carries skill + stage + final
+    # status so production analysis can pinpoint WHICH skill / WHICH stage
+    # is most prone to the violation.
+    post_state_tools = _count_tools_after_last_report_state(first.tool_use_blocks)
+    if post_state_tools > 0:
+        logger.warning(
+            "[csip-post-state-tool] model called %d more tool(s) after "
+            "report_state — turn boundary broken",
+            post_state_tools,
+        )
+        # Reach into the last report_state args for the final_status field —
+        # the parser uses these same args, so the dim names align.
+        _final_status = "-"
+        _final_stage = "-"
+        for _b in reversed(first.tool_use_blocks):
+            if getattr(_b, "name", None) == "mcp__platform__report_state":
+                _args = getattr(_b, "input", None) or {}
+                if isinstance(_args, dict):
+                    _final_status = str(_args.get("status") or "-")
+                    _final_stage = str(_args.get("stage_id") or "-")
+                break
+        bump_boundary_violation(current_session() or "")
+        get_audit_logger().warning(
+            "STATE_TURN_BOUNDARY_VIOLATION session=%s skill=%s stage=%s "
+            "final_status=%s post_state_tools=%d",
+            current_session() or "-", current_skill(),
+            _final_stage, _final_status, post_state_tools,
+        )
+    # CSIP state-channel architecture — LOCKED DECISION (see
+    # docs/91.design-rationale.md §15 + CLAUDE.md "CSIP architecture"):
+    # prose ``[STATE: ...]`` marker is the PRIMARY channel. tool_use
+    # (``mcp__platform__report_state``) is AUXILIARY — recorded for audit
+    # telemetry but does NOT take precedence over prose.
+    #
+    # Rationale: Anthropic's tool_use protocol has no native turn-end signal,
+    # so making tool primary requires bolted-on stop mechanisms (Step A STOP
+    # imperative + interrupt fallback) that surfaced 2 failure modes in
+    # 2026-05-29 testing (datavibe boundary violation + conversation spam
+    # loop). Prose marker piggybacks state on the model's natural "I'm done
+    # writing" signal, which IS Anthropic's native stop_reason=end_turn
+    # trigger. No bolt-on required.
+    #
+    # ``tool_reason`` is still recorded even when prose wins so audit
+    # distinguishes "model didn't call tool" (no_marker) from "model called
+    # but args failed validation" (invalid_*) for cost / behavior telemetry.
+    prose_state = parse_state(first.text, catalog)
+    tool_state, tool_reason = parse_state_from_tool_use(first.tool_use_blocks, catalog)
+    if prose_state is not None:
+        state = prose_state
+        state_source: str = "prose"
+    elif tool_state is not None:
+        # Prose missing — accept tool as fallback rather than retry, since
+        # the model DID commit state. Audit row shows source=tool_use so
+        # this rescue path is observable. Tool's args have already passed
+        # SDK schema validation so this is structurally safe.
+        state = tool_state
+        state_source = "tool_use"
+    else:
+        state = None
+        state_source = "none"
 
     retry_triggered = False
     retry_duration_ms: Optional[int] = None
@@ -474,13 +602,92 @@ async def collect_turn(
         retry_timeout = min(timeout, _compute_retry_timeout(timeout))
         retry = await asyncio.wait_for(_consume_stream(client), timeout=retry_timeout)
         retry_duration_ms = retry.duration_ms
-        retry_state = parse_state(retry.text, catalog)
+        # Same channel priority on retry: prose first, tool_use fallback.
+        retry_prose_state = parse_state(retry.text, catalog)
+        retry_tool_state, retry_tool_reason = parse_state_from_tool_use(
+            retry.tool_use_blocks, catalog,
+        )
+        if retry_prose_state is not None:
+            retry_state = retry_prose_state
+            retry_source = "prose"
+        elif retry_tool_state is not None:
+            retry_state = retry_tool_state
+            retry_source = "tool_use"
+        else:
+            retry_state = None
+            retry_source = "none"
         if retry_state is not None:
             state = retry_state
+            state_source = retry_source
             first = _merge_retry_frame(first, retry)
             retry_outcome = "success"
         else:
             retry_outcome = "fallback_unstructured"
+        # Retry's tool_reason supersedes the initial one — the audit row
+        # describes the final state, not the pre-retry intermediate.
+        tool_reason = retry_tool_reason
+
+    # Detect dual emission — model wrote prose [STATE: ...] AND called the
+    # tool. When source=tool_use we still scan the text for prose markers
+    # so the audit row records "did the model spend tokens on both
+    # channels". Quantifies the Phase 1 → Phase 2 cost case.
+    prose_also = parse_state(first.text, catalog) is not None
+    # Count report_state calls in this turn. A single turn calling the tool
+    # ≥10 times is a spam pattern (model loops on the STOP signal — observed
+    # on kimi 2026-05-29 single-haiku turn at 150 calls). Sum of all turns'
+    # tool_call_count maps to STATE_TOOL_INVOKED row count for the session,
+    # so SESSION_SUMMARY can later expose total spam load if useful.
+    tool_call_count = sum(
+        1 for _b in first.tool_use_blocks
+        if getattr(_b, "name", None) == "mcp__platform__report_state"
+    )
+
+    # Bump per-session counters BEFORE emitting the row so turn_num
+    # reflects this turn (1-indexed). Returns the counter value.
+    sid_for_aggr = current_session() or "-"
+    turn_num = bump_turn(
+        sid_for_aggr, source=state_source, retry=retry_triggered, prose_also=prose_also,
+    )
+
+    # One audit row per turn — keyed off the final decision (post-retry).
+    # Enriched per Phase 1 analytics requirements so production log scans
+    # answer "tool_use hit rate per skill / per stage / per turn position
+    # / per model" without needing a sessions-DB join.
+    #
+    # Field roster (positional + commented for the docs table):
+    #   source         — channel that won (tool_use / prose / none)
+    #   status         — resolved CSIP status ("none" when both failed)
+    #   retry          — whether the nudge fired this turn
+    #   tool_reason    — tool_use parser verdict, always recorded (even
+    #                    when source=prose) so "model didn't call tool"
+    #                    (no_marker) vs "called but args rejected"
+    #                    (invalid_*) is distinguishable
+    #   prose_also     — model also wrote a parseable [STATE: ...] marker
+    #                    in this same turn (dual emission)
+    #   session        — explicit (audit formatter has no ContextAdapter
+    #                    prefix unlike app logger)
+    #   skill          — bound at runner entry via _logging.set_skill
+    #   project        — bound at runner entry via _logging.set_project
+    #   stage / gate   — from the resolved state dict; "-" when state is
+    #                    None or gate is null
+    #   turn_num       — per-session 1-indexed (from _load_metrics)
+    #   model          — actual model that served the turn (post-fallback)
+    get_audit_logger().info(
+        "STATE_SOURCE source=%s status=%s retry=%s tool_reason=%s "
+        "prose_also=%s tool_call_count=%d session=%s skill=%s project=%s "
+        "stage=%s gate=%s turn_num=%d model=%s",
+        state_source,
+        state["status"] if state else "none",
+        retry_triggered,
+        tool_reason or "-",
+        str(bool(prose_also)).lower(),
+        tool_call_count,
+        sid_for_aggr, current_skill(), current_project(),
+        (state or {}).get("stage_id") or "-",
+        (state or {}).get("gate_id") or "-",
+        turn_num,
+        first.model_name or "-",
+    )
 
     if state is None:
         state = default_state()

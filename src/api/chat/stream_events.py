@@ -58,13 +58,20 @@ from security import (
     scrub_csip_marker_for_thinking,
 )
 
-from _logging import get_logger
+from _logging import current_project, current_session, current_skill, get_logger, set_model
+from _load_metrics import bump_boundary_violation, bump_turn
 
 from _request_usage import record_llm_turn
 
 from ..csip import StageCatalog
 from ._usage import log_turn_usage
-from .marker import default_state, parse_state_with_reason, strip_markers
+from .marker import (
+    count_tools_after_last_report_state as _count_tools_after_last_report_state,
+    default_state,
+    parse_state_from_tool_use,
+    parse_state_with_reason,
+    strip_markers,
+)
 from .tool_progress import summarize_tool
 
 logger = get_logger(__name__)
@@ -155,6 +162,9 @@ async def stream_turn(
     skill_loaded = False
     api_error_status: int | None = None
     last_phase: str | None = None
+    # Phase 1 analytics — the actual model that served this turn
+    # (post-fallback). Captured from ResultMessage.usage same as batch path.
+    model_name: str = "-"
     text_flush = int(os.environ.get("STREAM_TEXT_BLOCK_FLUSH_CHARS", "512"))
     text_sanitizer = StreamingSanitizer(
         window=_TEXT_SANITIZER_WINDOW, source="stream-text",
@@ -183,6 +193,10 @@ async def stream_turn(
     # was a ~5 min KB query surfacing as ``stream_failed`` even though
     # the SDK was healthy.
     in_flight_tools = 0
+    # Phase 1 state-channel accumulator — see ``marker.parse_state_from_tool_use``.
+    # Every ToolUseBlock the model emits this turn lands here; the parser picks
+    # the last ``report_state`` call at end-of-turn.
+    tool_use_blocks: list = []
     while True:
         wait_timeout = (
             max(timeout, _TOOL_RUNTIME_CEILING_SECONDS)
@@ -259,6 +273,10 @@ async def stream_turn(
                     in_flight_tools += 1
                     if block.name == "Skill":
                         skill_loaded = True
+                    # Capture for the Phase 1 state channel — same rationale
+                    # as the batch path's _consume_stream: save every block,
+                    # let the parser filter by name.
+                    tool_use_blocks.append(block)
                     pe = _phase_evt("tool_use")
                     if pe:
                         yield pe
@@ -350,6 +368,11 @@ async def stream_turn(
             duration_ms = msg.duration_ms
             cost_usd = msg.total_cost_usd
             sdk_session_id = msg.session_id
+            # Same model-extraction rationale as batch path.
+            if isinstance(msg.usage, dict):
+                _got = msg.usage.get("model")
+                if _got:
+                    model_name = str(_got)
             # Per-run stop signal, mirror of chat/turn.py (source=stream) so one
             # grep '[turn-stop]' audits sdk_turns / stop_reason across both the
             # batch and SSE paths. ``num_turns`` = SDK internal agentic turns
@@ -408,7 +431,35 @@ async def stream_turn(
                     )
                     pending_text = safe_msg
 
-    # End of stream — resolve marker on the held last text block.
+    # Phase 1 turn-boundary diagnostic — see chat/turn.py for the same audit
+    # contract on the batch path. Stream variant carries the same enriched
+    # field set + stream=1 marker so log scans don't need separate queries.
+    post_state_tools = _count_tools_after_last_report_state(tool_use_blocks)
+    if post_state_tools > 0:
+        logger.warning(
+            "[csip-post-state-tool] model called %d more tool(s) after "
+            "report_state (stream) — turn boundary broken",
+            post_state_tools,
+        )
+        _final_status = "-"
+        _final_stage = "-"
+        for _b in reversed(tool_use_blocks):
+            if getattr(_b, "name", None) == "mcp__platform__report_state":
+                _args = getattr(_b, "input", None) or {}
+                if isinstance(_args, dict):
+                    _final_status = str(_args.get("status") or "-")
+                    _final_stage = str(_args.get("stage_id") or "-")
+                break
+        bump_boundary_violation(current_session() or "")
+        get_audit_logger().warning(
+            "STATE_TURN_BOUNDARY_VIOLATION session=%s skill=%s stage=%s "
+            "final_status=%s post_state_tools=%d stream=1",
+            current_session() or "-", current_skill(),
+            _final_stage, _final_status, post_state_tools,
+        )
+
+    # End of stream — resolve marker. Phase 1 priority: tool_use first
+    # (preferred channel), prose tail second (legacy fallback).
     state = default_state()
     # ``parse_reason`` is None on success, ``"no_marker"`` when the model
     # emitted nothing parseable, or one of the malformed-marker tags
@@ -418,15 +469,40 @@ async def stream_turn(
     # ``csip_invalid_marker`` error (malformed) vs the soft
     # ``terminal_reason=ambiguous`` path (truly absent marker).
     parse_reason: Optional[str] = "no_marker"
+    state_source: str = "none"
+
+    # CSIP state-channel architecture — LOCKED DECISION (see
+    # docs/91.design-rationale.md §15): prose ``[STATE: ...]`` marker is
+    # the PRIMARY channel; tool_use is AUXILIARY (audit telemetry only).
+    # Mirrors chat/turn.py:collect_turn parse priority.
+    parsed_prose: Optional[dict] = None
     if pending_text is not None:
-        parsed, parse_reason = parse_state_with_reason(pending_text, catalog)
-        if parsed is not None:
-            state = parsed
-            # Mirror chat/turn.py: tag subsequent tool calls with this
-            # stage and emit STAGE_EXECUTION_PATTERN on transition.
-            from security import observe_stage
-            from _logging import current_session
-            observe_stage(current_session(), state["stage_id"])
+        parsed_prose, parse_reason = parse_state_with_reason(pending_text, catalog)
+    parsed_tool, tool_reason = parse_state_from_tool_use(tool_use_blocks, catalog)
+    if parsed_prose is not None:
+        state = parsed_prose
+        state_source = "prose"
+        from security import observe_stage
+        observe_stage(current_session(), state["stage_id"])
+    elif parsed_tool is not None:
+        # Prose missing — accept tool rescue. Audit row shows source=tool_use
+        # so this fallback path is observable in production logs.
+        state = parsed_tool
+        parse_reason = None
+        state_source = "tool_use"
+        from security import observe_stage
+        observe_stage(current_session(), state["stage_id"])
+    elif tool_reason is not None and tool_reason != "no_marker":
+        # tool_use args malformed AND no prose — surface as parse_reason so
+        # _drive_stream_turn classifies the turn as invalid_marker rather
+        # than ambiguous.
+        parse_reason = tool_reason
+
+    # Text rendering — always runs (independent of state source). The
+    # ``strip_markers`` call is harmless on tool_use-only turns since the
+    # regex finds nothing to strip, and any prose marker in the tail still
+    # gets stripped before the chunk goes on the wire either way.
+    if pending_text is not None:
         body = strip_markers(pending_text)
         if body:
             if raw_text_sink is not None:
@@ -436,20 +512,53 @@ async def stream_turn(
             # Final block was just the marker — drain any tail held over
             # from prior blocks so it still ships to the client.
             tail = text_sanitizer.flush()
-        for chunk in _chunks(tail, text_flush):
-            yield _MAIN, {
-                "event": "text_chunk",
-                "data": {"text": chunk},
-            }
     else:
         # No text blocks at all — still drain in case prior feeds left
         # bytes in the buffer (defensive; should be empty here).
         tail = text_sanitizer.flush()
-        for chunk in _chunks(tail, text_flush):
-            yield _MAIN, {
-                "event": "text_chunk",
-                "data": {"text": chunk},
-            }
+    for chunk in _chunks(tail, text_flush):
+        yield _MAIN, {
+            "event": "text_chunk",
+            "data": {"text": chunk},
+        }
+
+    # Detect dual emission — model wrote prose [STATE: ...] AND called the
+    # tool. See chat/turn.py for the analytic motivation.
+    prose_also_stream = (
+        pending_text is not None and parse_state_with_reason(pending_text, catalog)[0] is not None
+    )
+    # Tool-call spam detector — see chat/turn.py for the kimi observation.
+    tool_call_count = sum(
+        1 for _b in tool_use_blocks
+        if getattr(_b, "name", None) == "mcp__platform__report_state"
+    )
+
+    sid_for_aggr = current_session() or "-"
+    turn_num = bump_turn(
+        sid_for_aggr, source=state_source, retry=False, prose_also=prose_also_stream,
+    )
+    # Carry the model into the ContextVar for any downstream emission in
+    # this request scope (same as batch path).
+    set_model(model_name)
+
+    # One audit row per turn — same shape + field set as the batch path,
+    # with stream=1 marker. See chat/turn.py for the field roster.
+    get_audit_logger().info(
+        "STATE_SOURCE source=%s status=%s retry=%s tool_reason=%s "
+        "prose_also=%s tool_call_count=%d session=%s skill=%s project=%s "
+        "stage=%s gate=%s turn_num=%d model=%s stream=1",
+        state_source,
+        state.get("status", "none"),
+        False,
+        tool_reason or "-",
+        str(bool(prose_also_stream)).lower(),
+        tool_call_count,
+        sid_for_aggr, current_skill(), current_project(),
+        state.get("stage_id") or "-",
+        state.get("gate_id") or "-",
+        turn_num,
+        model_name or "-",
+    )
 
     pe = _phase_evt("finalizing")
     if pe:

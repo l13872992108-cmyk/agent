@@ -47,23 +47,110 @@ UNKNOWN_SKILL = "unknown"
 # ---------------------------------------------------------------------------
 
 _session_skill: dict[str, str] = {}
+_session_project: dict[str, str] = {}
 
 
-def bind_session(session_id: str, skill_name: str) -> None:
-    """Record which skill a session belongs to. Idempotent overwrite — called
-    at every request entry next to ``set_session``."""
+def bind_session(session_id: str, skill_name: str, project_name: str = "-") -> None:
+    """Record which skill (+ optional project) a session belongs to. Idempotent
+    overwrite — called at every request entry next to ``set_session``."""
     _session_skill[session_id] = skill_name or UNKNOWN_SKILL
+    if project_name:
+        _session_project[session_id] = project_name
 
 
 def unbind_session(session_id: str) -> None:
-    """Drop a session's skill binding — called from the pool eviction path
-    alongside ``unregister_skill_content``."""
+    """Drop a session's skill / project / aggregator binding — called from the
+    pool eviction path alongside ``unregister_skill_content``. Aggregator drop
+    is deferred to ``flush_session_aggregator`` so the SESSION_SUMMARY emission
+    at log_close can read the final counts before this fires."""
     _session_skill.pop(session_id, None)
+    _session_project.pop(session_id, None)
+    _session_aggregator.pop(session_id, None)
 
 
 def skill_for(session_id: str) -> str:
     """Resolve a session to its skill, ``UNKNOWN_SKILL`` if never bound."""
     return _session_skill.get(session_id, UNKNOWN_SKILL)
+
+
+def project_for(session_id: str) -> str:
+    """Resolve a session to its project label, ``-`` if never bound."""
+    return _session_project.get(session_id, "-")
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 analytics — per-session aggregators
+# ---------------------------------------------------------------------------
+#
+# Counters bumped per ``STATE_SOURCE`` / ``STATE_TURN_BOUNDARY_VIOLATION``
+# emission, drained at ``log_close`` to produce a ``SESSION_SUMMARY`` row.
+# Lives here (same module as session→skill map) so the cleanup path
+# (``unbind_session``) is shared. Plain dict + sync mutation safe under
+# single-threaded asyncio (same reasoning as the rest of this module's
+# state).
+#
+# Schema per session:
+#   turns        — total collect_turn / stream_turn calls
+#   source_*     — per-channel hit count (tool_use / prose / none)
+#   retries      — count where retry=True
+#   bvio         — STATE_TURN_BOUNDARY_VIOLATION events
+#   prose_also   — turns where tool_use won AND a prose marker was also emitted
+
+_AGGREGATOR_KEYS: tuple[str, ...] = (
+    "turns", "source_tool_use", "source_prose", "source_none",
+    "retries", "bvio", "prose_also",
+)
+
+_session_aggregator: dict[str, dict[str, int]] = {}
+
+
+def _zero_aggregator() -> dict[str, int]:
+    return {k: 0 for k in _AGGREGATOR_KEYS}
+
+
+def bump_turn(session_id: str, *, source: str, retry: bool, prose_also: bool) -> int:
+    """Increment per-session turn counters; return the new ``turns`` value
+    (used as ``turn_num`` in the STATE_SOURCE row so analysis can slice
+    "early vs late turn behavior").
+    """
+    if not session_id or session_id == "-":
+        return 0
+    agg = _session_aggregator.setdefault(session_id, _zero_aggregator())
+    agg["turns"] += 1
+    key = "source_" + source if source in ("tool_use", "prose", "none") else "source_none"
+    agg[key] += 1
+    if retry:
+        agg["retries"] += 1
+    if prose_also:
+        agg["prose_also"] += 1
+    return agg["turns"]
+
+
+def bump_boundary_violation(session_id: str) -> None:
+    if not session_id or session_id == "-":
+        return
+    agg = _session_aggregator.setdefault(session_id, _zero_aggregator())
+    agg["bvio"] += 1
+
+
+def current_turn_num(session_id: str) -> int:
+    """Lookup the most recent ``turns`` value for a session. Used by
+    STATE_TOOL_INVOKED to stamp ``turn_num`` at tool-call time without
+    forcing the handler through ``bump_turn`` (which is a per-turn event,
+    not per-call)."""
+    agg = _session_aggregator.get(session_id)
+    return agg["turns"] if agg else 0
+
+
+def drain_session_aggregator(session_id: str) -> dict[str, int]:
+    """Return a snapshot of the session's counters, leaving the dict in place.
+
+    Caller (typically ``log_close``) reads this to emit ``SESSION_SUMMARY``;
+    the actual dict drop happens later in ``unbind_session`` once the pool
+    eviction path runs. Returns the zero dict on lookup miss so callers
+    don't need a none-check.
+    """
+    return dict(_session_aggregator.get(session_id, _zero_aggregator()))
 
 
 # ---------------------------------------------------------------------------
