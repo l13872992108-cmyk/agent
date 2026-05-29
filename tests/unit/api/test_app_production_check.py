@@ -25,6 +25,7 @@ _VARS = (
     "ANTHROPIC_BASE_URL",
     "WEB_CONCURRENCY",
     "GUNICORN_CMD_ARGS",
+    "FORWARDED_ALLOW_IPS",
 )
 
 
@@ -169,6 +170,44 @@ def test_strict_check_multi_worker_unenforced_without_strict_flag(monkeypatch):
     is the explicit opt-in to production guardrails."""
     monkeypatch.setenv("WEB_CONCURRENCY", "4")
     _verify_production_config()  # no raise
+
+
+# ---------------------------------------------------------------------------
+# FORWARDED_ALLOW_IPS=* rejection — fires regardless of STRICT mode, matching
+# the CORS=* pattern: '*' is never a legitimate value, so the error message
+# should reach operators in dev too.
+# ---------------------------------------------------------------------------
+
+
+def test_forwarded_allow_ips_unset_is_ok():
+    """Empty / unset is the default — uvicorn falls back to 127.0.0.1."""
+    _verify_production_config()  # no raise
+
+
+@pytest.mark.parametrize("value", ["10.0.0.5", "10.0.0.5,10.0.0.6", "192.168.1.0/24"])
+def test_forwarded_allow_ips_explicit_list_is_ok(monkeypatch, value):
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", value)
+    _verify_production_config()  # no raise
+
+
+@pytest.mark.parametrize("value", ["*", " * ", "10.0.0.5,*", "*,10.0.0.5"])
+def test_forwarded_allow_ips_star_rejected_outside_strict(monkeypatch, value):
+    """Hard error even when STRICT_PRODUCTION_CHECK is unset — '*' is a
+    fundamental security mistake (any client can forge XFF)."""
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", value)
+    with pytest.raises(ValueError, match="FORWARDED_ALLOW_IPS"):
+        _verify_production_config()
+
+
+def test_forwarded_allow_ips_star_rejected_inside_strict(monkeypatch):
+    """Same hard error inside strict mode — the check runs before the
+    STRICT gate so the message is identical in both modes."""
+    monkeypatch.setenv("STRICT_PRODUCTION_CHECK", "1")
+    monkeypatch.setenv("API_AUTH_TOKEN", "real-token-value")
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "*")
+    with pytest.raises(ValueError, match="FORWARDED_ALLOW_IPS"):
+        _verify_production_config()
 
 
 # ---------------------------------------------------------------------------

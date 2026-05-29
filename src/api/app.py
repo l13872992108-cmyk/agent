@@ -72,6 +72,31 @@ def _resolve_cors_origins() -> list[str]:
     return origins
 
 
+def _validate_forwarded_allow_ips() -> None:
+    """Reject ``FORWARDED_ALLOW_IPS=*`` regardless of STRICT mode.
+
+    ``*`` tells uvicorn to honor ``X-Forwarded-For`` from any source — any
+    client can then claim an arbitrary IP, defeating per-IP rate limiting
+    and poisoning the ``client_ip`` field in ``AUTH_REJECT`` /
+    ``INFLIGHT_CONFLICT`` audit rows. No legitimate deployment needs this;
+    crash at startup so the misconfig is obvious.
+
+    Unset / empty / explicit IP list = OK (uvicorn falls back to its
+    default ``127.0.0.1`` which is what we want for same-host nginx).
+    """
+    raw = os.getenv("FORWARDED_ALLOW_IPS", "").strip()
+    if not raw:
+        return
+    entries = [e.strip() for e in raw.split(",") if e.strip()]
+    if "*" in entries:
+        raise ValueError(
+            "FORWARDED_ALLOW_IPS must not contain '*' — list specific "
+            "reverse-proxy IPs/CIDRs. '*' lets any client spoof their IP "
+            "via X-Forwarded-For, bypassing per-IP rate limits and "
+            "audit-log attribution."
+        )
+
+
 def _detect_multi_worker_misconfig() -> str | None:
     """Detect common env-var paths to multi-worker mode.
 
@@ -132,6 +157,11 @@ def _verify_production_config() -> None:
     ``WARNING [auth] API_AUTH_TOKEN unset`` line — strict mode upgrades
     that to ``raise``.
     """
+    # FORWARDED_ALLOW_IPS=* is a hard error regardless of STRICT mode — it's
+    # never a legitimate setting and the error message is the same in both
+    # cases. Run before the STRICT gate so dev environments also see it.
+    _validate_forwarded_allow_ips()
+
     if os.getenv("STRICT_PRODUCTION_CHECK", "").strip() not in ("1", "true", "yes"):
         return
 
