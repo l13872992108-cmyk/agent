@@ -1,4 +1,9 @@
-# LiteLLM POC — Anthropic 协议 → OpenAI 兼容上游
+# LiteLLM POC — 开发期上游协议翻译工具
+
+> **定位**：开发/调试用工具,不是生产组件。
+> - **是**:本地试新模型、跑 marker hit rate eval、复现上游差异问题的脚手架。
+> - **不是**:生产上游网关(生产走 `deploy/litellm.env` + `deploy/` 下的部署文件)。
+> - **何时用**:本地开发 + 想换上游(qwen / deepseek / openrouter ...)对比时;CI/生产不依赖本目录。
 
 把平台(Claude Agent SDK,讲 Anthropic `/v1/messages`)的请求,经 LiteLLM 代理翻译成 OpenAI 协议打到任意 OpenAI 兼容上游。**只动 env,不改平台代码。**
 

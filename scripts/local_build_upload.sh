@@ -26,7 +26,13 @@ REMOTE_HOST="${REMOTE_HOST:-datavibe}"
 REMOTE_USER="${REMOTE_USER:-platform}"
 REMOTE_DIR="${REMOTE_DIR:-/home/platform/svr/agent-skill-platform}"
 IMAGE_TAG="${IMAGE_TAG:-agent-skill-platform:latest}"
-TAR_FILE="agent-skill-platform.tar.gz"
+# Local build artifact lives under dist/ (gitignored; keeps the repo root
+# clean). scp uploads the basename — server-side path stays
+# ${REMOTE_DIR}/agent-skill-platform.tar.gz, so server_load_and_run.sh's
+# default TAR_FILE is unaffected.
+TAR_FILE="dist/agent-skill-platform.tar.gz"
+TAR_BASENAME="$(basename "$TAR_FILE")"
+mkdir -p "$(dirname "$TAR_FILE")"
 
 # Version stamp: ``git describe`` picks the nearest tag (preferred for
 # release deploys), falls back to a short SHA on tag-less branches.
@@ -74,7 +80,7 @@ echo "=== Chown uploaded files to ${REMOTE_USER}:${REMOTE_USER} ==="
 # Non-recursive chown on ``deploy`` / ``scripts`` covers the dirs themselves
 # (created by ``mkdir -p`` as the login user) without touching any other
 # files that may already live inside them.
-CHOWN_TARGETS="'${TAR_FILE}' deploy deploy/squid.conf deploy/litellm.config.yaml deploy/cache_logger.py scripts scripts/server_load_and_run.sh"
+CHOWN_TARGETS="'${TAR_BASENAME}' deploy deploy/squid.conf deploy/litellm.config.yaml deploy/cache_logger.py scripts scripts/server_load_and_run.sh"
 ssh "$REMOTE_HOST" "
   cd '${REMOTE_DIR}' && \
   ( sudo -n chown ${REMOTE_USER}:${REMOTE_USER} ${CHOWN_TARGETS} 2>/dev/null \
