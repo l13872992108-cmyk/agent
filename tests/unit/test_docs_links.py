@@ -1,16 +1,17 @@
 """Mechanically verify relative markdown links in repo docs still resolve.
 
-P1.3 文档 CI 三件套之一. The CLAUDE.md "代码文件 → 文档映射表" + the many
-inline ``[`title`](sibling.md#anchor)`` cross-links in ``docs/`` are
-hand-maintained — a rename or delete in either direction silently drifts
-until someone notices. This test sweeps all repo-level markdown and
-fails on the first dead link, surfacing the offending ``source:line``
-plus the resolved-but-missing target so the fix is obvious.
+P1.3 文档 CI 三件套之一. The ``.claude/code-to-doc-map.md`` "代码文件 → 文档映射表"
++ the many inline ``[`title`](sibling.md#anchor)`` cross-links in
+``docs/`` are hand-maintained — a rename or delete in either direction
+silently drifts until someone notices. This test sweeps all repo-level
+markdown and fails on the first dead link, surfacing the offending
+``source:line`` plus the resolved-but-missing target so the fix is obvious.
 
 Scope:
 
 - Walks ``docs/`` recursively + ``CLAUDE.md`` / ``README.md`` /
-  ``CONTEXT-MAP.md`` at repo root.
+  ``CONTEXT-MAP.md`` at repo root + ``.claude/*.md`` (where the prompt
+  inventory + code-to-doc map live after the 2026-05 CLAUDE.md split).
 - Matches ``[text](target)`` inline links and image refs.
 - External URLs (``http://`` / ``https://`` / ``mailto:`` / protocol-relative
   ``//``) and same-file anchors (``#section``) are skipped.
@@ -32,6 +33,9 @@ _MD_SCAN_ROOTS = [
     _REPO_ROOT / "CLAUDE.md",
     _REPO_ROOT / "README.md",
     _REPO_ROOT / "CONTEXT-MAP.md",
+    _REPO_ROOT / ".claude" / "prompt-inventory.md",
+    _REPO_ROOT / ".claude" / "code-to-doc-map.md",
+    _REPO_ROOT / ".claude" / "behavior-guidelines.md",
 ]
 
 # Inline markdown link. Url part stops at the first unescaped ')'.

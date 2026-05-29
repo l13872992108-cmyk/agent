@@ -34,6 +34,12 @@ _MD_SCAN_ROOTS = [
     _REPO_ROOT / "CLAUDE.md",
     _REPO_ROOT / "README.md",
     _REPO_ROOT / "CONTEXT-MAP.md",
+    # Sections of CLAUDE.md were moved out to .claude/ for cohesion (prompt
+    # inventory, code→doc map). Scan those too so @-path refs added there
+    # don't silently rot.
+    _REPO_ROOT / ".claude" / "prompt-inventory.md",
+    _REPO_ROOT / ".claude" / "code-to-doc-map.md",
+    _REPO_ROOT / ".claude" / "behavior-guidelines.md",
 ]
 
 _ATPATH_RE = re.compile(

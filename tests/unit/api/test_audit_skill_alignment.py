@@ -8,7 +8,7 @@ layers by their *exact constant + module* (e.g. ``config._TOOL_DISPATCH_POLICY``
 the skill silently drifts and starts giving authors wrong advice. This test
 turns that drift into a CI failure instead.
 
-See `CLAUDE.md` 代码文件 → 文档映射表 (config.py / csip.py / skills row).
+See `.claude/code-to-doc-map.md` 代码文件 → 文档映射表 (config.py / csip.py / skills row).
 """
 
 from __future__ import annotations

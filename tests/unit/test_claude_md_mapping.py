@@ -1,5 +1,5 @@
-"""Mechanically verify the CLAUDE.md "代码文件 → 文档映射表" left column
-still points to real files.
+"""Mechanically verify the ".claude/code-to-doc-map.md" "代码文件 → 文档映射表"
+left column still points to real files.
 
 P1.3 文档 CI 三件套之三. The mapping table is the canonical
 "if you change this file, also update these docs" registry — hand-
@@ -21,6 +21,10 @@ parser walks anchor's parent chain looking for the first existing
 
 Wildcards (``src/api/routes/*.py``) are resolved via ``Path.glob``. A
 wildcard with zero matches is reported as drift.
+
+The table used to live in CLAUDE.md but was moved out to keep the main
+file focused on per-edit invariants; see CLAUDE.md "规范类索引" section
+for the index pointer.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from pathlib import Path
 from typing import Optional
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-_CLAUDE_MD = _REPO_ROOT / "CLAUDE.md"
+_MAPPING_FILE = _REPO_ROOT / ".claude" / "code-to-doc-map.md"
 
 _PATH_EXT_RE = re.compile(
     r"\.(py|md|toml|yaml|yml|sh|sql|conf|cfg|json)$"
@@ -83,7 +87,7 @@ def _absolute_exists(segment: str) -> bool:
 
 
 def test_claude_md_code_mapping_paths_exist() -> None:
-    text = _CLAUDE_MD.read_text(encoding="utf-8")
+    text = _MAPPING_FILE.read_text(encoding="utf-8")
     broken: list[str] = []
     saw_any_row = False
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -112,12 +116,13 @@ def test_claude_md_code_mapping_paths_exist() -> None:
                         f"or any of its parents"
                     )
     assert saw_any_row, (
-        "CLAUDE.md '代码文件 → 文档映射表' produced zero recognisable rows — "
-        "did the table format change? Row heuristic is `| \\`src/...`. "
-        "Update the row detector or rename this test if the table moved."
+        ".claude/code-to-doc-map.md '代码文件 → 文档映射表' produced zero "
+        "recognisable rows — did the table format change? Row heuristic is "
+        "`| \\`src/...`. Update the row detector or rename this test if the "
+        "table moved."
     )
     if broken:
         raise AssertionError(
-            f"CLAUDE.md mapping table has {len(broken)} stale row(s):\n  "
-            + "\n  ".join(broken)
+            f".claude/code-to-doc-map.md mapping table has {len(broken)} "
+            f"stale row(s):\n  " + "\n  ".join(broken)
         )

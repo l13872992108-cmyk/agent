@@ -7,7 +7,7 @@ and matching `</name>` closing. This test enforces that convention so
 drift (asymmetric tag names, missing close, accidental orphan tags) is
 caught at CI rather than discovered via degraded model behavior.
 
-See `CLAUDE.md ### Prompt 段落 tag schema` for the full convention.
+See `.claude/prompt-inventory.md` "Prompt 段落 tag schema" section for the full convention.
 
 Why count tags instead of running `xml.etree.ElementTree.fromstring`:
 the bodies legitimately contain non-XML strings that look like tags

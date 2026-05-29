@@ -34,5 +34,5 @@ uv run pytest -m integration        # 需外部凭证
 
 - 架构 / 模块导航：@docs/ARCHITECTURE.md
 - API 对接：@docs/06.api-integration-guide.md
-- 改代码同步哪些文档：@CLAUDE.md "代码文件 → 文档映射表"
+- 改代码同步哪些文档：@.claude/code-to-doc-map.md
 - 三端 E2E + 日志 grep：@docs/94.debug.md

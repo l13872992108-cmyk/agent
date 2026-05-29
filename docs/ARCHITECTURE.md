@@ -233,7 +233,7 @@ GET /api/v1/sessions/<sid>/result      → 列出该 session 全部 resources
 | 安全（hook + 系统 prompt + 出口） | @src/security/guard.py + @src/config.py:_UNTRUSTED_DATA_ANCHOR | @docs/92.security.md（必读）+ @docs/DEPLOY-topology.md（L3 出口） |
 | 日志（结构化 + audit） | @src/_logging.py + @src/security/audit.py | @docs/93.logging.md |
 | CSIP（协议 + 解析 + prompt 注入） | @src/api/csip.py | @docs/02.csip-protocol.md |
-| Prompt 层（系统 / CSIP / 工具描述） | 见 @CLAUDE.md "Prompt 清单"（清单是 source of truth） | — |
+| Prompt 层（系统 / CSIP / 工具描述） | 见 @.claude/prompt-inventory.md（清单是 source of truth） | — |
 | 持久化（session / resource） | @src/api/sessions.py + @src/api/storage/registry.py | @docs/05.api-runtime-protocol.md §8 / §6 |
 | 并发控制（in-flight / 全局） | @src/api/inflight.py + @src/api/middleware.py:GlobalConcurrencyMiddleware | @docs/06.api-integration-guide.md §7.5 |
 | Pool 生命周期 | @src/api/runner/pool.py | 见模块 docstring + @src/api/app.py:_periodic_pool_evict |
@@ -244,7 +244,7 @@ GET /api/v1/sessions/<sid>/result      → 列出该 session 全部 resources
 
 ## 5. 改某层时同步改哪些文档
 
-权威映射在 @CLAUDE.md "代码文件 → 文档映射表"。一句话归纳：
+权威映射在 @.claude/code-to-doc-map.md。一句话归纳：
 
 - 改 **协议** → @docs/02 → @docs/05 → @docs/06
 - 改 **API 字段** → @src/api/models.py + @src/api/main.py + @docs/06 §6
@@ -252,7 +252,7 @@ GET /api/v1/sessions/<sid>/result      → 列出该 session 全部 resources
 - 改 **安全 hook / Bash 策略** → @docs/03 §7 + @docs/92
 - 改 **关键设计决策** → @docs/91.design-rationale.md（追加章节）+ cross-link 受影响协议文档
 
-新增 prompt 前必须过 @CLAUDE.md "Prompt 清单" 四道门槛。
+新增 prompt 前必须过 @.claude/prompt-inventory.md 四道门槛。
 
 ---
 
