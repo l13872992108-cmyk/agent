@@ -4,9 +4,9 @@ Multi-context repo. Skills read from `CONTEXT-MAP.md` at repo root to locate the
 
 ## Context Map
 
-- [Platform](platform.md) — core behavior, security hooks, skill execution
-- [Protocol](protocol.md) — CSIP spec, runtime API, resource model
-- [Operations](operations.md) — deploy, logging, debugging
+- [Platform](../context/platform.md) — core behavior, security hooks, skill execution
+- [Protocol](../context/protocol.md) — CSIP spec, runtime API, resource model
+- [Operations](../context/operations.md) — deploy, logging, debugging
 
 ## Consumer Rules
 

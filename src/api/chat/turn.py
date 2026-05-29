@@ -89,13 +89,14 @@ def _compute_retry_timeout(main_timeout: int) -> int:
     """Retry budget for the CSIP-marker re-emission turn.
 
     Scales with the project's main turn timeout so per-project overrides
-    (``DATAVIBE_REQUEST_TIMEOUT_SECONDS``) propagate to retries automatically.
-    Heavy turns can spend significant time in retry when the model continues
-    writing stage outputs instead of just appending the marker; a fixed 60 s
-    cap was empirically too tight for datavibe-class workloads.
+    (metadata.toml ``request_timeout_seconds``) propagate to retries
+    automatically. Heavy turns can spend significant time in retry when
+    the model continues writing stage outputs instead of just appending
+    the marker; a fixed 60 s cap was empirically too tight for long-turn
+    workloads (datavibe Stage 3.5/4/5 collapse).
 
-    - ``main_timeout=300`` (default)  → ``max(60, 75)`` = 75 s
-    - ``main_timeout=1800`` (datavibe) → ``max(60, 450)`` = 450 s
+    - ``main_timeout=300`` (default)         → ``max(60, 75)`` = 75 s
+    - ``main_timeout=1800`` (long-turn opt-in) → ``max(60, 450)`` = 450 s
     """
     return max(_RETRY_TIMEOUT_FLOOR_SECONDS, main_timeout // 4)
 

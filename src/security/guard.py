@@ -31,9 +31,8 @@ import ipaddress
 import json
 import os
 import re
-from functools import wraps
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 from .audit import get_audit_logger
@@ -55,54 +54,12 @@ from .constants import (
 _audit = get_audit_logger()
 
 
-# ---------------------------------------------------------------------------
-# Fail-closed / fail-soft wrappers
-#
-# A bug in a hook (KeyError on unexpected SDK input shape, regex catastrophic
-# backtracking, etc.) used to fail open — the tool call would proceed because
-# the SDK treated the hook crash as 'no decision'. These wrappers turn every
-# exception into a deterministic outcome:
-#
-# - blocking hooks → deny (security-critical hooks must never accidentally
-#   allow a tool when their logic broke)
-# - observation hooks → return {} (audit failure shouldn't kill production
-#   tool calls)
-# ---------------------------------------------------------------------------
-
-HookFn = Callable[[dict, str, Any], Awaitable[dict]]
-
-
-def _safe_blocking(name: str) -> Callable[[HookFn], HookFn]:
-    """Wrap a PreToolUse hook so any exception fails closed (deny + audit)."""
-    def decorator(impl: HookFn) -> HookFn:
-        @wraps(impl)
-        async def wrapper(input_data, tool_use_id, context):
-            try:
-                return await impl(input_data, tool_use_id, context)
-            except Exception as exc:
-                _audit.error("HOOK_FAILED hook=%s tool=%s error=%s",
-                             name, input_data.get("tool_name", ""), exc)
-                return _deny(
-                    input_data,
-                    "安全 hook 异常，按 fail-closed 拒绝。",
-                    f"hook {name} 发生异常: {type(exc).__name__}",
-                )
-        return wrapper
-    return decorator
-
-
-def _safe_observation(name: str) -> Callable[[HookFn], HookFn]:
-    """Wrap an observation hook so exceptions fail soft (log + return {})."""
-    def decorator(impl: HookFn) -> HookFn:
-        @wraps(impl)
-        async def wrapper(input_data, tool_use_id, context):
-            try:
-                return await impl(input_data, tool_use_id, context)
-            except Exception as exc:
-                _audit.error("HOOK_OBS_FAILED hook=%s error=%s", name, exc)
-                return {}
-        return wrapper
-    return decorator
+# Fail-closed / fail-soft wrappers live in ``_hook_wrappers`` so the audit
+# hooks (``audit.py``, ``execution_pattern.py``) can decorate themselves
+# without cycling back through ``guard.py``. The wrappers are re-exported
+# here so existing internal ``@_safe_blocking(...)`` / ``@_safe_observation(...)``
+# call sites continue to work unchanged.
+from ._hook_wrappers import HookFn, _deny, _safe_blocking, _safe_observation  # noqa: F401,E402
 
 
 # ---------------------------------------------------------------------------
@@ -646,16 +603,5 @@ def _format_bash_denial(violation: PolicyViolation) -> str:
     return " ".join(bits)
 
 
-def _deny(input_data: dict, system_message: str | None, reason: str) -> dict:
-    out: dict = {
-        "hookSpecificOutput": {
-            "hookEventName": input_data.get("hook_event_name"),
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        },
-    }
-    if system_message:
-        out["systemMessage"] = system_message
-    if "tool_name" in input_data and input_data.get("tool_name") == "Bash":
-        out["continue"] = False
-    return out
+# ``_deny`` is imported from ``._hook_wrappers`` (above) — same body, single
+# definition shared by ``_safe_blocking`` and every guard hook.

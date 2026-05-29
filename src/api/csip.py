@@ -46,6 +46,30 @@ class SkillNotInstalledError(Exception):
         super().__init__(self.user_message)
 
 
+class FrontmatterInvalidError(Exception):
+    """Raised when SKILL.md frontmatter is present but doesn't parse or
+    doesn't validate against the schema.
+
+    Two failure modes covered:
+
+    - YAML parse error / non-mapping body (frontmatter delimiters are
+      present but the content can't be a dict).
+    - Pydantic schema mismatch against :class:`SkillFrontmatter`.
+
+    Raising at session-start time prevents the platform from silently
+    treating a broken-but-CSIP-intending skill as ``unstructured`` (no
+    stages / markers / outputs). The runner converts this to
+    :class:`SkillNotInstalledError` at the client boundary so the user
+    sees a generic "Session bootstrap failed"; the specific reason stays
+    server-side in the audit log.
+    """
+
+    def __init__(self, skill_name: str, reason: str):
+        self.skill_name = skill_name
+        self.reason = reason
+        super().__init__(f"frontmatter invalid for {skill_name}: {reason}")
+
+
 # ---------------------------------------------------------------------------
 # Marker vocabulary (referenced by chat.py marker parser)
 # ---------------------------------------------------------------------------
@@ -83,8 +107,7 @@ GATE_STATUSES = frozenset({"waiting_for_confirmation", "waiting_for_choice"})
 # auto-injects a marker quick reference so the body stays free of
 # emission syntax.
 #
-# Three kinds cover every production gate observed in datavibe / radar /
-# agent-skill-demo:
+# Three kinds cover every production gate observed across in-tree skills:
 #
 # - ``confirm``       → status=waiting_for_confirmation, user_action=confirm
 # - ``choose``        → status=waiting_for_choice,       user_action=choose
@@ -132,8 +155,8 @@ class StageCatalog:
     # Drives ``declared_gate_for_stage`` which ``marker.parse_state`` uses
     # to backfill mid-stage ``gate_id`` (AI marker omits gate while
     # in_progress per the no-gate shape, but downstream auto-continue
-    # logic in datavibe-backend needs the declared-gate signal to refuse
-    # auto-continue on stages whose gate hasn't been reached yet).
+    # consumers need the declared-gate signal to refuse auto-continue on
+    # stages whose gate hasn't been reached yet).
     # Discovered 2026-05-16 §2 round 4 跑测 Run 10: stage 1 mid-
     # clarification triggered 5× auto-continue + workflow error because
     # AI emitted ``in_progress + gate=null`` per protocol while stage 1
@@ -155,9 +178,9 @@ class StageCatalog:
         """Return the gate_id declared for ``stage_id`` in SKILL.md, if any.
 
         Used by ``marker.parse_state`` to backfill ``gate_id`` on
-        ``in_progress`` markers so datavibe-backend's auto-continue
-        decision sees the right signal even when AI omits ``gate=`` per
-        the no-gate marker shape.
+        ``in_progress`` markers so downstream auto-continue consumers see
+        the right signal even when AI omits ``gate=`` per the no-gate
+        marker shape.
         """
         if not stage_id:
             return None
@@ -300,6 +323,34 @@ def _parse_frontmatter(content: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _parse_frontmatter_strict(content: str, skill_name: str) -> Optional[dict]:
+    """Strict variant of :func:`_parse_frontmatter` used by session-start.
+
+    Returns ``None`` when no ``---``-delimited frontmatter block is
+    present (treat as no-CSIP skill — legitimate single-shot case).
+    Raises :class:`FrontmatterInvalidError` when delimiters are present
+    but the body fails YAML parse or doesn't parse to a mapping; pydantic
+    schema validation is the caller's responsibility.
+
+    Differs from :func:`_parse_frontmatter` (which silently returns ``{}``
+    on YAML failure) by fail-loud — caller decides whether to swallow
+    (continued-chat path) or propagate (new-session path).
+    """
+    match = _FRONTMATTER_RE.match(content)
+    if not match:
+        return None
+    try:
+        parsed = yaml.safe_load(match.group(1))
+    except yaml.YAMLError as exc:
+        raise FrontmatterInvalidError(skill_name, f"YAML parse: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise FrontmatterInvalidError(
+            skill_name,
+            f"frontmatter parsed to non-mapping {type(parsed).__name__}",
+        )
+    return parsed
+
+
 def validate_skill_frontmatter(content: str) -> Optional[SkillFrontmatter]:
     """Validate SKILL.md frontmatter against the pydantic schema.
 
@@ -314,33 +365,6 @@ def validate_skill_frontmatter(content: str) -> Optional[SkillFrontmatter]:
     except ValidationError as exc:
         logger.error("[csip] frontmatter validation failed:\n%s", exc)
         return None
-
-
-def validate_all_skill_frontmatter(projects_root: Path) -> tuple[int, int]:
-    """Walk ``projects/*/.claude/skills/*/SKILL.md`` and validate each.
-
-    Returns ``(checked, error_count)``. Errors are logged but never raise —
-    invalid skills will skip CSIP behavior at runtime (existing fallback),
-    which is preferable to blocking startup over a single bad skill.
-    """
-    skill_files = list(projects_root.rglob(".claude/skills/*/SKILL.md"))
-    errors = 0
-    for path in skill_files:
-        try:
-            content = path.read_text(encoding="utf-8")
-        except OSError as exc:
-            logger.error("[csip] cannot read %s: %s", path, exc)
-            errors += 1
-            continue
-        if validate_skill_frontmatter(content) is None:
-            logger.error("[csip] invalid frontmatter in %s", path)
-            errors += 1
-    if skill_files:
-        logger.info(
-            "[csip] frontmatter validation: %d skills checked, %d invalid",
-            len(skill_files), errors,
-        )
-    return len(skill_files), errors
 
 
 def _extract_body(content: str) -> str:
@@ -663,12 +687,35 @@ class SkillPrompt:
 def _load_skill(
     skill_name: str, workspace_dir: str,
 ) -> Optional[tuple[str, list[dict], list[OutputSpec]]]:
+    """Read SKILL.md and parse stages / outputs from its frontmatter.
+
+    Returns ``None`` when the file itself is missing (let caller decide
+    whether to soft-fall or raise). Raises :class:`FrontmatterInvalidError`
+    when frontmatter delimiters are present but the content fails YAML
+    parse or :class:`SkillFrontmatter` schema validation — the platform
+    refuses to drive a skill whose declared CSIP block is broken, since
+    silent fall-back to ``unstructured`` masks the failure (no marker /
+    no outputs / no stage labels).
+    """
     skill_path = Path(workspace_dir) / ".claude" / "skills" / skill_name / "SKILL.md"
     if not skill_path.exists():
         logger.warning("[skill-missing] SKILL.md missing at %s", skill_path)
         return None
     content = skill_path.read_text(encoding="utf-8")
-    frontmatter = _parse_frontmatter(content)
+    frontmatter = _parse_frontmatter_strict(content, skill_name)
+    if frontmatter is None:
+        # No frontmatter delimiters — legitimate skill without CSIP block.
+        return content, [], []
+    try:
+        SkillFrontmatter.model_validate(frontmatter)
+    except ValidationError as exc:
+        logger.error(
+            "[skill-invalid-frontmatter] %s: schema failed with %d error(s)",
+            skill_name, len(exc.errors()),
+        )
+        raise FrontmatterInvalidError(
+            skill_name, "schema validation failed"
+        ) from exc
     stages = parse_skill_stages(frontmatter)
     outputs = parse_skill_outputs(frontmatter)
     return content, stages, outputs
@@ -697,7 +744,18 @@ def build_skill_prompt(skill_name: str, topic: str, workspace_dir: str) -> Skill
     structured branch so the LLM sees the declared deliverables alongside
     the stage list.
     """
-    loaded = _load_skill(skill_name, workspace_dir)
+    try:
+        loaded = _load_skill(skill_name, workspace_dir)
+    except FrontmatterInvalidError as exc:
+        # Hard gate at session start: invalid CSIP frontmatter must not
+        # silently degrade to unstructured. Surface as the existing
+        # user-safe SkillNotInstalledError (specific reason stays in the
+        # ``[skill-invalid-frontmatter]`` log line raised inside _load_skill).
+        logger.error(
+            "[skill-frontmatter-gate] refusing session start for skill=%s: %s",
+            skill_name, exc.reason,
+        )
+        raise SkillNotInstalledError(skill_name) from exc
     if loaded is None:
         raise SkillNotInstalledError(skill_name)
     content, stages, outputs = loaded
@@ -745,8 +803,22 @@ def load_catalog(skill_name: str, workspace_dir: str) -> StageCatalog:
     turn (start); continued turns inherit it via SDK resume but still need
     the catalog to translate marker ids back into labels and to drive
     manifest-based output collection at turn-done.
+
+    Continued-chat path stays fail-soft on invalid frontmatter: by this
+    point the session is already running, so the only realistic invalidation
+    mode is a mid-flight SKILL.md edit. Soft-fall to an empty catalog —
+    the marker parser already handles "no catalog" by falling back to id
+    strings, matching the existing missing-file behavior.
     """
-    loaded = _load_skill(skill_name, workspace_dir)
+    try:
+        loaded = _load_skill(skill_name, workspace_dir)
+    except FrontmatterInvalidError as exc:
+        logger.warning(
+            "[skill-frontmatter-degrade] continued-chat sees invalid "
+            "frontmatter for skill=%s (%s); empty catalog",
+            skill_name, exc.reason,
+        )
+        return _empty_catalog()
     if loaded is None:
         return _empty_catalog()
     _, stages, outputs = loaded

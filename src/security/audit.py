@@ -1,7 +1,9 @@
 """Audit log + non-blocking PostToolUse / Stop hooks.
 
 The audit logger rotates daily at midnight; retention is configurable via
-``AUDIT_LOG_BACKUP_DAYS`` (default 365 days). Hook callbacks here are
+``AUDIT_LOG_BACKUP_DAYS`` (default 365 days). A size cap
+(``AUDIT_LOG_MAX_BYTES``, default 0 = disabled) acts as a fallback for
+single-day blowouts (red-team / load spikes). Hook callbacks here are
 observation-only; blocking decisions live in ``guard``.
 """
 
@@ -11,6 +13,8 @@ import logging
 import logging.handlers
 import os
 
+from _logging import TimedSizeRotatingFileHandler
+
 from .constants import PROJECT_ROOT
 
 # How many rotated audit files to keep. 365 days by default — long enough for
@@ -18,6 +22,13 @@ from .constants import PROJECT_ROOT
 # enough that the directory doesn't grow unbounded on long-running deployments.
 # Set ``AUDIT_LOG_BACKUP_DAYS=0`` to keep forever (legacy behaviour).
 _AUDIT_BACKUP_DAYS = int(os.getenv("AUDIT_LOG_BACKUP_DAYS", "365"))
+
+# Intraday size cap (bytes). Default 0 = disabled. Recommended production
+# value: 500 MiB or so — a normal day is well under 100 MiB; the cap
+# protects against a runaway INJECTION_REJECTED loop or a misbehaving
+# hook filling the disk before midnight rotation arrives. Set via env to
+# avoid a code change for each deploy-specific value.
+_AUDIT_MAX_BYTES = max(0, int(os.getenv("AUDIT_LOG_MAX_BYTES", "0")))
 
 # ---------------------------------------------------------------------------
 # Logger
@@ -30,21 +41,26 @@ _audit = logging.getLogger("audit")
 
 
 def init_audit_logging() -> None:
-    """Configure audit logging with per-day rotation. Idempotent.
+    """Configure audit logging with per-day rotation + optional size cap.
+    Idempotent.
 
     The audit logger is intentionally **isolated** from application logging
     (``propagate=False``) so security events stay in a tamper-evident sink
     that is reviewed separately. Format is minimal and stable so log
-    aggregation / forensic tooling can rely on it.
+    aggregation / forensic tooling can rely on it. ``AUDIT_LOG_MAX_BYTES``
+    (default 0 = disabled) bounds the live-day file size for runaway
+    protection; when 0 the handler is a no-op extension of
+    :class:`TimedRotatingFileHandler`.
     """
     if _audit.handlers:
         return
-    handler = logging.handlers.TimedRotatingFileHandler(
+    handler = TimedSizeRotatingFileHandler(
         _AUDIT_LOG_DIR / "agent_audit.log",
         when="midnight",
         interval=1,
         backupCount=_AUDIT_BACKUP_DAYS,
         encoding="utf-8",
+        max_bytes=_AUDIT_MAX_BYTES,
     )
     handler.suffix = "%Y-%m-%d"
     handler.setFormatter(
@@ -67,56 +83,55 @@ def get_audit_logger() -> logging.Logger:
 # PostToolUse / Stop hooks — observation only
 # ---------------------------------------------------------------------------
 
+# ``_safe_observation`` converts unhandled exceptions inside each hook into a
+# ``HOOK_OBS_FAILED hook=<name>`` audit row + empty return, matching the
+# fail-soft contract (audit failure must never block a tool call). The
+# wrappers live in ``_hook_wrappers`` rather than ``guard`` so this module
+# can decorate without creating a guard ↔ audit import cycle.
+from ._hook_wrappers import _safe_observation  # noqa: E402
+
+
+@_safe_observation("hook_audit_pre_tool")
 async def hook_audit_pre_tool(input_data, tool_use_id, context):
-    try:
-        tool_name = input_data.get("tool_name", "unknown")
-        # Lazy import: ``sanitize`` already imports this module's
-        # ``get_audit_logger``, so importing at module top would create a
-        # circular dependency. Hook fires per tool call (low frequency
-        # vs file IO) so the import overhead is negligible after first call.
-        from .sanitize import sanitize_text
-        summary = {
-            k: sanitize_text(str(v))[:120]
-            for k, v in input_data.get("tool_input", {}).items()
-        }
-        _audit.info("PRE  tool=%s input=%s", tool_name, summary)
-    except Exception as exc:
-        # Audit failure must never block a tool call — fail soft.
-        _audit.error("HOOK_OBS_FAILED hook=hook_audit_pre_tool error=%s", exc)
+    tool_name = input_data.get("tool_name", "unknown")
+    # Lazy import: ``sanitize`` already imports this module's
+    # ``get_audit_logger``, so importing at module top would create a
+    # circular dependency. Hook fires per tool call (low frequency
+    # vs file IO) so the import overhead is negligible after first call.
+    from .sanitize import sanitize_text
+    summary = {
+        k: sanitize_text(str(v))[:120]
+        for k, v in input_data.get("tool_input", {}).items()
+    }
+    _audit.info("PRE  tool=%s input=%s", tool_name, summary)
     return {"async_": True}
 
 
+@_safe_observation("hook_audit_post_tool")
 async def hook_audit_post_tool(input_data, tool_use_id, context):
-    try:
-        _audit.info("POST tool=%s id=%s", input_data.get("tool_name", "unknown"), tool_use_id)
-    except Exception as exc:
-        _audit.error("HOOK_OBS_FAILED hook=hook_audit_post_tool error=%s", exc)
+    _audit.info("POST tool=%s id=%s", input_data.get("tool_name", "unknown"), tool_use_id)
     return {"async_": True}
 
 
+@_safe_observation("hook_log_tool_failure")
 async def hook_log_tool_failure(input_data, tool_use_id, context):
-    try:
-        _audit.error(
-            "FAIL tool=%s id=%s error=%s",
-            input_data.get("tool_name", "unknown"),
-            tool_use_id,
-            str(input_data.get("error", ""))[:200],
-        )
-    except Exception as exc:
-        _audit.error("HOOK_OBS_FAILED hook=hook_log_tool_failure error=%s", exc)
+    _audit.error(
+        "FAIL tool=%s id=%s error=%s",
+        input_data.get("tool_name", "unknown"),
+        tool_use_id,
+        str(input_data.get("error", ""))[:200],
+    )
     return {}
 
 
+@_safe_observation("hook_session_stop")
 async def hook_session_stop(input_data, tool_use_id, context):
-    try:
-        _audit.info("STOP reason=%s", input_data.get("stop_reason", "unknown"))
-        # Flush any pending per-stage execution counters so a session that
-        # ends mid-stage still emits its final STAGE_EXECUTION_PATTERN row.
-        # Lazy import: ``execution_pattern`` imports ``get_audit_logger``
-        # from this module, so a top-level import would loop.
-        from _logging import current_session
-        from .execution_pattern import finalize_session_execution
-        finalize_session_execution(current_session())
-    except Exception as exc:
-        _audit.error("HOOK_OBS_FAILED hook=hook_session_stop error=%s", exc)
+    _audit.info("STOP reason=%s", input_data.get("stop_reason", "unknown"))
+    # Flush any pending per-stage execution counters so a session that
+    # ends mid-stage still emits its final STAGE_EXECUTION_PATTERN row.
+    # Lazy import: ``execution_pattern`` imports ``get_audit_logger``
+    # from this module, so a top-level import would loop.
+    from _logging import current_session
+    from .execution_pattern import finalize_session_execution
+    finalize_session_execution(current_session())
     return {}

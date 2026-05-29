@@ -28,6 +28,7 @@ from threading import Lock
 from typing import Optional
 
 from .audit import get_audit_logger
+from ._hook_wrappers import _safe_observation
 
 # Tool name classification. ``Agent`` is Claude Code's subagent dispatch tool
 # (renamed from ``Task`` in 2025); both are matched so a future tool-name flip
@@ -65,34 +66,31 @@ def _emit_pattern(session_id: str, stage_id: str, stats: dict[str, int]) -> None
     )
 
 
+@_safe_observation("hook_track_execution")
 async def hook_track_execution(input_data, tool_use_id, context):
     """PostToolUse: increment per-(session, stage, category) counters.
 
-    ``async_=True`` so audit accounting can never delay the SDK loop. Errors
-    are absorbed via the standard HOOK_OBS_FAILED line — losing some counts
-    is strictly better than blocking a tool call.
+    ``async_=True`` so audit accounting can never delay the SDK loop. The
+    ``_safe_observation`` wrapper translates any unhandled exception into a
+    ``HOOK_OBS_FAILED hook=hook_track_execution`` audit line — losing some
+    counts is strictly better than blocking a tool call.
     """
-    try:
-        tool_name = input_data.get("tool_name", "")
-        category = _classify(tool_name)
-        if category is None:
-            return {"async_": True}
-        # Lazy import: this module is imported by ``security/__init__.py``
-        # which is imported by ``config.py`` which is imported very early;
-        # ``_logging`` is independent but the lazy form mirrors the pattern
-        # already used in ``audit.py`` so the import graph stays uniform.
-        from _logging import current_session
-        session_id = current_session()
-        stage_id = _current_stage_id.get()
-        if session_id in ("", "-") or not stage_id:
-            return {"async_": True}
-        with _lock:
-            stage_bucket = _session_counters.setdefault(session_id, {}).setdefault(stage_id, {})
-            stage_bucket[category] = stage_bucket.get(category, 0) + 1
-    except Exception as exc:
-        get_audit_logger().error(
-            "HOOK_OBS_FAILED hook=hook_track_execution error=%s", exc,
-        )
+    tool_name = input_data.get("tool_name", "")
+    category = _classify(tool_name)
+    if category is None:
+        return {"async_": True}
+    # Lazy import: this module is imported by ``security/__init__.py``
+    # which is imported by ``config.py`` which is imported very early;
+    # ``_logging`` is independent but the lazy form mirrors the pattern
+    # already used in ``audit.py`` so the import graph stays uniform.
+    from _logging import current_session
+    session_id = current_session()
+    stage_id = _current_stage_id.get()
+    if session_id in ("", "-") or not stage_id:
+        return {"async_": True}
+    with _lock:
+        stage_bucket = _session_counters.setdefault(session_id, {}).setdefault(stage_id, {})
+        stage_bucket[category] = stage_bucket.get(category, 0) + 1
     return {"async_": True}
 
 

@@ -113,20 +113,6 @@ class UpstreamOptionError(ValueError):
 
 
 _DEFAULT_REQUEST_TIMEOUT_SECONDS = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "1800"))
-# Kept alongside the default for env-level override divergence (operators
-# can set ``DATAVIBE_REQUEST_TIMEOUT_SECONDS`` separately from the global
-# default). At repo defaults both resolve to 1800s — datavibe Stage 3.5 /
-# 4 / 5 sometimes collapse into one ~19-min SDK turn, and giving the same
-# headroom to other skills costs nothing since the wait_for is an *idle*
-# ceiling (applied only when nothing is running).
-_DATAVIBE_REQUEST_TIMEOUT_SECONDS = int(
-    os.getenv("DATAVIBE_REQUEST_TIMEOUT_SECONDS", "1800")
-)
-# Projects routed through ``_DATAVIBE_REQUEST_TIMEOUT_SECONDS`` instead of
-# ``_DEFAULT_REQUEST_TIMEOUT_SECONDS``. Distinction is dormant at repo
-# defaults (both 1800s) but kept so an env-side override can still
-# differentiate datavibe from everyone else without code change.
-_LONG_TIMEOUT_PROJECTS: frozenset[str] = frozenset({"datavibe", "datavibe_v2"})
 # SDK turn cap per session — accumulates across /chat and /continue (resume
 # does NOT reset the counter). 150 fits long datavibe-style workflows where
 # the orchestrator fans out to multiple downstream skills; bump via env if
@@ -495,12 +481,12 @@ def _build_system_prompt() -> SystemPromptPreset:
 def get_request_timeout(project_name: Optional[str] = None) -> int:
     # Per-project ``request_timeout_seconds`` in metadata.toml wins — e.g. the
     # ``pptx`` project's node-driven generation legitimately runs ~20 min, which
-    # leaves thin headroom under the 30-min default.
+    # leaves thin headroom under the 30-min default. Projects with consistently
+    # long single turns (datavibe Stage 3.5/4/5 collapse, etc.) declare the
+    # same field explicitly rather than relying on a hardcoded platform set.
     override = _read_project_int_field(project_name, "request_timeout_seconds")
     if override is not None:
         return override
-    if project_name in _LONG_TIMEOUT_PROJECTS:
-        return _DATAVIBE_REQUEST_TIMEOUT_SECONDS
     return _DEFAULT_REQUEST_TIMEOUT_SECONDS
 
 

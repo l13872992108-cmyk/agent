@@ -129,7 +129,7 @@ ANTHROPIC_BASE_URL=https://api.minimaxi.com/anthropic/
 # （工具名 `mcp__online__search`，见 src/mcp_servers/online_search.py）
 DASHSCOPE_API_KEY=your-dashscope-api-key
 # ONLINE_SEARCH_DEBUG=1            # 可选，开启请求/响应详细日志
-# ONLINE_SEARCH_BING_FALLBACK=true # 可选，DashScope 报错时降级走 Bing
+# ONLINE_SEARCH_BING_FALLBACK=true # 可选，DashScope 报错时降级走 Bing；仅本地 dev / 应急 triage（默认 false，生产 squid 故意不放白名单，详见 docs/DEPLOY.md §1.1）
 
 # YS 基础知识库 MCP（src/mcp_servers/knowledge_qa.py）—— 项目通过 metadata.toml 的 mcp_servers 字段 opt-in
 YSINSIGHT_KNOWLEDGE_QA_URL=https://kb.example.com

@@ -26,6 +26,11 @@ skills = [
     "skills/workflow/datavibe",
 ]
 mcp_servers = ["online", "knowledge_qa"]
+# datavibe Stage 3.5 / 4 / 5 occasionally collapse into one ~19-min SDK turn;
+# declare the long timeout explicitly here instead of relying on a hardcoded
+# platform-side allow-set, so adding/renaming projects doesn't require a code
+# change.
+request_timeout_seconds = 1800
 
 [project.datavibe_v2]
 name = "datavibe_v2"
@@ -45,6 +50,8 @@ skills = [
     "skills/workflow/datavibe-workshop-product",
 ]
 mcp_servers = ["online", "knowledge_qa"]
+# Same long-turn rationale as [project.datavibe] above.
+request_timeout_seconds = 1800
 
 [project.realestate]
 name = "realestate"

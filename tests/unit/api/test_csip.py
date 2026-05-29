@@ -428,34 +428,6 @@ csip:
     assert fm is not None
 
 
-def test_validate_all_skill_frontmatter_walks_projects(tmp_path):
-    """Walks ``projects/*/.claude/skills/*/SKILL.md`` and tallies invalid files."""
-    projects = tmp_path / "projects"
-    # Valid skill
-    good = projects / "p1" / ".claude" / "skills" / "good-skill"
-    good.mkdir(parents=True)
-    (good / "SKILL.md").write_text(
-        "---\nname: good\ndescription: ok\n---\nbody",
-        encoding="utf-8",
-    )
-    # Invalid skill (no name)
-    bad = projects / "p1" / ".claude" / "skills" / "bad-skill"
-    bad.mkdir(parents=True)
-    (bad / "SKILL.md").write_text(
-        "---\ndescription: missing name\n---\nbody",
-        encoding="utf-8",
-    )
-
-    checked, errors = csip.validate_all_skill_frontmatter(projects)
-    assert checked == 2
-    assert errors == 1
-
-
-def test_validate_all_skill_frontmatter_handles_empty_tree(tmp_path):
-    checked, errors = csip.validate_all_skill_frontmatter(tmp_path / "nonexistent")
-    assert (checked, errors) == (0, 0)
-
-
 # ---------------------------------------------------------------------------
 # OutputSpec — basename validation, type alias
 # ---------------------------------------------------------------------------

@@ -91,7 +91,11 @@
 |------|------|------|
 | Runner 门面 | @src/api/runner/__init__.py | re-export `run_skill` / `chat` / `interrupt_turn` / async wrappers |
 | 批式执行 | @src/api/runner/batch.py | `run_skill` / `chat` / `_run_turn`：drain 一个 SDK turn → 返回 `_TurnFrame` |
-| SSE 流式 | @src/api/runner/stream.py | `_stream_producer`：心跳 + tool_progress + 实时 token；无订阅者 watchdog |
+| SSE 流式 | @src/api/runner/stream.py | facade：`_stream_producer`（续话）/ `_run_skill_stream_producer`（新建 session）两条 producer 主流程；helper 拆为四个兄弟模块（见下）|
+| ↳ 终态分类 | @src/api/runner/stream_classify.py | `_classify_terminal_reason`：marker → `workflow_complete` / `awaiting_gate` / `awaiting_user` / `auto_continuing` / `invalid_marker` / `ambiguous` |
+| ↳ 后台 lifecycle | @src/api/runner/stream_lifecycle.py | `_heartbeat_emitter`（idle quiet-window 心跳）+ `_no_subscriber_watchdog`（全断 grace 后 interrupt） |
+| ↳ 终态 publish | @src/api/runner/stream_publish.py | `_publish_done_trailers` / `_publish_resources_mid_turn` / `_publish_terminal_error`：warnings + summary + error 三类终端帧 |
+| ↳ 客户端 + drive | @src/api/runner/stream_drive.py | `_acquire_stream_client`（pool hit/miss）+ `_is_orphan_resume_error`（orphan sdk_session_id 自愈）+ `_drive_stream_turn`（drain SDK turn + CSIP 一次 retry） |
 | Client Pool | @src/api/runner/pool.py | 同 `session_id` 命中复用子进程；`_in_use` 避免长 turn 被扫除 |
 | Workspace | @src/api/runner/workspace.py | 软链 + 副本策略，受 hook 校验保护 |
 | In-flight 注册表 | @src/api/inflight.py | per-session 单 turn 并发控制（attach / 409） |
@@ -118,7 +122,7 @@ CSIP 规范本身见 @docs/02.csip-protocol.md，运行时映射见 @docs/05.api
 |------|------|------|
 | 配置工厂 | @src/config.py | `ClaudeAgentOptions` 拼装；模型解析；hook registry 校验；`_UNTRUSTED_DATA_ANCHOR` + `_TOOL_DISPATCH_POLICY` 系统 prompt |
 | 路径常量 | @src/paths.py | `REPO_ROOT` 单一来源 |
-| 路径黑名单 | @src/constants.py | 配合 security 用 |
+| 路径黑名单 | @src/security/constants.py | 配合 security 用 |
 | 安全 hook | @src/security/guard.py | 阻断/观察类 hook 集合（SSRF / Bash / Write / 敏感文件 / 注入检测 / 工具响应扫描） |
 | Bash 策略 | @src/security/bash_policy.py | `bashlex` 解析 + 白/黑名单 + workspace 包含校验 |
 | 输出清洗 | @src/security/sanitize.py + @src/security/streaming_sanitizer.py | 路径 / 内部 tool 名 红线化；流式版本带状态机 |

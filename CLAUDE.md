@@ -192,7 +192,7 @@ Multi-context repo — see `CONTEXT-MAP.md` at repo root. Skills read from three
 | `src/api/sessions.py` / `src/api/_db.py` | `docs/05.api-runtime-protocol.md`（§8 Session 生命周期、§12.2 清理） | session 存储逻辑；TTL 策略；SQLite schema |
 | `src/api/storage/registry.py` / `storage/scanner.py` / `storage/media.py` / `storage/cleanup.py` / `src/api/routes/resources.py` | `docs/05.api-runtime-protocol.md`（§6 资源注册、§12.2 清理策略）、`docs/03.skill-execution-protocol.md`（§7.6 manifest 采集） | manifest 采集 / 格式校验；registry 持久化；media_type 推断；RESULTS_DIR 清理 |
 | `src/config.py` | `docs/03.skill-execution-protocol.md`（§7.1 白名单 / §4.2 模型解析） | 工具白名单变化；MCP server 挂载变化；模型解析优先级变化；注入层常量（`_UNTRUSTED_DATA_ANCHOR` / `_TOOL_DISPATCH_POLICY`）改名 → 同步 `skills/ysinsight-conversation-skill-audit/SKILL.md`（`test_audit_skill_alignment.py` 兜底） |
-| `src/constants.py` | 源码 docstring（路径安全策略不再单独成文） | 路径安全策略变化 |
+| `src/security/constants.py` | 源码 docstring（路径安全策略不再单独成文） | 路径安全策略变化 |
 | `src/security/guard.py` / `src/security/bash_policy.py` / `src/security/constants.py` / `src/security/sanitize.py` | `docs/03.skill-execution-protocol.md`（§7.1 工具白名单 + §7.2 hook 列表 + §7.3 失败语义） | 新增 hook；可执行白名单/黑名单变化；workspace 校验逻辑变化；sanitize 前缀变化 |
 | `src/security/upstream_errors.py` | `docs/92.security.md`（§3.4 模型输出层）+ `docs/93.logging.md`（`UPSTREAM_ERROR_CLASSIFIED` 行） | squid / 网络层签名集变化；user-safe 文案变化；新增上游错误类别 |
 | `src/security/execution_pattern.py` | `docs/92.security.md`（§3.6 审计层 `STAGE_EXECUTION_PATTERN` 行）+ `docs/93.logging.md`（fan-out 漂移核查段） | 新增追踪类别；stage 切换语义变化；audit 行格式变化 |

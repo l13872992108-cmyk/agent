@@ -327,16 +327,6 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         log.warning("[startup] project regeneration failed: %s", exc)
 
-    # Validate every SKILL.md frontmatter against the pydantic schema. Errors
-    # are logged but don't block startup — the runtime fallback handles
-    # missing csip.stages by treating the skill as unstructured.
-    try:
-        from .csip import validate_all_skill_frontmatter
-        from paths import REPO_ROOT
-        validate_all_skill_frontmatter(REPO_ROOT / "projects")
-    except Exception as exc:
-        log.warning("[startup] skill frontmatter validation failed: %s", exc)
-
     # Register every active skill's dir basename as an output-redaction token,
     # so the model can never surface an internal skill identifier (e.g.
     # "single-site-positioning-workflow") to the user — it is rewritten to

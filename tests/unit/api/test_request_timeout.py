@@ -1,9 +1,13 @@
-"""``get_request_timeout`` membership test.
+"""``get_request_timeout`` default-path coverage.
 
-Pin both ``datavibe`` and ``datavibe_v2`` to the long timeout. The
-literal ``== "datavibe"`` check that preceded the explicit set
-collapsed ``datavibe_v2`` to the 300s default and surfaced as
-``stream_failed`` after KB queries of ~5 min — see config.py.
+Long-timeout projects (datavibe, datavibe_v2, pptx, ...) declare
+``request_timeout_seconds`` in metadata.toml; that override path is
+exercised by ``test_per_project_overrides.py``. This file pins the
+*absence* path: arbitrary project names + None / "" still fall through
+to ``_DEFAULT_REQUEST_TIMEOUT_SECONDS``. Without it, a refactor that
+accidentally short-circuits the default branch (or reintroduces a
+hardcoded project allow-set) goes unnoticed until a non-allow-listed
+project quietly inherits the wrong ceiling.
 """
 
 from __future__ import annotations
@@ -11,15 +15,9 @@ from __future__ import annotations
 import pytest
 
 from config import (
-    _DATAVIBE_REQUEST_TIMEOUT_SECONDS,
     _DEFAULT_REQUEST_TIMEOUT_SECONDS,
     get_request_timeout,
 )
-
-
-@pytest.mark.parametrize("project", ["datavibe", "datavibe_v2"])
-def test_long_timeout_projects_get_extended_timeout(project):
-    assert get_request_timeout(project) == _DATAVIBE_REQUEST_TIMEOUT_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -28,11 +26,13 @@ def test_long_timeout_projects_get_extended_timeout(project):
         None,
         "",
         "agent-skill-demo",
-        # Naming-convention false positives must NOT inherit the long
-        # timeout — membership is an explicit set, not a prefix match.
+        # A project name that would have matched a naive prefix check
+        # against historically-special "datavibe*" names must still get
+        # the default — the platform must not hardcode project-name
+        # heuristics here. Per-project tuning belongs in metadata.toml.
         "datavibe-research-experimental",
         "datavibe_v3_experimental",
     ],
 )
-def test_other_projects_get_default_timeout(project):
+def test_projects_without_override_get_default_timeout(project):
     assert get_request_timeout(project) == _DEFAULT_REQUEST_TIMEOUT_SECONDS
