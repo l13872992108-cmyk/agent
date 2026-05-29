@@ -141,6 +141,8 @@ CSIP 规范本身见 @docs/02.csip-protocol.md，运行时映射见 @docs/05.api
 |------|------|------|
 | Online search | @src/mcp_servers/online_search.py | 配置 `DASHSCOPE_API_KEY` 时禁用原生 WebSearch/WebFetch，挂载阿里云百炼代理（工具名 `mcp__online__search`） |
 | Knowledge QA | @src/mcp_servers/knowledge_qa.py | YS 基础知识库 MCP；项目通过 `metadata.toml` 的 `mcp_servers` opt-in |
+| Amap | @src/mcp_servers/amap.py | 高德 Web Service 代理（通勤路径规划 / 逆地理，工具名 `mcp__amap__*`）；`AMAP_WEBSERVICE_KEY` + `metadata.toml` opt-in 双重门控；key 永不进 skill 沙箱（realestate Step 1 在用） |
+| CSIP state | @src/mcp_servers/csip_state.py | `mcp__platform__report_state` 辅助通道（AUXILIARY / audit-only，**非主通道**，见 @docs/91.design-rationale.md §15）；不受 env / opt-in 门控，每个 CSIP skill 都需要，`config._build_options` 无条件挂载 |
 
 挂载 / 注册流程见 @docs/03.skill-execution-protocol.md §8.1。
 

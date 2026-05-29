@@ -770,7 +770,13 @@ def _load_skill(
     return content, stages, outputs
 
 
-def build_skill_prompt(skill_name: str, topic: str, workspace_dir: str) -> SkillPrompt:
+def build_skill_prompt(
+    skill_name: str,
+    topic: str,
+    workspace_dir: str,
+    *,
+    session_id: Optional[str] = None,
+) -> SkillPrompt:
     """Read SKILL.md from workspace, build manifest-prefixed prompt + label catalog.
 
     Three branches:
@@ -822,6 +828,10 @@ def build_skill_prompt(skill_name: str, topic: str, workspace_dir: str) -> Skill
         outputs_block=_format_outputs_block(outputs),
     )
     body = _extract_body(content)
+    # Plant the per-session canary tripwire at the top of the skill body so a
+    # verbatim dump of the skill content carries it out (see security/canary.py).
+    from security.canary import embed_canary
+    body = embed_canary(body, session_id or "-")
     prompt = f"{manifest}\n\n{body}\n\nUse the {skill_name} skill to: {topic}"
     return SkillPrompt(
         prompt=prompt,

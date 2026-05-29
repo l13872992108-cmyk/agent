@@ -1,15 +1,21 @@
-"""CSIP marker grammar — two parallel channels during Phase 1 migration.
+"""CSIP marker grammar — prose marker is the PRIMARY channel (locked).
 
-Phase 1 introduces ``mcp__platform__report_state`` as the *preferred* state
-channel; prose ``[STATE: ...]`` markers remain as fallback. Helpers here:
+❗ Channel priority is a platform invariant, not a tuning knob. See
+``docs/91.design-rationale.md`` §15: the Phase 1 experiment that made
+``mcp__platform__report_state`` the *preferred* channel was reverted after
+it produced boundary violations + spam loops. Do NOT re-invert callers to
+"try tool_use first" — that reintroduces the exact failure §15 documents.
 
-- :func:`parse_state_from_tool_use` — extract state from the turn's tool_use
-  blocks (preferred path).
 - :func:`parse_state_with_reason` / :func:`parse_state` — extract state from
-  the prose tail (legacy path, retained as fallback).
+  the prose ``[STATE: ...]`` tail. **PRIMARY channel**: callers scan this
+  first; a trailing marker is the model's natural ``stop_reason=end_turn``
+  signal (§15.2).
+- :func:`parse_state_from_tool_use` — extract state from the turn's tool_use
+  blocks. **AUXILIARY / audit-only fallback**: consulted only when prose
+  yields ``None``, so a model that committed state via the tool isn't lost.
+  The manifest does NOT promote this channel.
 
-Callers should try tool_use first and fall through to prose when tool_use
-yields ``None``. Both helpers are pure and side-effect-free for unit testing.
+Both helpers are pure and side-effect-free for unit testing.
 """
 
 from __future__ import annotations
@@ -85,11 +91,12 @@ def parse_state_from_tool_use(
 ) -> Tuple[Optional[dict], Optional[ParseReason]]:
     """Extract CSIP state from ``mcp__platform__report_state`` tool_use calls.
 
-    Walks the turn's tool_use blocks (typed ``ToolUseBlock`` from
-    ``claude_agent_sdk``) and returns the LAST ``report_state`` call's
-    args shaped into the same session_state dict ``parse_state`` produces.
-    "Last wins" matches the prose-marker rule (last [STATE: ...] in the
-    text wins) so semantics align across channels.
+    AUXILIARY / audit-only fallback — consulted ONLY after prose yields
+    ``None`` (see module docstring + §15). Walks the turn's tool_use blocks
+    (typed ``ToolUseBlock`` from ``claude_agent_sdk``) and returns the LAST
+    ``report_state`` call's args shaped into the same session_state dict
+    ``parse_state`` produces. "Last wins" matches the prose-marker rule
+    (last [STATE: ...] in the text wins) so semantics align across channels.
 
     Same return shape as :func:`parse_state_with_reason`:
 

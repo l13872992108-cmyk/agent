@@ -39,7 +39,8 @@ from __future__ import annotations
 import re
 from typing import Callable, Union
 
-from .audit import get_audit_logger
+from .audit import get_audit_logger, record_injection_review
+from .canary import find_canaries, redact_canaries
 from .constants import OUTPUT_PATTERNS, PROJECT_ROOT
 from .skill_registry import scrub_skill_text
 
@@ -348,6 +349,27 @@ def sanitize_text(text: str) -> str:
     """
     if not text:
         return text
+    # Canary tripwire FIRST — before any redaction rule can mangle the
+    # ``CSIP-CANARY-<hex>`` shape. Any hit means the model reproduced
+    # injected context verbatim = a definite leak (see canary.py / §16.3).
+    # Machine-readable count → audit log; raw output → injection_review sink
+    # (two-sink rule). Then redact so the token never reaches the user.
+    # Streaming calls this via StreamingSanitizer, whose 1024-char hold
+    # window reassembles a 28-char canary before the prefix is emitted, so
+    # detection works there too; only a token straddling the moving emit
+    # boundary at one feed is missed, and the leaked fragment is meaningless
+    # hex (the canary carries no sensitive content). Batch turns sanitize
+    # the full text in one pass.
+    leaked = find_canaries(text)
+    if leaked:
+        get_audit_logger().warning(
+            "CANARY_LEAK source=sanitize count=%d match_len=%d",
+            len(leaked), len(leaked[0]),
+        )
+        record_injection_review(
+            event="CANARY_LEAK", source="sanitize", raw=text,
+        )
+        text = redact_canaries(text)
     # Strip invisible control chars first — otherwise a zero-width space
     # inserted into a secret token ("sk-A​BCDE...") would split the regex
     # match and defeat the vendor-specific rules below. No legitimate

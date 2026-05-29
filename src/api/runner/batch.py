@@ -474,7 +474,9 @@ async def run_skill(
             "[upstream-resolved] upstream=%s model=%s",
             upstream or "-", getattr(options, "model", None) or "-",
         )
-        skill_prompt = csip.build_skill_prompt(skill_name, topic, str(workspace))
+        skill_prompt = csip.build_skill_prompt(
+            skill_name, topic, str(workspace), session_id=session_id,
+        )
         catalog = skill_prompt.catalog
         register_skill_content(session_id, skill_prompt.raw_content)
 
