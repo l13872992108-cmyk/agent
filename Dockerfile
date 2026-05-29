@@ -80,5 +80,9 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
 
-# Single-process uvicorn — sufficient for async LLM-bound workloads
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Single-process uvicorn — sufficient for async LLM-bound workloads.
+# --proxy-headers + --forwarded-allow-ips honors X-Forwarded-For from trusted
+# reverse proxies so rate limiting / audit logs see the real client IP. The
+# env var FORWARDED_ALLOW_IPS lets ops widen the trust list without rebuilding
+# the image; default 127.0.0.1 fits same-host nginx→uvicorn.
+CMD ["sh", "-c", "uvicorn api.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=${FORWARDED_ALLOW_IPS:-127.0.0.1}"]

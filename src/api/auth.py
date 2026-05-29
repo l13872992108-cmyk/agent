@@ -21,8 +21,25 @@ import secrets
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from _logging import get_logger
+from security import get_audit_logger
 
 logger = get_logger(__name__)
+_audit = get_audit_logger()
+
+
+def _scope_client_ip(scope: Scope) -> str:
+    """Read the client IP from the ASGI scope.
+
+    Auth middleware runs **outside** the FastAPI stack — RequestIDMiddleware
+    hasn't set the ``_client_ip`` contextvar yet, so we can't use
+    ``current_client_ip()``. We pull straight from ``scope["client"]``,
+    which uvicorn has already rewritten from ``X-Forwarded-For`` when the
+    peer is in ``forwarded_allow_ips``.
+    """
+    client = scope.get("client")
+    if client and isinstance(client, (tuple, list)) and len(client) >= 1:
+        return str(client[0])
+    return "-"
 
 
 # Paths that bypass auth — health checks must answer the load balancer
@@ -57,6 +74,8 @@ class BearerTokenMiddleware:
         headers = dict(scope.get("headers", []))
         auth_header = headers.get(b"authorization", b"").decode("latin-1")
 
+        client_ip = _scope_client_ip(scope)
+
         if not auth_header.lower().startswith("bearer "):
             # Distinguish ``missing`` (no Authorization header at all) from
             # ``bad_scheme`` (header present but not ``Bearer ...``) so an
@@ -64,7 +83,16 @@ class BearerTokenMiddleware:
             # ``Basic ...`` by mistake" without grepping the raw header.
             reason = "missing" if not auth_header else "bad_scheme"
             logger.warning(
-                "[auth-reject] reason=%s path=%s", reason, scope["path"],
+                "[auth-reject] reason=%s path=%s client_ip=%s",
+                reason, scope["path"], client_ip,
+            )
+            # Audit sink: AUTH_REJECT is security-relevant (credential probing
+            # / dictionary attacks show up here). Persisted with longer
+            # retention than the app log so an incident can be reconstructed
+            # weeks later.
+            _audit.warning(
+                "AUTH_REJECT reason=%s path=%s client_ip=%s",
+                reason, scope["path"], client_ip,
             )
             await self._send_error(send, 401, "Authorization header missing or invalid")
             return
@@ -75,7 +103,12 @@ class BearerTokenMiddleware:
         token = auth_header[len("bearer "):].strip()
         if not secrets.compare_digest(token, self._token):
             logger.warning(
-                "[auth-reject] reason=invalid_token path=%s", scope["path"],
+                "[auth-reject] reason=invalid_token path=%s client_ip=%s",
+                scope["path"], client_ip,
+            )
+            _audit.warning(
+                "AUTH_REJECT reason=invalid_token path=%s client_ip=%s",
+                scope["path"], client_ip,
             )
             await self._send_error(send, 401, "Invalid token")
             return

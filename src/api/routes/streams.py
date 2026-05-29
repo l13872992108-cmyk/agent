@@ -20,6 +20,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from slowapi import Limiter
 
+from security import get_audit_logger
+
 from .. import inflight, runner
 from .. import sessions as sessions_mod
 from ..chat.channel import EventChannel
@@ -27,9 +29,10 @@ from ..chat.sse import encode_event
 from ..models import ChatRequest, SkillRunRequest
 from ._responses import http_error
 
-from _logging import get_logger, set_session
+from _logging import current_client_ip, get_logger, set_session
 
 log = get_logger("api.routes.streams")
+_audit = get_audit_logger()
 
 
 def _flag(name: str) -> bool:
@@ -58,6 +61,10 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             session_id, prompt_fp, EventChannel,
         )
         if verdict == "conflict":
+            _audit.warning(
+                "INFLIGHT_CONFLICT path=/chat/stream session_id=%s client_ip=%s",
+                session_id, current_client_ip(),
+            )
             raise http_error(
                 request_id, 409,
                 "Session has an in-flight stream with a different prompt. "

@@ -393,6 +393,20 @@ Platform **强制单进程**——in-memory 状态（SDK pool / inflight registr
 | `TOOL_RUNTIME_CEILING_SECONDS` | `3600` | 单工具调用最长执行时长 |
 | `SESSION_TTL_HOURS` | `24` | session 过期；后台清理 |
 
+### 反代 / 真实客户端 IP
+
+平台用 `slowapi.get_remote_address` 做限流 key，它读 `request.client.host`——nginx 反代后这值永远是 nginx 自己的 IP，per-IP 限流退化为全局限流。修复靠 uvicorn 的 `--proxy-headers` + `--forwarded-allow-ips`：当请求 peer 在可信列表里时 uvicorn 自动用 `X-Forwarded-For` 改写 `scope["client"]`。
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | 可信反代 IP/CIDR；`*` 不要写（任意客户端可伪造 IP） |
+
+部署侧 checklist：
+
+- nginx 必须 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`（或者 `X-Real-IP $remote_addr;`，uvicorn 优先认 XFF）
+- nginx 和 uvicorn 不在同一台 → 把 nginx 的实际 IP 写进 `FORWARDED_ALLOW_IPS`
+- 容器化部署时 `FORWARDED_ALLOW_IPS` 的语义是"哪些 IP 我信"——nginx 容器在另一个 podman 网段就填那个网段的 IP，不是宿主机 IP
+
 ### 日志 / 审计
 
 | 变量 | 默认 | 说明 |

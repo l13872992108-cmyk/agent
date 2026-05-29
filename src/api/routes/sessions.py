@@ -8,7 +8,7 @@ import time
 from fastapi import FastAPI, Request
 from slowapi import Limiter
 
-from security import PromptInjectionError
+from security import PromptInjectionError, get_audit_logger
 
 from .. import inflight, runner, sessions as sessions_mod
 from ..models import (
@@ -21,8 +21,9 @@ from ..models import (
 )
 from ._responses import http_error, to_chat_response
 
-from _logging import get_logger, set_session
+from _logging import current_client_ip, get_logger, set_session
 log = get_logger("api.routes.sessions")
+_audit = get_audit_logger()
 
 
 def register(app: FastAPI, limiter: Limiter) -> None:
@@ -55,6 +56,10 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         log.info("[inflight-verdict] verdict=%s prompt_fp=%s", verdict, prompt_fp[:8])
         if verdict == "conflict":
             log.warning("[chat] in-flight conflict — different prompt for active session")
+            _audit.warning(
+                "INFLIGHT_CONFLICT path=/chat session_id=%s client_ip=%s",
+                session_id, current_client_ip(),
+            )
             raise http_error(
                 request_id, 409,
                 "Session has an in-flight turn with a different prompt. "
@@ -105,6 +110,10 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         log.info("[inflight-verdict] verdict=%s prompt_fp=%s", verdict, prompt_fp[:8])
         if verdict == "conflict":
             log.warning("[continue] in-flight conflict — different prompt for active session")
+            _audit.warning(
+                "INFLIGHT_CONFLICT path=/continue session_id=%s client_ip=%s",
+                session_id, current_client_ip(),
+            )
             raise http_error(
                 request_id, 409,
                 "Session has an in-flight turn with a different prompt. "

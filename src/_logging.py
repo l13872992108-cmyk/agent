@@ -59,6 +59,12 @@ from typing import Callable, Iterator, Optional
 
 _session_id: ContextVar[str] = ContextVar("session_id", default="-")
 _request_id: ContextVar[str] = ContextVar("request_id", default="-")
+# Real client IP after uvicorn's --proxy-headers rewrite. Set by
+# RequestIDMiddleware; "-" outside any request scope (CLI, background tasks).
+# Audit emissions inside a request boundary (e.g. INFLIGHT_CONFLICT) read this
+# for attack-trace correlation; auth.py reads ASGI scope directly because it
+# runs outside the FastAPI middleware stack where this var gets set.
+_client_ip: ContextVar[str] = ContextVar("client_ip", default="-")
 
 
 def set_session(session_id: str) -> None:
@@ -75,6 +81,10 @@ def current_session() -> str:
 
 def current_request() -> str:
     return _request_id.get()
+
+
+def current_client_ip() -> str:
+    return _client_ip.get()
 
 
 @contextmanager

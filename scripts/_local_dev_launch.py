@@ -26,4 +26,11 @@ sys.path.insert(0, str(repo_root / "src"))
 
 import uvicorn  # noqa: E402
 
-uvicorn.run("api.app:app", host="127.0.0.1", port=8000, log_level="info")
+uvicorn.run(
+    "api.app:app",
+    host="127.0.0.1",
+    port=8000,
+    log_level="info",
+    proxy_headers=True,
+    forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", "127.0.0.1"),
+)

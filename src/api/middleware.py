@@ -77,16 +77,23 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):
-        from _logging import _request_id  # local import: avoid module-load cycle
+        from _logging import _client_ip, _request_id  # local import: avoid module-load cycle
         request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
         request.state.request_id = request_id
         token = _request_id.set(request_id)
+        # uvicorn --proxy-headers rewrites scope["client"] from a trusted XFF
+        # before we get here, so request.client.host already reflects the real
+        # client IP when configured. Falls back to "-" so downstream audit
+        # emissions have a consistent placeholder.
+        client_ip = request.client.host if request.client else "-"
+        ip_token = _client_ip.set(client_ip)
         try:
             response: Response = await call_next(request)
             response.headers["X-Request-ID"] = request_id
             return response
         finally:
             _request_id.reset(token)
+            _client_ip.reset(ip_token)
 
 
 class BodySizeLimitMiddleware(BaseHTTPMiddleware):
