@@ -453,7 +453,7 @@ async def run_skill(
             "[run-skill-start] skill=%s project=%s topic_len=%d",
             skill_name, project_name, len(topic),
         )
-        check_prompt_injection(topic)
+        await check_prompt_injection(topic)
 
         workspace = ws.provision_workspace(session_id, project_name)
         options = csip.build_options(
@@ -544,7 +544,7 @@ async def chat(*, session_id: str, feedback: str) -> dict:
             done=False, status="unknown", model="-", upstream="-",
         )
         logger.info("[chat-start] feedback_len=%d", len(feedback))
-        check_prompt_injection(feedback)
+        await check_prompt_injection(feedback)
 
         meta = sessions.get(session_id)
         if meta is None:

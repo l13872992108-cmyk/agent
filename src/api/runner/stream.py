@@ -103,7 +103,7 @@ async def _stream_producer(
     upstream_for_summary: str = "-"
     model_for_summary: str = "-"
     try:
-        check_prompt_injection(feedback)
+        await check_prompt_injection(feedback)
         meta = sessions.get(session_id)
         if meta is None:
             raise ValueError(f"Session not found: {session_id}")
@@ -302,7 +302,7 @@ async def _run_skill_stream_producer(
     # bound), model only known after build_options succeeds.
     model_for_summary: str = "-"
     try:
-        check_prompt_injection(topic)
+        await check_prompt_injection(topic)
 
         workspace = ws.provision_workspace(session_id, project_name)
         options = csip.build_options(

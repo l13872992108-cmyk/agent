@@ -6,11 +6,13 @@ test code wants to monkey-patch internals.
 
 from .audit import (
     get_audit_logger,
+    get_review_logger,
     hook_audit_post_tool,
     hook_audit_pre_tool,
     hook_log_tool_failure,
     hook_session_stop,
     init_audit_logging,
+    record_injection_review,
 )
 from .execution_pattern import (
     finalize_session_execution,
@@ -59,6 +61,7 @@ __all__ = [
     "finalize_session_execution",
     "find_missing_kb_files",
     "get_audit_logger",
+    "get_review_logger",
     "hook_audit_post_tool",
     "hook_audit_pre_tool",
     "hook_block_ssrf",
@@ -68,6 +71,7 @@ __all__ = [
     "hook_session_stop",
     "hook_track_execution",
     "init_audit_logging",
+    "record_injection_review",
     "make_hook_bash_policy",
     "make_hook_protect_sensitive_files",
     "make_hook_protect_writes",
