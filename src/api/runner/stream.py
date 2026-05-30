@@ -132,9 +132,10 @@ async def _stream_producer(
         )
         skill_name = meta.get("skill_name") or ""
         _load_metrics.bind_session(session_id, skill_name, project_name=project_name or "-")
-        from _logging import set_project, set_skill
+        from _logging import set_project, set_skill, set_upstream
         set_skill(skill_name)
         set_project(project_name or "-")
+        set_upstream(upstream_for_summary)
         catalog = csip.load_catalog(skill_name, workspace)
         register_skill_content(
             session_id, csip.read_skill_raw(skill_name, workspace),
@@ -281,9 +282,10 @@ async def _run_skill_stream_producer(
     """Streaming counterpart of :func:`runner_batch.run_skill`."""
     set_session(session_id)
     _load_metrics.bind_session(session_id, skill_name, project_name=project_name or "-")
-    from _logging import set_project, set_skill
+    from _logging import set_project, set_skill, set_upstream
     set_skill(skill_name)
     set_project(project_name or "-")
+    set_upstream(upstream or "-")
     logger.info(
         "[stream-skill-start] skill=%s project=%s topic_len=%d",
         skill_name, project_name, len(topic),

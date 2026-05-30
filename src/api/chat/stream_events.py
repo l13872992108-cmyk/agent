@@ -58,7 +58,14 @@ from security import (
     scrub_csip_marker_for_thinking,
 )
 
-from _logging import current_project, current_session, current_skill, get_logger, set_model
+from _logging import (
+    current_project,
+    current_session,
+    current_skill,
+    current_upstream,
+    get_logger,
+    set_model,
+)
 from _load_metrics import bump_boundary_violation, bump_turn
 
 from _request_usage import record_llm_turn
@@ -546,7 +553,7 @@ async def stream_turn(
     get_audit_logger().info(
         "STATE_SOURCE source=%s status=%s retry=%s tool_reason=%s "
         "prose_also=%s tool_call_count=%d session=%s skill=%s project=%s "
-        "stage=%s gate=%s turn_num=%d model=%s stream=1",
+        "upstream=%s stage=%s gate=%s turn_num=%d model=%s stream=1",
         state_source,
         state.get("status", "none"),
         False,
@@ -554,6 +561,7 @@ async def stream_turn(
         str(bool(prose_also_stream)).lower(),
         tool_call_count,
         sid_for_aggr, current_skill(), current_project(),
+        current_upstream(),
         state.get("stage_id") or "-",
         state.get("gate_id") or "-",
         turn_num,

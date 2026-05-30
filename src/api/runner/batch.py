@@ -441,9 +441,10 @@ async def run_skill(
     # Stamp the request-scope ContextVars so every downstream audit
     # emission (STATE_SOURCE / STATE_TURN_BOUNDARY_VIOLATION / SESSION_SUMMARY)
     # carries skill + project without lookup overhead.
-    from _logging import set_project, set_skill
+    from _logging import set_project, set_skill, set_upstream
     set_skill(skill_name)
     set_project(project_name or "-")
+    set_upstream(upstream or "-")
     with request_timing_scope("run_skill", logger), \
             request_usage_scope(logger) as request_usage:
         # Pre-init [request-summary] extras so the line ALWAYS carries
@@ -581,9 +582,10 @@ async def chat(*, session_id: str, feedback: str) -> dict:
         _load_metrics.bind_session(session_id, skill_name, project_name=project_name or "-")
         # Same ContextVar stamp as run_skill so /chat continuation also
         # writes enriched audit rows.
-        from _logging import set_project, set_skill
+        from _logging import set_project, set_skill, set_upstream
         set_skill(skill_name)
         set_project(project_name or "-")
+        set_upstream(meta.get("upstream_label") or "-")
         catalog = csip.load_catalog(skill_name, workspace)
         # Refresh fingerprints in case the platform restarted between turns
         # (registry is in-memory). Idempotent for the warm path.

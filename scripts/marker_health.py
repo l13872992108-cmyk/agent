@@ -12,8 +12,15 @@ observability 止步于此（见用户偏好 early-stage-no-ops）。
 
     uv run scripts/marker_health.py                  # 默认扫 logs/agent_audit.log*
     uv run scripts/marker_health.py --by-skill       # 额外按 skill 分组
+    uv run scripts/marker_health.py --by-project     # 额外按 project 分组
+    uv run scripts/marker_health.py --by-upstream    # 额外按 upstream 分组（qwen vs 默认）
     uv run scripts/marker_health.py --by-day         # 额外按日期分组
     uv run scripts/marker_health.py logs/agent_audit.log.2026-05-28  # 指定文件
+
+非默认上游（qwen 经 litellm 代理）会让复杂 CSIP 工作流命中率下降；用
+``--by-upstream`` / ``--by-project`` 把被路由的项目（如 realestate→qwen）单独
+拎出来跟 §15.4 基线比。``upstream`` 字段是可靠判据——``model`` 在代理下读到的
+是声明的 Anthropic 名，区分不出实际上游。
 
 口径（对齐 §15.4，turn.py STATE_SOURCE emit 语义）：
 
@@ -161,6 +168,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     parser.add_argument("--by-skill", action="store_true", help="group by skill")
     parser.add_argument("--by-day", action="store_true", help="group by date")
+    parser.add_argument("--by-project", action="store_true", help="group by project")
+    # ``upstream`` is the reliable slice for non-default routing (qwen via the
+    # litellm proxy) — ``model`` reads the declared Anthropic name even when a
+    # third party served the turn. Use --by-project / --by-upstream to check a
+    # routed project against the §15.4 baseline; --by-model stays advisory.
+    parser.add_argument("--by-upstream", action="store_true", help="group by upstream label")
+    parser.add_argument("--by-model", action="store_true", help="group by model (advisory; see --by-upstream)")
     args = parser.parse_args(argv)
 
     paths = args.paths or sorted(glob.glob(str(Path("logs") / "agent_audit.log*")))
@@ -181,6 +195,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(render(aggregate(rows), "OVERALL"))
     if args.by_skill:
         print(render(aggregate(rows, "skill"), "BY SKILL"))
+    if args.by_project:
+        print(render(aggregate(rows, "project"), "BY PROJECT"))
+    if args.by_upstream:
+        print(render(aggregate(rows, "upstream"), "BY UPSTREAM"))
+    if args.by_model:
+        print(render(aggregate(rows, "model"), "BY MODEL"))
     if args.by_day:
         print(render(aggregate(rows, "_date"), "BY DAY"))
     return 0

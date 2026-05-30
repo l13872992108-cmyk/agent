@@ -29,7 +29,7 @@ _REAL_LINE = (
     "2026-05-29T21:09:10 STATE_SOURCE source=prose "
     "status=waiting_for_confirmation retry=False tool_reason=no_marker "
     "prose_also=true tool_call_count=0 session=79a9e82f "
-    "skill=datavibe-research-orchestrator project=datavibe_v2 "
+    "skill=datavibe-research-orchestrator project=datavibe_v2 upstream=- "
     "stage=research_outline gate=gate_summary turn_num=1 model=- stream=1"
 )
 
@@ -40,6 +40,8 @@ def test_parse_extracts_fields_and_date():
     assert row["source"] == "prose"
     assert row["retry"] == "False"
     assert row["skill"] == "datavibe-research-orchestrator"
+    assert row["project"] == "datavibe_v2"
+    assert row["upstream"] == "-"
     assert row["_date"] == "2026-05-29"
 
 
@@ -108,3 +110,21 @@ def test_group_by_skill():
     buckets = aggregate(rows, "skill")
     assert buckets["a"].first_shot == 1
     assert buckets["b"].unrecoverable == 1
+
+
+def test_group_by_project_and_upstream():
+    # The realestate/qwen slice: a routed project's unrecoverable rate must be
+    # readable in isolation from the default-upstream traffic.
+    rows = [
+        _row("prose", "False", project="datavibe", upstream="-"),
+        _row("none", "True", project="realestate", upstream="qwen"),
+        _row("none", "True", project="realestate", upstream="qwen"),
+    ]
+    by_project = aggregate(rows, "project")
+    assert by_project["datavibe"].first_shot == 1
+    assert by_project["realestate"].unrecoverable == 2
+    assert by_project["realestate"].unrecoverable_rate == 1.0
+
+    by_upstream = aggregate(rows, "upstream")
+    assert by_upstream["-"].first_shot == 1
+    assert by_upstream["qwen"].unrecoverable == 2

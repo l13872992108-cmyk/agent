@@ -44,6 +44,7 @@ from _logging import (
     current_project,
     current_session,
     current_skill,
+    current_upstream,
     get_logger,
     set_model,
     timed,
@@ -675,7 +676,7 @@ async def collect_turn(
     get_audit_logger().info(
         "STATE_SOURCE source=%s status=%s retry=%s tool_reason=%s "
         "prose_also=%s tool_call_count=%d session=%s skill=%s project=%s "
-        "stage=%s gate=%s turn_num=%d model=%s",
+        "upstream=%s stage=%s gate=%s turn_num=%d model=%s",
         state_source,
         state["status"] if state else "none",
         retry_triggered,
@@ -683,6 +684,10 @@ async def collect_turn(
         str(bool(prose_also)).lower(),
         tool_call_count,
         sid_for_aggr, current_skill(), current_project(),
+        # upstream label is the reliable slice dimension for marker health —
+        # ``model`` can read as the declared (Anthropic) name even when a
+        # LiteLLM-proxied third party served the turn. See _logging.set_upstream.
+        current_upstream(),
         (state or {}).get("stage_id") or "-",
         (state or {}).get("gate_id") or "-",
         turn_num,

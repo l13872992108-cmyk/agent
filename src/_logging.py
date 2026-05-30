@@ -95,6 +95,12 @@ def current_client_ip() -> str:
 _project_name: ContextVar[str] = ContextVar("project_name", default="-")
 _skill_name: ContextVar[str] = ContextVar("skill_name", default="-")
 _model_name: ContextVar[str] = ContextVar("model_name", default="-")
+# Resolved per-project upstream profile label (metadata.toml ``upstream`` /
+# per-request override). Stamped into STATE_SOURCE so marker-health can be
+# sliced by upstream — the ``model=`` field is unreliable for this because a
+# LiteLLM proxy pins the declared (Anthropic) model name even when a third
+# party (qwen) actually served the turn. ``-`` = global default upstream.
+_upstream_label: ContextVar[str] = ContextVar("upstream_label", default="-")
 
 
 def set_project(name: str) -> None:
@@ -109,6 +115,10 @@ def set_model(name: str) -> None:
     _model_name.set(name or "-")
 
 
+def set_upstream(label: str) -> None:
+    _upstream_label.set(label or "-")
+
+
 def current_project() -> str:
     return _project_name.get()
 
@@ -119,6 +129,10 @@ def current_skill() -> str:
 
 def current_model() -> str:
     return _model_name.get()
+
+
+def current_upstream() -> str:
+    return _upstream_label.get()
 
 
 @contextmanager
