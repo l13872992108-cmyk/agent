@@ -85,4 +85,10 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
 # reverse proxies so rate limiting / audit logs see the real client IP. The
 # env var FORWARDED_ALLOW_IPS lets ops widen the trust list without rebuilding
 # the image; default 127.0.0.1 fits same-host nginx→uvicorn.
-CMD ["sh", "-c", "uvicorn api.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=${FORWARDED_ALLOW_IPS:-127.0.0.1}"]
+#
+# ``exec`` so uvicorn REPLACES the shell as PID 1 instead of running as its
+# child — otherwise ``podman stop``'s SIGTERM goes to ``sh`` and may not reach
+# uvicorn, defeating graceful shutdown (the shell needs ``${VAR}`` expansion,
+# so we can't drop to exec-form ``CMD [...]`` directly). With ``exec``, uvicorn
+# gets SIGTERM → runs ASGI lifespan shutdown within ``--stop-timeout``.
+CMD ["sh", "-c", "exec uvicorn api.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=${FORWARDED_ALLOW_IPS:-127.0.0.1}"]

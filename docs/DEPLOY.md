@@ -196,6 +196,8 @@ VERSION=v1.2.2 bash ./scripts/server_deploy.sh
 
 `server_deploy.sh` 会 `podman pull ghcr.io/.../agent-skill-platform:v1.2.2` 替换容器，并保留 squid + 现网拓扑（白名单不动）。`.env` 也不动 —— 如果回滚那个版本需要不同 env，先改 `.env` 再跑。
 
+> **优雅停机**：换容器走 `podman stop -t $APP_STOP_TIMEOUT`（默认 30s）发 SIGTERM，给 uvicorn 跑完 ASGI lifespan shutdown（清掉 `claude` CLI 子进程不留孤儿）再 SIGKILL，而非旧版的 `rm -f -t 0` 立即强杀（见 [`docs/91 §16.5`](91.design-rationale.md)）。两个部署脚本（`server_load_and_run.sh` / `server_deploy.sh`）+ `podman run --stop-timeout` 都用同一个 `APP_STOP_TIMEOUT` env，需要更长 drain 预算时覆盖它即可。长任务（datavibe/pptx 单轮可达分钟级）的"在跑轮次"仍会被这个预算截断——彻底无缝续跑要等异步 drain/resume 逻辑（[`docs/99`](99.future-optimizations.md)）。
+
 挑 tag 用 `git tag --sort=-creatordate | head` 看最近的版本，或者翻 GHCR Packages 页 (`https://github.com/orgs/YS-Insight/packages`) 找已发布的 tag。
 
 如果 GHCR pull 慢/不通 → fallback 到 tar 路径：本地 `git checkout v1.2.2 && ./scripts/local_build_upload.sh`，服务器 `bash ./server_load_and_run.sh`。

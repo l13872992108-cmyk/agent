@@ -27,6 +27,11 @@ IMAGE="${IMAGE:-${GHCR_REPO}:${VERSION}}"
 CONTAINER_NAME="${CONTAINER_NAME:-agent-skill-platform}"
 REMOTE_DIR="${REMOTE_DIR:-/home/platform/svr/agent-skill-platform}"
 PORT="${PORT:-8000}"
+# Graceful-shutdown budget (seconds) for ``podman stop`` / ``--stop-timeout``.
+# See the same knob in server_load_and_run.sh for the full rationale (lets
+# uvicorn run its ASGI lifespan shutdown so the ``claude`` CLI children don't
+# orphan; was effectively 0 via ``rm -f -t 0``). docs/91 §16.5 / docs/99.
+APP_STOP_TIMEOUT="${APP_STOP_TIMEOUT:-30}"
 
 # --- Egress proxy (squid) configuration -------------------------------------
 # Architecture: app container has only an --internal network (no default
@@ -151,18 +156,29 @@ echo "=== Pull image: ${IMAGE} ==="
 podman pull "${IMAGE}"
 
 echo "=== Stop and replace container ==="
-# -f -t 0: SIGKILL immediately + tear down rootlessport in one step.
-# Plain stop+rm returns before rootlessport releases the host port, so the
-# next ``podman run`` hits "rootlessport listen tcp 0.0.0.0:$PORT: bind:
-# address already in use". The ``-t`` flag on ``rm`` requires podman >= 4.0
-# — Ubuntu 22.04 default (3.4.4) rejects it.
+# Graceful stop FIRST: ``podman stop -t $APP_STOP_TIMEOUT`` sends SIGTERM and
+# gives uvicorn up to that many seconds to run its ASGI lifespan shutdown
+# (cancel periodic tasks + ``shutdown_pool`` disconnects the ``claude`` CLI
+# children cleanly so they don't orphan), then podman SIGKILLs. Previously this
+# was a single ``rm -f -t 0`` = immediate SIGKILL, which never let uvicorn run
+# any cleanup and left orphaned CLI subprocesses (docs/91 §16.5 / docs/99).
+# ``|| true`` so a missing/already-stopped container doesn't abort the deploy.
 #
-# Guard with ``container exists`` so the rm only runs when there's something
-# to remove — that way any rm failure (storage lock, permission, etc.) is
-# a real error and we let it surface instead of swallowing stderr with
+# Then ``rm -f -t 0`` removes it (already stopped → the -t 0 is a no-op fast
+# path). The ``-t`` flag on ``rm`` requires podman >= 4.0 — Ubuntu 22.04
+# default (3.4.4) rejects it.
+#
+# The rootlessport host-port race (``rm`` returns before the port is released,
+# so the next ``podman run`` hits "address already in use") is handled by the
+# explicit port-free poll loop below, NOT by skipping graceful stop.
+#
+# Guard with ``container exists`` so the teardown only runs when there's
+# something to remove — that way any failure (storage lock, permission, etc.)
+# is a real error and we let it surface instead of swallowing stderr with
 # ``2>/dev/null || true``, which has bitten us before by hiding the cause
 # of "name already in use" errors from the next ``podman run``.
 if podman container exists "$CONTAINER_NAME"; then
+  podman stop -t "$APP_STOP_TIMEOUT" "$CONTAINER_NAME" || true
   podman rm -f -t 0 "$CONTAINER_NAME"
 fi
 
@@ -218,6 +234,7 @@ podman run -d \
   -v "$REMOTE_DIR/claude-projects:/root/.claude/projects" \
   --env-file "$REMOTE_DIR/.env" \
   --restart unless-stopped \
+  --stop-timeout "$APP_STOP_TIMEOUT" \
   "${IMAGE}"
 
 echo ''
