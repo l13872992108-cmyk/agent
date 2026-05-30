@@ -507,6 +507,13 @@ def create_app() -> FastAPI:
 
     register_routes(app, limiter)
 
+    # Prometheus ``/metrics``. Mounted on the FastAPI app BEFORE the auth
+    # wrap below, so it sits behind ``BearerTokenMiddleware`` (it is not in
+    # ``auth._BYPASS_PATHS``) — scrapers must carry ``API_AUTH_TOKEN``. Low
+    # cardinality only; see ``_metrics`` for the label discipline.
+    from _metrics import metrics_asgi
+    app.mount("/metrics", metrics_asgi)
+
     # Auth wraps the FULL app — including FastAPI exception handlers and any
     # future mounts — at the ASGI border. Opt-in: when ``API_AUTH_TOKEN`` is
     # unset (e.g. local dev) the middleware is skipped and ``/api/v1/*`` is

@@ -128,6 +128,20 @@ def finalize(logger: Any) -> None:
     if rt is None:
         return
     logger.info("[request-summary] %s", rt.render())
+    # Single chokepoint for every request (batch + stream both use
+    # ``request_timing_scope``) → also feed the Prometheus request/latency
+    # metrics here. Lazy import keeps this module prometheus-free at load
+    # time; ``observe_request`` is itself no-op-safe.
+    try:
+        from _metrics import observe_request
+
+        observe_request(
+            rt.entrypoint,
+            str(rt.extras.get("status", "unknown")),
+            rt.total_ms(),
+        )
+    except Exception:
+        pass
     _current.set(None)
 
 
