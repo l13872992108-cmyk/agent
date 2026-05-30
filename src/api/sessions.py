@@ -337,22 +337,63 @@ def _persist_async_sync(session_id: str, status: str, error: Optional[str]) -> N
         )
 
 
-async def reconcile_orphaned_async() -> int:
-    """Boot-time cleanup: any session left mid-flight (``queued`` / ``running``)
-    has no live task after a restart — flip it to ``error`` so a poll returns a
-    definitive terminal state instead of hanging on a ghost task. Returns the
-    number of rows reconciled."""
-    return await asyncio.to_thread(_reconcile_orphaned_async_sync)
+async def reconcile_orphaned_async(max_resume_attempts: int) -> list[str]:
+    """Boot-time triage of async sessions left mid-flight (``queued`` /
+    ``running``) — no live task survives a restart, so every such row is an
+    orphan. Split into two fates:
+
+    - **Resumable** — has a bound ``sdk_session_id`` (≥1 turn committed, so the
+      CLI transcript jsonl can be cold-replayed) AND hasn't exhausted the
+      retry cap. **Left as-is** (still ``running``: it's about to be
+      re-enqueued by ``runner.resume_orphaned_async``) and **returned** so the
+      caller can resume it.
+    - **Unresumable** — no ``sdk_session_id`` (died in its very first turn,
+      nothing to resume) OR ``async_resume_attempts`` already hit the cap
+      (crash-loop guard). Flipped to ``error`` (``interrupted_by_restart``) so
+      a poll gets a definitive terminal state instead of a ghost.
+
+    Returns the resumable ``session_id`` list (possibly empty)."""
+    return await asyncio.to_thread(_reconcile_orphaned_async_sync, max_resume_attempts)
 
 
-def _reconcile_orphaned_async_sync() -> int:
+def _reconcile_orphaned_async_sync(max_resume_attempts: int) -> list[str]:
     with _connect() as conn:
-        cur = conn.execute(
+        resumable = [
+            row["session_id"]
+            for row in conn.execute(
+                "SELECT session_id FROM sessions "
+                "WHERE async_status IN ('queued', 'running') "
+                "AND sdk_session_id IS NOT NULL AND sdk_session_id != '' "
+                "AND COALESCE(async_resume_attempts, 0) < ?",
+                (max_resume_attempts,),
+            ).fetchall()
+        ]
+        # Everything orphaned that ISN'T resumable → terminal error. The
+        # complementary predicate (no sdk_session_id, or attempts exhausted)
+        # must mirror the SELECT above exactly so no row is both resumed and
+        # errored.
+        conn.execute(
             "UPDATE sessions SET async_status='error', async_error=? "
-            "WHERE async_status IN ('queued', 'running')",
-            ("interrupted_by_restart",),
+            "WHERE async_status IN ('queued', 'running') "
+            "AND (sdk_session_id IS NULL OR sdk_session_id = '' "
+            "     OR COALESCE(async_resume_attempts, 0) >= ?)",
+            ("interrupted_by_restart", max_resume_attempts),
         )
-        return cur.rowcount or 0
+        return resumable
+
+
+async def bump_resume_attempt(session_id: str) -> None:
+    """Increment the auto-resume counter (crash-loop cap; see reconcile)."""
+    await asyncio.to_thread(_bump_resume_attempt_sync, session_id)
+
+
+def _bump_resume_attempt_sync(session_id: str) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE sessions SET async_resume_attempts = "
+            "COALESCE(async_resume_attempts, 0) + 1 WHERE session_id = ?",
+            (session_id,),
+        )
 
 
 # ---------------------------------------------------------------------------

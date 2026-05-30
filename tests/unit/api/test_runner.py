@@ -531,6 +531,141 @@ async def test_chat_uses_stored_workspace(monkeypatch, tmp_path):
     assert options.resume == "sdk-xyz"
 
 
+def test_build_resume_nudge_anchors_on_committed_state():
+    """A structured prior state is injected as a localisation anchor."""
+    nudge = runner._build_resume_nudge(
+        {"status": "waiting_for_confirmation", "stage_id": "research_outline",
+         "gate_id": "gate_summary"},
+    )
+    assert "interrupted by a platform restart" in nudge
+    assert "stage=research_outline" in nudge
+    assert "status=waiting_for_confirmation" in nudge
+    assert "gate=gate_summary" in nudge
+    assert "[STATE: ...]" in nudge
+
+
+def test_build_resume_nudge_degrades_without_structured_state():
+    """No/unstructured state → anchor clause omitted, no noise injected."""
+    for state in (None, {}, {"status": "unstructured", "stage_id": None, "gate_id": None}):
+        nudge = runner._build_resume_nudge(state)
+        assert "last committed workflow state" not in nudge
+        assert "status=unstructured" not in nudge
+        assert "stage=None" not in nudge
+        # Base instruction is always present.
+        assert "interrupted by a platform restart" in nudge
+        assert "[STATE: ...]" in nudge
+
+
+@pytest.mark.asyncio
+async def test_resume_orphaned_async_reenqueues_with_nudge(monkeypatch, tmp_path):
+    """resume_orphaned_async re-enqueues a continuation with the resume nudge
+    and bumps the per-session attempt counter (crash-loop cap input)."""
+    sid = sessions.new_session_id()
+    await sessions.upsert(sid, {
+        "skill_name": "demo", "project_name": "datavibe",
+        "workspace_dir": str(tmp_path / sid),
+    })
+    await sessions.bind_sdk_session(sid, "sdk-xyz")
+
+    seen: list = []
+
+    async def _fake_chat_task(session_id, feedback):
+        seen.append((session_id, feedback))
+
+    monkeypatch.setattr(runner, "_async_chat_task", _fake_chat_task)
+
+    n = await runner.resume_orphaned_async([sid])
+    assert n == 1
+
+    task = sessions._tasks.get(sid)
+    assert task is not None
+    await task
+    # No prior session_state on this session → nudge degrades to the base form.
+    assert seen == [(sid, runner._build_resume_nudge(None))]
+
+    with sessions._connect() as conn:
+        row = conn.execute(
+            "SELECT async_resume_attempts FROM sessions WHERE session_id=?", (sid,),
+        ).fetchone()
+    assert row["async_resume_attempts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_restart_resume_end_to_end(monkeypatch, tmp_path):
+    """End-to-end (hermetic SDK): a mid-flight async task survives a simulated
+    restart — reconcile flags it resumable, resume_orphaned_async re-drives it
+    through the REAL chat() path with a state-anchored nudge, and it reaches a
+    terminal DONE. This is the full restart-recovery sequence app.py lifespan
+    runs, minus the live Claude subprocess.
+    """
+    # 1. A session that already committed ≥1 turn before the "restart": bound
+    #    sdk_session_id + a committed CSIP state + async_status=running.
+    sid = sessions.new_session_id()
+    workspace = tmp_path / sid
+    stub_skill_md(workspace, skill_name="demo")
+    await sessions.upsert(sid, {
+        "skill_name": "demo",
+        "project_name": "datavibe",
+        "workspace_dir": str(workspace),
+        "session_state": {
+            "status": "waiting_for_confirmation",
+            "stage_id": "research_outline",
+            "gate_id": "gate_summary",
+        },
+    })
+    await sessions.bind_sdk_session(sid, "sdk-mid")
+    await sessions.set_async_status(sid, sessions.AsyncStatus.RUNNING)
+
+    # 2. Simulate restart: the in-memory async snapshot + task registry are gone
+    #    (module-level dicts don't survive a process restart).
+    sessions._async_status.clear()
+    sessions._tasks.clear()
+
+    # 3. Hermetic SDK: capture the prompt the resumed turn sends; return a
+    #    terminal DONE so the resumed turn "finishes" the work.
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+        return {
+            "message": "resumed and finished",
+            "skill_loaded": True,
+            "sdk_session_id": "sdk-mid",
+            "session_state": {"status": "completed", "stage_id": "final_report"},
+            "done": True,
+            "duration_ms": 5,
+            "cost_usd": 0.0,
+        }
+
+    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+
+    # 4. Drive the lifespan restart-recovery sequence.
+    resumable = await sessions.reconcile_orphaned_async(runner._ASYNC_RESUME_MAX_ATTEMPTS)
+    assert resumable == [sid]  # flagged resumable (has sdk_session_id), not errored
+    resumed = await runner.resume_orphaned_async(resumable)
+    assert resumed == 1
+    await sessions._tasks[sid]  # let the resumed task run to completion
+
+    # 5a. The resumed turn went through the real chat() path and sent the
+    #     state-anchored resume nudge to the SDK (``_run_turn`` appends the
+    #     marker reanchor, so assert containment, not equality).
+    assert _FakeClient.instances, "no SDK client was created on resume"
+    sent = "\n".join(q for c in _FakeClient.instances for q in c.queries)
+    assert "interrupted by a platform restart" in sent
+    assert "stage=research_outline" in sent  # anchored to the committed state
+    assert "gate=gate_summary" in sent
+
+    # 5b. Seamless from the client's view: it polls and lands on a terminal DONE.
+    st = sessions.get_async_status(sid)
+    assert st is not None and st["status"] == "done"
+
+    # 5c. Attempt counter bumped (crash-loop accounting input).
+    with sessions._connect() as conn:
+        row = conn.execute(
+            "SELECT async_resume_attempts FROM sessions WHERE session_id=?", (sid,),
+        ).fetchone()
+    assert row["async_resume_attempts"] == 1
+
+
 # ---------------------------------------------------------------------------
 # Async wrappers
 # ---------------------------------------------------------------------------

@@ -17,6 +17,7 @@
 | Skill manifest（拼装） | `src/api/csip.py:_NO_GATES_NOTE` | 无 gate skill 的退化说明 | 英文 | 与 `_COMPLETION_REFERENCE` 互斥 |
 | Skill manifest（拼装） | `src/api/csip.py:_OUTPUTS_BLOCK_HEADER` | Write 路径强约束（`output/<name>`，禁绝对路径） | 英文 | 声明 outputs 的 skill 才注入 |
 | 控制 prompt（per-turn） | `src/api/chat/turn.py:_RETRY_NUDGE` | CSIP marker 缺失时催补的强阻断指令 | 英文 | 每行措辞配有上方代码注释解释来由，改动需保留这种"逐行注释"习惯 |
+| 控制 prompt（重启续跑） | `src/api/runner/__init__.py:_build_resume_nudge`（模板 `_RESUME_NUDGE_BASE`） | 重启中断的异步任务自动续跑时发的说明性提示（"被重启打断、进度已恢复、从断点续、勿重复已完成步骤"），可选注入上次提交的 CSIP 状态作锚点 | 英文 | 非裸"继续"——依赖 `resume=sdk_session_id` 已把 partial 进度重放回上下文；逐行注释解释措辞（同 `_RETRY_NUDGE` 习惯）；无结构化状态时锚点子句优雅省略；末尾保留 `[STATE: ...]` marker 提醒 |
 | 后处理 prompt | `src/api/chat/summary.py:_SUMMARY_PROMPT` | 终端清单结论文本生成 | 中文 | declarative，禁止退回 persona 前缀（"你是 X"）/ 礼貌祈使（"请..."） |
 | 工具描述（MCP） | `src/mcp_servers/online_search.py:_TOOL_DESCRIPTION` | search 工具说明 | 英文 | 含 RULES 段：query 风格、40-90s 成本锚、同 message batch、≥`SEARCH_AGENT_THRESHOLD`(默认10) 查询改用 Agent；测试 `test_online_search_schema.py` pin 这三项 |
 | 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_ASK_DESCRIPTION` | KB 查询工具说明 | 英文 | 含 RULES 段：merge-over-split、parallel ≤`KB_MAX_PARALLEL`(默认8)、`database` 必传；是平台内 tool description 的**风格基准** |

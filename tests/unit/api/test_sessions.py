@@ -566,7 +566,8 @@ async def test_in_memory_full_result_wins_over_sqlite(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_reconcile_orphaned_async_marks_running_as_error(monkeypatch, tmp_path):
+async def test_reconcile_orphaned_no_sdk_session_is_errored(monkeypatch, tmp_path):
+    """An orphan that never bound an sdk_session_id can't be resumed → error."""
     _isolate_db(monkeypatch, tmp_path)
     running = sessions_mod.new_session_id()
     done = sessions_mod.new_session_id()
@@ -578,8 +579,8 @@ async def test_reconcile_orphaned_async_marks_running_as_error(monkeypatch, tmp_
     # Restart: in-memory gone, then reconcile orphans.
     sessions_mod._async_status.clear()
     sessions_mod._tasks.clear()
-    n = await sessions_mod.reconcile_orphaned_async()
-    assert n == 1  # only the running one
+    resumable = await sessions_mod.reconcile_orphaned_async(3)
+    assert resumable == []  # no sdk_session_id → nothing to resume
 
     st_running = sessions_mod.get_async_status(running)
     assert st_running is not None
@@ -589,3 +590,41 @@ async def test_reconcile_orphaned_async_marks_running_as_error(monkeypatch, tmp_
     st_done = sessions_mod.get_async_status(done)
     assert st_done is not None
     assert st_done["status"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_orphaned_with_sdk_session_is_resumable(monkeypatch, tmp_path):
+    """An orphan with a bound sdk_session_id is returned resumable, NOT errored."""
+    _isolate_db(monkeypatch, tmp_path)
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {"skill_name": "x", "project_name": "pptx"})
+    await sessions_mod.bind_sdk_session(sid, "sdk-abc")
+    await sessions_mod.set_async_status(sid, sessions_mod.AsyncStatus.RUNNING)
+
+    sessions_mod._async_status.clear()
+    sessions_mod._tasks.clear()
+    resumable = await sessions_mod.reconcile_orphaned_async(3)
+    assert resumable == [sid]
+    # Left running (about to be re-enqueued by runner.resume_orphaned_async).
+    st = sessions_mod.get_async_status(sid)
+    assert st is not None
+    assert st["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_resume_attempts_exhausted_is_errored(monkeypatch, tmp_path):
+    """Hitting the attempt cap stops the crash-loop: give up → error."""
+    _isolate_db(monkeypatch, tmp_path)
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {"skill_name": "x", "project_name": "pptx"})
+    await sessions_mod.bind_sdk_session(sid, "sdk-abc")
+    await sessions_mod.set_async_status(sid, sessions_mod.AsyncStatus.RUNNING)
+    for _ in range(3):
+        await sessions_mod.bump_resume_attempt(sid)
+
+    sessions_mod._async_status.clear()
+    resumable = await sessions_mod.reconcile_orphaned_async(3)
+    assert resumable == []  # attempts == cap → not resumable
+    st = sessions_mod.get_async_status(sid)
+    assert st is not None
+    assert st["status"] == "error"

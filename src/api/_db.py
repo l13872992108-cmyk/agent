@@ -77,6 +77,11 @@ _COLUMN_MIGRATIONS: tuple[str, ...] = (
     "ALTER TABLE sessions ADD COLUMN async_status TEXT",
     "ALTER TABLE sessions ADD COLUMN async_error TEXT",
     "ALTER TABLE sessions ADD COLUMN upstream_label TEXT",
+    # How many times this async session has been auto-resumed after a restart
+    # interruption. Capped by ``ASYNC_RESUME_MAX_ATTEMPTS`` so a crash-loop
+    # can't re-run (and re-bill) a job forever — see
+    # ``runner.resume_orphaned_async`` / ``sessions.reconcile_orphaned_async``.
+    "ALTER TABLE sessions ADD COLUMN async_resume_attempts INTEGER NOT NULL DEFAULT 0",
 )
 
 

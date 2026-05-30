@@ -339,12 +339,19 @@ async def lifespan(app: FastAPI):
         raise
 
     # Any async task left ``queued`` / ``running`` in SQLite has no live
-    # asyncio.Task after this restart — flip it to a terminal ``error`` so a
-    # client poll resolves instead of hanging on a ghost task. Non-fatal.
+    # asyncio.Task after this restart. Triage: those with a bound
+    # ``sdk_session_id`` (resumable via CLI transcript replay) are returned for
+    # auto-resume below; the rest flip to terminal ``error`` so a poll resolves
+    # instead of hanging on a ghost. Non-fatal. The actual re-enqueue runs
+    # AFTER ``regenerate_all`` so the project workspaces are warm first.
+    from . import runner
+    resumable_async: list[str] = []
     try:
-        reconciled = await sessions.reconcile_orphaned_async()
-        if reconciled:
-            log.info("[startup] reconciled %d orphaned async task(s) → error", reconciled)
+        resumable_async = await sessions.reconcile_orphaned_async(
+            runner._ASYNC_RESUME_MAX_ATTEMPTS
+        )
+        if resumable_async:
+            log.info("[startup] %d orphaned async task(s) flagged resumable", len(resumable_async))
     except Exception as exc:
         log.warning("[startup] async reconcile failed: %s", exc)
 
@@ -356,6 +363,19 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(regenerate_all, clean=False, confirmator=LambdaConfirmator(True))
     except Exception as exc:
         log.warning("[startup] project regeneration failed: %s", exc)
+
+    # Auto-resume the restart-orphaned async tasks flagged resumable above.
+    # Runs after ``regenerate_all`` so project workspaces are warm. Each
+    # re-enqueues a continuation turn driven by ``_build_resume_nudge`` (resume via
+    # the persisted ``sdk_session_id``). Non-fatal — a failed resume per
+    # session is downgraded to ``error`` inside ``resume_orphaned_async``.
+    if resumable_async:
+        try:
+            resumed = await runner.resume_orphaned_async(resumable_async)
+            log.info("[startup] auto-resumed %d/%d orphaned async task(s)",
+                     resumed, len(resumable_async))
+        except Exception as exc:
+            log.warning("[startup] async auto-resume failed: %s", exc)
 
     # Register every active skill's dir basename as an output-redaction token,
     # so the model can never surface an internal skill identifier (e.g.

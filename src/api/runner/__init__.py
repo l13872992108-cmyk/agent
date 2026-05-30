@@ -20,6 +20,7 @@ detail of this package.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from typing import Optional
 
@@ -241,6 +242,102 @@ async def _async_chat_task(session_id: str, feedback: str) -> None:
     except Exception as exc:
         logger.exception("[async-task-failed] kind=chat")
         await sessions.set_async_status(session_id, sessions.AsyncStatus.ERROR, error=str(exc))
+
+
+# Auto-resume nudge sent to a restart-interrupted async session. NOT a bare
+# "continue" — the interrupted turn may have already done partial work (tool
+# calls, written output files), and ``resume=sdk_session_id`` replays that
+# transcript back into the model's context. The nudge is built per session so
+# it can carry the last *committed* CSIP state as an anchor. Wording rationale,
+# line by line (mirrors the ``_RETRY_NUDGE`` per-line-comment discipline):
+#
+# - "interrupted by a platform restart, not by you" — stated as FACT, never a
+#   conditional ("if you were interrupted"): we KNOW it was, and a hedge just
+#   makes the model waste a turn re-deciding whether to trust its context.
+# - "restored into your context" — tells the model its own prior tool calls +
+#   prose are replayed, so it should read them rather than start fresh.
+# - state anchor (optional) — "last COMMITTED state was X; you may have gotten
+#   further, context is authoritative": gives a localisation hint WITHOUT
+#   pulling the model back to redo the checkpoint, because the interrupted turn
+#   committed no marker so the persisted state lags the real partial progress.
+# - "inspect what already exists … determine your true current position" —
+#   forces an idempotency check (output files / tool results) before acting, so
+#   completed side effects aren't repeated.
+# - "do NOT start over … do NOT repeat" — the explicit anti-duplication guard.
+# - "end … with the [STATE: ...] marker" — keeps CSIP state-reporting intact on
+#   the resumed turn so the workflow can advance normally.
+
+_RESUME_NUDGE_BASE = (
+    "[system] Your previous turn on this task was interrupted by a platform "
+    "restart, not by you. Your conversation and tool-call history up to the "
+    "interruption has been restored into your context. {anchor}Before doing "
+    "anything, inspect what already exists — output files you wrote, tool "
+    "results you already received — and determine your true current position "
+    "from that context. Then continue the task from where it actually stopped. "
+    "Do NOT start over and do NOT repeat any step that already completed. End "
+    "the turn with the [STATE: ...] marker as usual."
+)
+
+
+def _build_resume_nudge(session_state: Optional[dict]) -> str:
+    """Render the resume nudge, optionally anchored to the last committed CSIP
+    state. Degrades cleanly: when there's no structured prior state (None /
+    ``unstructured`` / no stage+gate) the anchor clause is omitted entirely
+    rather than injecting noise like ``stage=None status=unstructured``."""
+    anchor = ""
+    if session_state:
+        status = session_state.get("status")
+        stage = session_state.get("stage_id")
+        gate = session_state.get("gate_id")
+        if status and status != "unstructured" and (stage or gate):
+            parts = []
+            if stage:
+                parts.append(f"stage={stage}")
+            parts.append(f"status={status}")
+            if gate:
+                parts.append(f"gate={gate}")
+            anchor = (
+                "Your last committed workflow state was: " + " ".join(parts) + ". "
+                "You were working to advance from that checkpoint; your restored "
+                "context may show you got further, so treat the context as "
+                "authoritative. "
+            )
+    return _RESUME_NUDGE_BASE.format(anchor=anchor)
+
+# Crash-loop guard: max times an async session may be auto-resumed across
+# restarts before it's given up as ``error``. Each resume re-runs (and re-bills)
+# an LLM turn, so an unbounded loop on a job that always outlives the deploy
+# cadence would burn tokens forever. Read once at import; override via env.
+_ASYNC_RESUME_MAX_ATTEMPTS = int(os.getenv("ASYNC_RESUME_MAX_ATTEMPTS", "3"))
+
+
+async def resume_orphaned_async(session_ids: list[str]) -> int:
+    """Re-enqueue restart-orphaned async tasks flagged resumable by
+    ``sessions.reconcile_orphaned_async``. Each resumes its SDK session via the
+    existing ``chat`` path (which builds ``resume=sdk_session_id`` internally)
+    driven by ``_build_resume_nudge``, so the model continues from its persisted
+    partial progress. Bumps the per-session attempt counter first (crash-loop
+    cap). Returns how many were successfully re-enqueued."""
+    resumed = 0
+    for sid in session_ids:
+        try:
+            await sessions.bump_resume_attempt(sid)
+            set_session(sid)
+            # Anchor the nudge to this session's last committed CSIP state so
+            # the model re-localises precisely instead of guessing.
+            meta = sessions.get(sid) or {}
+            nudge = _build_resume_nudge(meta.get("session_state"))
+            task = asyncio.create_task(_async_chat_task(sid, nudge))
+            await sessions.register_task(sid, task)
+            resumed += 1
+            logger.info("[async-resume] session=%s re-enqueued after restart", sid)
+        except Exception as exc:
+            # A single bad row must not block the rest of the boot resume sweep.
+            logger.exception("[async-resume-failed] session=%s", sid)
+            await sessions.set_async_status(
+                sid, sessions.AsyncStatus.ERROR, error=f"resume_enqueue_failed: {exc}",
+            )
+    return resumed
 
 
 async def start_async(*, skill_name: str, topic: str, project_name: str, upstream: Optional[str] = None) -> str:
