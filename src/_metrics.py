@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import time
+
 from prometheus_client import Counter, Histogram, make_asgi_app
 
 _REQUESTS = Counter(
@@ -22,6 +24,16 @@ _REQUESTS = Counter(
 )
 _LATENCY = Histogram(
     "skill_request_seconds", "平台请求耗时（秒）", ["entrypoint"],
+)
+
+# HTTP 层指标：按【路由模板 + method + 状态码】统计，覆盖所有端点（不只 skill 入口）。
+# path 用路由模板（/sessions/{session_id}/chat）而非原始 path —— 否则 session_id 把
+# 基数撑爆。未匹配路由归入 "__unmatched__"。
+_HTTP_REQUESTS = Counter(
+    "http_requests_total", "HTTP 请求数", ["method", "path", "status"],
+)
+_HTTP_DURATION = Histogram(
+    "http_request_duration_seconds", "HTTP 请求耗时（秒）", ["method", "path"],
 )
 
 
@@ -35,6 +47,46 @@ def observe_request(entrypoint: str, status: str, total_ms: int) -> None:
         _LATENCY.labels(entrypoint=entrypoint).observe(total_ms / 1000.0)
     except Exception:
         pass
+
+
+def _observe_http(method: str, path: str, status: int, dur_s: float) -> None:
+    try:
+        _HTTP_REQUESTS.labels(method=method, path=path, status=str(status)).inc()
+        _HTTP_DURATION.labels(method=method, path=path).observe(dur_s)
+    except Exception:
+        pass
+
+
+class HTTPMetricsMiddleware:
+    """纯 ASGI 中间件——按路由模板/method/状态码记 HTTP 指标。
+
+    刻意【不用】Starlette ``BaseHTTPMiddleware``：那个会缓冲响应体、破坏 SSE 流式端点
+    （/chat/stream）。这里只包 ``send`` 抓 ``http.response.start`` 的状态码，不碰响应体。
+    挂在 FastAPI 中间件栈内（路由解析后 ``scope['route']`` 才有模板）；故 auth 层 401
+    （在 app 外的 ``BearerTokenMiddleware``）不计入——那是 app 之前的拒绝。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or scope.get("path", "").startswith("/metrics"):
+            return await self.app(scope, receive, send)
+        start = time.monotonic()
+        status = {"code": 500}
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                status["code"] = message["status"]
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        finally:
+            route = scope.get("route")
+            path = getattr(route, "path", None) or "__unmatched__"
+            _observe_http(scope.get("method", "?"), path, status["code"],
+                          time.monotonic() - start)
 
 
 # GET /metrics 的 ASGI 响应器；在 api.app 挂载。

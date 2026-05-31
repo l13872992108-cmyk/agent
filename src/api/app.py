@@ -504,6 +504,11 @@ def create_app() -> FastAPI:
     app.add_middleware(GlobalConcurrencyMiddleware)
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=API_MAX_BODY_BYTES)
     app.add_middleware(RequestIDMiddleware)
+    # HTTP 层指标（http_requests_total / http_request_duration_seconds，按路由模板）。
+    # 最后 add = FastAPI 栈最外层：路由解析后能拿到 scope['route'] 模板，且能计入内层
+    # 中间件产生的 413/429。auth 层 401 在 app 外（BearerTokenMiddleware），不计入。
+    from _metrics import HTTPMetricsMiddleware
+    app.add_middleware(HTTPMetricsMiddleware)
 
     register_routes(app, limiter)
 
