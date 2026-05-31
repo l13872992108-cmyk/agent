@@ -17,7 +17,12 @@ from __future__ import annotations
 
 import time
 
-from prometheus_client import Counter, Histogram, make_asgi_app
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    Counter,
+    Histogram,
+    generate_latest,
+)
 
 _REQUESTS = Counter(
     "skill_requests_total", "平台请求总数", ["entrypoint", "status"],
@@ -89,5 +94,11 @@ class HTTPMetricsMiddleware:
                           time.monotonic() - start)
 
 
-# GET /metrics 的 ASGI 响应器；在 api.app 挂载。
-metrics_asgi = make_asgi_app()
+def render_metrics() -> tuple[bytes, str]:
+    """返回 (body, content_type)，供 api.app 用普通路由返回。
+
+    刻意【不用】``make_asgi_app()``：它会按 Accept-Encoding 自带 gzip，叠加 app 的
+    ``GZipMiddleware`` 会双重 gzip（两个 Content-Encoding 头），Prometheus 只解一层
+    报 ``\\x1f invalid start token``。这里返回纯文本，压缩交给 GZipMiddleware 单次处理。
+    """
+    return generate_latest(), CONTENT_TYPE_LATEST

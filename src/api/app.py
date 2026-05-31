@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -516,8 +516,12 @@ def create_app() -> FastAPI:
     # wrap below, so it sits behind ``BearerTokenMiddleware`` (it is not in
     # ``auth._BYPASS_PATHS``) — scrapers must carry ``API_AUTH_TOKEN``. Low
     # cardinality only; see ``_metrics`` for the label discipline.
-    from _metrics import metrics_asgi
-    app.mount("/metrics", metrics_asgi)
+    from _metrics import render_metrics
+
+    @app.get("/metrics", include_in_schema=False)
+    async def _metrics_endpoint() -> Response:
+        body, ctype = render_metrics()
+        return Response(content=body, media_type=ctype)
 
     # Auth wraps the FULL app — including FastAPI exception handlers and any
     # future mounts — at the ASGI border. Opt-in: when ``API_AUTH_TOKEN`` is
