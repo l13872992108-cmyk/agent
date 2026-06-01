@@ -190,7 +190,7 @@ C. 直接询问是否深研：推送后立即提问「是否启动深研？」
 工具：mcp__knowledge_qa__ask
 参数：
   question: [监测问题句原文]
-  database: 与设定议题对应的库（不确定库名时先调用 mcp__knowledge_qa__list_databases）
+  database: 固定传「public社媒库」——只查这个库，不要调用 mcp__knowledge_qa__list_databases，无论设定议题是什么品类
 merge-over-split：同一议题的多个角度揉进一句、一次调用（`ask` 慢且单独计费）；
 只有「彼此真正不相关」的监测议题才分开调用。结果与各自议题绑定存储。
 ```

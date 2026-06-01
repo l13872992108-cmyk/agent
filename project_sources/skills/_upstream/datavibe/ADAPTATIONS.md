@@ -17,7 +17,7 @@
 
 ### 2. KB 工具名 = `mcp__knowledge_qa__ask(question, database)`
 - **为什么**：产品反复交付 `ys-knowledge-base:knowledge_qa`（含 2026-05-25）——**平台没有这个工具**（`src/config.py` 白名单只有 `mcp__knowledge_qa__ask` / `mcp__knowledge_qa__list_databases`），且常漏掉**必传的 `database` 参数**。原样上线 → 所有 KB 查询直接失败。
-- **改**：工具名改回 `mcp__knowledge_qa__ask`；恢复 `database` 参数（默认「通用社媒库」，不确定库名先调一次 `mcp__knowledge_qa__list_databases`）。涉及 orchestrator Stage 3.5（Step B + 整理格式）+ opportunity-monitor Step 1。
+- **改**：工具名改回 `mcp__knowledge_qa__ask`；恢复 `database` 参数，并**固定传「public社媒库」**——本流程社媒数据只来自这个库，不选其他库、不调用 `mcp__knowledge_qa__list_databases`（2026-06-01 业务要求，原「默认通用社媒库 + 声明品类时选专项库」已废弃）。涉及 orchestrator Stage 3.5（Step B + 整理格式）+ opportunity-monitor Step 1（主 `datavibe` skill Stage 3.5 Step B 同改，但它平台自写、不在产品重交付范围，不受本清单约束）。
 - **验证**：`grep -rn "ys-knowledge-base" workflow/datavibe-*` 全 0；KB 查询点命中 `mcp__knowledge_qa__ask`。
 
 ### 3. 去掉 persona 前缀
