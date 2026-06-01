@@ -246,6 +246,19 @@ async def _drive_stream_turn(
                     data = evt["data"]
                     if event == "state":
                         session_state = dict(data)
+                        # Republish ONLY the recovered ``state`` event (not the
+                        # retry's text/thinking — those would duplicate prose the
+                        # client already saw). The ``state`` marker is the
+                        # authoritative workflow signal: it carries ``is_final`` /
+                        # ``gate_id`` that clients gate on (datavibe mirrors
+                        # resources + locks the session on ``is_final``). The
+                        # initial drain emitted no ``state`` event (that's why we
+                        # entered the retry), so this is the turn's first and only
+                        # one — no double-handling. Without this, ``terminal_reason``
+                        # (computed from ``session_state`` below) says
+                        # ``workflow_complete`` while the wire never carried
+                        # ``is_final=True`` → client never observes completion.
+                        await main_channel.publish(evt)
                         logger.info(
                             "[csip-structured] status=%s stage_id=%s gate_id=%s (after retry)",
                             data.get("status"), data.get("stage_id"), data.get("gate_id"),

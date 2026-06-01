@@ -789,6 +789,74 @@ async def test_terminal_reason_workflow_complete(monkeypatch, _seeded_session):
     assert not any(e["event"] == "error" for e in events)
 
 
+async def test_retry_recovered_state_republished_to_wire(monkeypatch, _seeded_session):
+    """Regression: a CSIP marker recovered only on the retry drain must still
+    reach main_channel as a ``state`` event.
+
+    Without the republish, ``terminal_reason`` is computed from the retry's
+    session_state (→ ``workflow_complete``) but the wire never carries
+    ``is_final=true``. A client gating on the ``state`` frame (datavibe-backend
+    mirrors resources + locks the session on ``is_final``) then never observes
+    completion — the 2026-06-01 stale-report incident: report regenerated on
+    the platform, never re-mirrored to the backend because every completed
+    turn's marker arrived ``(after retry)``.
+    """
+    sid = _seeded_session
+    calls = {"n": 0}
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # First drain: model forgets the marker → no state event, which
+            # forces the no-marker retry nudge.
+            yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
+            yield "main", {"event": "turn_end", "data": {
+                "done": True, "duration_ms": 3, "cost_usd": 0.0,
+                "sdk_session_id": "sdk-seed", "skill_loaded": False,
+                "turn_id": "t", "parse_reason": "no_marker",
+            }}
+        else:
+            # Retry drain: marker recovered, status=completed + is_final=True.
+            yield "main", {"event": "state", "data": {
+                "status": "completed", "is_final": True,
+                "stage_id": "final_report", "gate_id": None,
+                "user_action_required": "none",
+            }}
+            yield "main", {"event": "turn_end", "data": {
+                "done": True, "duration_ms": 2, "cost_usd": 0.0,
+                "sdk_session_id": "sdk-seed", "skill_loaded": False,
+                "turn_id": "t", "parse_reason": None,
+            }}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    async def fake_summary(text, **kw):
+        return "clean"
+    from api.chat import summary as summary_mod
+    monkeypatch.setattr(summary_mod, "generate_clean_summary", fake_summary)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    sub = await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    events = [e async for e in sub]
+    # Retry actually ran (two drains).
+    assert calls["n"] == 2
+    # The recovered marker reached the wire as exactly one state event, and it
+    # carries is_final — the bit datavibe-backend gates resource capture on.
+    state_events = [e for e in events if e["event"] == "state"]
+    assert len(state_events) == 1, "retry-recovered state must reach the wire"
+    assert state_events[0]["data"]["is_final"] is True
+    # Terminal classification agrees with what the wire carried (no divergence).
+    assert _last_done(events)["terminal_reason"] == "workflow_complete"
+
+
 async def test_terminal_reason_awaiting_gate(monkeypatch, _seeded_session):
     sid = _seeded_session
 
