@@ -141,11 +141,12 @@ podman inspect agent-skill-platform --format '{{.ImageDigest}}'
 ./scripts/local_build_upload.sh
 # 这一步会 buildx + scp 镜像 + scp deploy/squid.conf 到服务器
 
-# === 服务器 ===
+# === 服务器（必须切到 platform 运行时账号；登录账号没配镜像源，squid 拉镜像会 docker.io 超时）===
 ssh ${REMOTE_HOST}
-cd ${REMOTE_DIR}
-bash ./server_load_and_run.sh
+sudo -iu platform bash -lc "cd ${REMOTE_DIR} && bash scripts/server_load_and_run.sh"
 ```
+
+> **账号坑**：运行时三容器（`skill-squid` / `skill-litellm` / `agent-skill-platform`）都在 **`platform`** rootless podman 下。直接以登录账号 `ssh ${REMOTE_HOST}` 跑 `podman ps` 看到的是另一个空存储（像是服务 down 了，其实没有）——查状态 / 部署一律 `sudo -iu platform`。
 
 `server_load_and_run.sh` 自动跑：
 

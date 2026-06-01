@@ -89,5 +89,6 @@ ssh "$REMOTE_HOST" "
 "
 
 echo "=== Done ==="
-echo "Now run on server:"
-echo "  ssh ${REMOTE_HOST} bash ${REMOTE_DIR}/scripts/server_load_and_run.sh"
+echo "Now run on server (as the ${REMOTE_USER} runtime account — the login"
+echo "account lacks the registry mirror, so squid image pulls time out):"
+echo "  ssh ${REMOTE_HOST} 'sudo -iu ${REMOTE_USER} bash -lc \"cd ${REMOTE_DIR} && bash scripts/server_load_and_run.sh\"'"
