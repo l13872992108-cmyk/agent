@@ -5,9 +5,14 @@
 即可，无需 multiprocess 模式。指标值复用 ``_request_timing.finalize`` 的每请求
 收尾，不另起遍历。
 
-标签纪律：只放**有限集合**（entrypoint / status），**严禁** session_id / user /
+标签纪律：只放**有限集合**（entrypoint / outcome），**严禁** session_id / user /
 原始 skill 名 / 任何内部标识符——既防泄漏（指标对 Prometheus 可读）也防基数爆炸
 （每条 series ~3-4KB，无界标签直接 OOM）。tokens-by-model 留待需要时另接 usage 路径。
+
+``outcome`` 是请求**终态**（``ok`` / ``error``），供错误率（RED）口径用——批量经
+``request_timing_scope`` 捕获异常判定，流式由 ``close_reason=="errored"`` 判定。
+**刻意不是**工作流态（completed/active/in_progress/...）：那个仍留在 ``[request-summary]``
+日志的 ``status=`` 字段，业务态≠请求成败，混用会让错误率失真。
 
 ``/metrics`` 由 ``api.app`` 挂载，落在 ``BearerTokenMiddleware`` 之后（不在 auth
 ``_BYPASS_PATHS`` 内）——Prometheus 抓取须带 ``API_AUTH_TOKEN``。
@@ -25,7 +30,7 @@ from prometheus_client import (
 )
 
 _REQUESTS = Counter(
-    "skill_requests_total", "平台请求总数", ["entrypoint", "status"],
+    "skill_requests_total", "平台请求总数", ["entrypoint", "outcome"],
 )
 _LATENCY = Histogram(
     "skill_request_seconds", "平台请求耗时（秒）", ["entrypoint"],
@@ -42,13 +47,14 @@ _HTTP_DURATION = Histogram(
 )
 
 
-def observe_request(entrypoint: str, status: str, total_ms: int) -> None:
+def observe_request(entrypoint: str, outcome: str, total_ms: int) -> None:
     """在每请求收尾处记一笔（由 ``_request_timing.finalize`` 调用）。
 
+    ``outcome`` 为请求终态 ``ok`` / ``error``（见模块 docstring）。
     永不抛——监控埋点绝不能影响请求路径（同 ``_load_metrics`` 的 no-op-safe 约定）。
     """
     try:
-        _REQUESTS.labels(entrypoint=entrypoint, status=status).inc()
+        _REQUESTS.labels(entrypoint=entrypoint, outcome=outcome).inc()
         _LATENCY.labels(entrypoint=entrypoint).observe(total_ms / 1000.0)
     except Exception:
         pass

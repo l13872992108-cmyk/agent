@@ -128,16 +128,21 @@ def finalize(logger: Any) -> None:
     if rt is None:
         return
     logger.info("[request-summary] %s", rt.render())
-    # Single chokepoint for every request (batch + stream both use
-    # ``request_timing_scope``) → also feed the Prometheus request/latency
-    # metrics here. Lazy import keeps this module prometheus-free at load
-    # time; ``observe_request`` is itself no-op-safe.
+    # Single chokepoint for every request (batch via ``request_timing_scope``,
+    # stream via direct ``finalize`` in ``stream_lifecycle``) → also feed the
+    # Prometheus request/latency metrics here. Lazy import keeps this module
+    # prometheus-free at load time; ``observe_request`` is itself no-op-safe.
+    #
+    # ``outcome`` is the request *terminal* result (ok/error) for RED — set by
+    # the scope's except clause (batch) or ``close_reason`` (stream). Defaults
+    # to ``ok`` (reached finalize without an error signal). Deliberately NOT
+    # ``extras["status"]`` (that is the *workflow* state, kept in the log line).
     try:
         from _metrics import observe_request
 
         observe_request(
             rt.entrypoint,
-            str(rt.extras.get("status", "unknown")),
+            str(rt.extras.get("outcome", "ok")),
             rt.total_ms(),
         )
     except Exception:
@@ -160,5 +165,11 @@ def request_timing_scope(
     rt = start(entrypoint)
     try:
         yield rt
+    except Exception:
+        # Request raised → terminal outcome is error (for RED). CancelledError
+        # / KeyboardInterrupt are BaseException (not Exception) → not caught
+        # here, so a client-cancel isn't miscounted as a server error.
+        rt.set_extras(outcome="error")
+        raise
     finally:
         finalize(logger)

@@ -161,6 +161,11 @@ async def _finalize_streaming_lifecycle(
     set_timing_extras(
         done=done_flag,
         status="completed" if done_flag else "active",
+        # Terminal outcome for RED (skill_requests_total{outcome}). Only a
+        # genuinely errored stream counts as error; client-cancel
+        # ("interrupted") and normal/active closes are ok. ``status`` above
+        # stays the *workflow* state (completed/active) for the log line.
+        outcome="error" if close_reason == "errored" else "ok",
         llm_turns=request_usage.llm_turns,
         search_calls=request_usage.online_search_calls,
         kb_calls=request_usage.knowledge_qa_calls,
