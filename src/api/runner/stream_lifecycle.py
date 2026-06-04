@@ -157,6 +157,24 @@ async def _finalize_streaming_lifecycle(
     await thinking_channel.close()
     await inflight.release_stream(session_id)
 
+    # Axis-2 turn lifecycle: write the terminal state so a poll (and the
+    # restart reconciler) sees a definitive status instead of a stale
+    # ``running``. A hard restart never reaches finalize → the row stays
+    # ``running`` and ``reconcile_orphaned_turns`` resumes it; this path only
+    # runs when the turn ended inside the live process, so leaving it
+    # ``running`` here would falsely look orphaned on the NEXT restart.
+    # ``unknown`` shouldn't reach finalize (producers always set close_reason),
+    # but map it to ``error`` defensively rather than leave it resumable.
+    _terminal = {
+        "completed": sessions.TurnStatus.DONE,
+        "interrupted": sessions.TurnStatus.CANCELLED,
+        "errored": sessions.TurnStatus.ERROR,
+    }.get(close_reason, sessions.TurnStatus.ERROR)
+    await sessions.set_turn_status(
+        session_id, _terminal,
+        error=None if _terminal is sessions.TurnStatus.DONE else close_reason,
+    )
+
     request_usage = lifecycle.request_usage
     set_timing_extras(
         done=done_flag,

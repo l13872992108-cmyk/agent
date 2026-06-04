@@ -16,7 +16,7 @@ import asyncio
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -96,7 +96,7 @@ _RETRY_NUDGE = (
 # larger than 60s because the model in practice keeps writing stage outputs
 # during the retry pass instead of just emitting the missing marker, and a
 # tight cap turns a slow but successful turn into a ``TimeoutError("")`` →
-# ``async_status=error`` with an empty error string.
+# ``turn_status=error`` with an empty error string.
 _RETRY_TIMEOUT_FLOOR_SECONDS = 60
 
 
@@ -165,8 +165,22 @@ def _append_chunk(chunks: list[str], text: str) -> None:
     chunks.append(normalized)
 
 
-async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
-    """Drain a single client.receive_response() cycle into a _TurnFrame."""
+async def _consume_stream(
+    client: ClaudeSDKClient,
+    *,
+    on_sdk_session_id: Optional[Callable[[str], Awaitable[None]]] = None,
+) -> _TurnFrame:
+    """Drain a single client.receive_response() cycle into a _TurnFrame.
+
+    ``on_sdk_session_id`` — early-bind durability hook. Fired exactly once,
+    the moment the first SDK message carrying a ``session_id`` arrives (the
+    model's first frame, well before any multi-minute tool work), so the
+    platform can persist the ``sdk_session_id`` mid-turn instead of only at
+    turn end. This is what makes a FIRST turn interrupted by a restart
+    resumable: without it, an unfinished first turn has no persisted
+    ``sdk_session_id`` and ``reconcile_orphaned_turns`` downgrades it to
+    ``error`` (data loss). The authoritative end-of-turn bind still runs.
+    """
     chunks: list[str] = []
     skill_loaded = False
     sdk_session_id: Optional[str] = None
@@ -197,6 +211,19 @@ async def _consume_stream(client: ClaudeSDKClient) -> _TurnFrame:
                 "[sdk-latency] first_msg after %.0fms (type=%s)",
                 (first_msg_at - started_at) * 1000, type(msg).__name__,
             )
+        # Early-bind: persist sdk_session_id on the FIRST message that carries
+        # it (init / first AssistantMessage), not at turn end — see the hook's
+        # docstring above. Cleared after firing so we pay one fsync per turn,
+        # not per message (``synchronous=FULL``). Never lets a persist failure
+        # break the turn; the end-of-turn bind is the authoritative path.
+        if on_sdk_session_id is not None:
+            _early_sid = getattr(msg, "session_id", None)
+            if _early_sid:
+                _cb, on_sdk_session_id = on_sdk_session_id, None
+                try:
+                    await _cb(_early_sid)
+                except Exception as exc:
+                    logger.warning("[early-bind] session_id persist failed: %r", exc)
         if isinstance(msg, AssistantMessage):
             for block in msg.content:
                 if isinstance(block, TextBlock):
@@ -516,13 +543,21 @@ async def collect_turn(
     *,
     timeout: int,
     allow_retry: bool = True,
+    on_sdk_session_id: Optional[Callable[[str], Awaitable[None]]] = None,
 ) -> dict:
     """Run one collect cycle; on missing marker send a single nudge (TD-006).
 
     Returns a turn dict consumed by ``runner.py``: message, skill_loaded, done,
     session_state, sdk_session_id, duration_ms, cost_usd.
+
+    ``on_sdk_session_id`` — early-bind hook forwarded to the first
+    ``_consume_stream`` only (the retry reuses the same session, already
+    bound). See ``_consume_stream`` for the data-loss rationale.
     """
-    first = await asyncio.wait_for(_consume_stream(client), timeout=timeout)
+    first = await asyncio.wait_for(
+        _consume_stream(client, on_sdk_session_id=on_sdk_session_id),
+        timeout=timeout,
+    )
     # Carry the model name (post-fallback truth) into the ContextVar so any
     # downstream emission inside this request scope (clean_summary, audit)
     # sees it without having to re-extract from the ResultMessage.

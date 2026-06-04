@@ -78,7 +78,7 @@ async def interrupt_turn(session_id: str) -> dict:
        path is running (no pooled client) or the session is idle.
     2. ``Task.cancel()`` on the registered inflight task — backstop, raises
        ``CancelledError`` into ``_run_turn`` so ``_async_chat_task``'s
-       handler writes ``async_status=cancelled``.
+       handler writes ``turn_status=cancelled``.
 
     The session itself stays alive (sdk_session_id, session_state, workspace
     all preserved). Callers can immediately ``/chat`` or ``/continue`` with
@@ -155,7 +155,7 @@ async def interrupt_turn(session_id: str) -> dict:
         cancelled_task = True
         logger.info("[interrupt-task] session=%s outcome=cancel_issued", session_id)
         # Synchronous semantics: wait for the task to actually unwind so
-        # ``async_status=cancelled`` is persisted before we return. Cap the
+        # ``turn_status=cancelled`` is persisted before we return. Cap the
         # wait so a hung SDK subprocess can't block this endpoint
         # indefinitely; if the timeout fires the task is still cancelled,
         # the caller just won't get the post-cancel state in the response.
@@ -210,7 +210,7 @@ async def interrupt_turn(session_id: str) -> dict:
 
 async def _async_run_task(session_id: str, skill_name: str, topic: str, project_name: str, upstream: Optional[str] = None) -> None:
     try:
-        await sessions.set_async_status(session_id, sessions.AsyncStatus.RUNNING)
+        await sessions.set_turn_status(session_id, sessions.TurnStatus.RUNNING)
         result = await run_skill(
             session_id=session_id,
             skill_name=skill_name,
@@ -218,30 +218,30 @@ async def _async_run_task(session_id: str, skill_name: str, topic: str, project_
             project_name=project_name,
             upstream=upstream,
         )
-        await sessions.set_async_status(session_id, sessions.AsyncStatus.DONE, result=result)
+        await sessions.set_turn_status(session_id, sessions.TurnStatus.DONE, result=result)
     except asyncio.CancelledError:
-        await sessions.set_async_status(
-            session_id, sessions.AsyncStatus.CANCELLED, error="Task cancelled",
+        await sessions.set_turn_status(
+            session_id, sessions.TurnStatus.CANCELLED, error="Task cancelled",
         )
         raise
     except Exception as exc:
         logger.exception("[async-task-failed] kind=run")
-        await sessions.set_async_status(session_id, sessions.AsyncStatus.ERROR, error=str(exc))
+        await sessions.set_turn_status(session_id, sessions.TurnStatus.ERROR, error=str(exc))
 
 
 async def _async_chat_task(session_id: str, feedback: str) -> None:
     try:
-        await sessions.set_async_status(session_id, sessions.AsyncStatus.RUNNING)
+        await sessions.set_turn_status(session_id, sessions.TurnStatus.RUNNING)
         result = await chat(session_id=session_id, feedback=feedback)
-        await sessions.set_async_status(session_id, sessions.AsyncStatus.DONE, result=result)
+        await sessions.set_turn_status(session_id, sessions.TurnStatus.DONE, result=result)
     except asyncio.CancelledError:
-        await sessions.set_async_status(
-            session_id, sessions.AsyncStatus.CANCELLED, error="Task cancelled",
+        await sessions.set_turn_status(
+            session_id, sessions.TurnStatus.CANCELLED, error="Task cancelled",
         )
         raise
     except Exception as exc:
         logger.exception("[async-task-failed] kind=chat")
-        await sessions.set_async_status(session_id, sessions.AsyncStatus.ERROR, error=str(exc))
+        await sessions.set_turn_status(session_id, sessions.TurnStatus.ERROR, error=str(exc))
 
 
 # Auto-resume nudge sent to a restart-interrupted async session. NOT a bare
@@ -310,14 +310,57 @@ def _build_resume_nudge(session_state: Optional[dict]) -> str:
 # cadence would burn tokens forever. Read once at import; override via env.
 _ASYNC_RESUME_MAX_ATTEMPTS = int(os.getenv("ASYNC_RESUME_MAX_ATTEMPTS", "3"))
 
+# Boot-time resume fan-out cap. Each resumed turn spawns a ``claude`` CLI child
+# (~50-100 MB) and a fresh LLM stream; firing N at once would spike memory / FDs
+# / upstream rate exactly when the platform is trying to come up cleanly for
+# reconnecting clients. A semaphore caps how many resume turns run
+# *concurrently* — the rest are scheduled but block on the gate, so the cohort
+# rolls forward in batches of this size. Sessions are still all registered up
+# front (poll / cancel see them immediately); only the heavy work is gated.
+# Default 4; override via env. (HTTP requests have ``GlobalConcurrencyMiddleware``
+# but boot resume doesn't go through HTTP, so it needs its own cap.)
+_RESUME_CONCURRENCY = max(1, int(os.getenv("RESUME_CONCURRENCY", "4")))
 
-async def resume_orphaned_async(session_ids: list[str]) -> int:
+# Per-boot ceiling on how many restart-orphaned sessions auto-resume.
+# ``_RESUME_CONCURRENCY`` bounds how many run *at once*; this bounds the *total*
+# so a mass crash (hundreds of orphans) can't re-bill that many LLM turns over a
+# single boot. Overflow (most-stale first) is terminally-errored by
+# ``reconcile_orphaned_turns`` so a poll resolves instead of ghosting — the
+# client re-sends. ``0`` (default) = unlimited (preserve prior behavior; the
+# semaphore queue still throttles). Size it above realistic in-flight
+# (``API_GLOBAL_CONCURRENCY`` default 64) if you turn it on as a cost valve.
+_RESUME_MAX_TOTAL = max(0, int(os.getenv("RESUME_MAX_TOTAL", "0")))
+
+
+async def _gated_resume(
+    sem: asyncio.Semaphore, session_id: str, nudge: str,
+) -> None:
+    """Run one orphaned-session resume behind the boot fan-out semaphore.
+
+    Holding the gate for the whole turn (not just the spawn) is deliberate:
+    the resource we're protecting is the live ``claude`` subprocess + LLM
+    stream, which lives for the turn's duration, not just its first tick.
+    ``_async_chat_task`` owns its own status/error handling, so this wrapper
+    only needs the ``async with`` to release the slot when the turn ends.
+    """
+    async with sem:
+        await _async_chat_task(session_id, nudge)
+
+
+async def resume_orphaned_turns(session_ids: list[str]) -> int:
     """Re-enqueue restart-orphaned async tasks flagged resumable by
-    ``sessions.reconcile_orphaned_async``. Each resumes its SDK session via the
+    ``sessions.reconcile_orphaned_turns``. Each resumes its SDK session via the
     existing ``chat`` path (which builds ``resume=sdk_session_id`` internally)
     driven by ``_build_resume_nudge``, so the model continues from its persisted
     partial progress. Bumps the per-session attempt counter first (crash-loop
-    cap). Returns how many were successfully re-enqueued."""
+    cap).
+
+    Fan-out is bounded by ``_RESUME_CONCURRENCY`` (shared semaphore): at most
+    that many resumed turns run at once, the rest queue behind the gate so the
+    boot doesn't spawn one subprocess per orphan simultaneously. All sessions
+    are scheduled + registered before returning, so the count reflects how many
+    were enqueued (not how many have finished). Returns that enqueued count."""
+    sem = asyncio.Semaphore(_RESUME_CONCURRENCY)
     resumed = 0
     for sid in session_ids:
         try:
@@ -327,16 +370,41 @@ async def resume_orphaned_async(session_ids: list[str]) -> int:
             # the model re-localises precisely instead of guessing.
             meta = sessions.get(sid) or {}
             nudge = _build_resume_nudge(meta.get("session_state"))
-            task = asyncio.create_task(_async_chat_task(sid, nudge))
-            await sessions.register_task(sid, task)
+            # Register the resumed turn in the in-flight registry — the SAME
+            # lock /chat and /chat/stream consult. Without this the resume is
+            # invisible: a client reconnecting during the resume window gets
+            # verdict 'new' and cold-connects a SECOND SDK client racing the
+            # same resume jsonl. Registered here, the reconnect sees the
+            # session busy → 409 → the client falls back to polling (the
+            # documented recovery path). The nudge fingerprint never matches a
+            # user prompt, so a reconnect resolves to 'conflict', not 'attach'.
+            verdict, entry = await inflight.acquire(
+                sid, inflight.fingerprint(nudge),
+                lambda s=sid, n=nudge: asyncio.create_task(_gated_resume(sem, s, n)),
+            )
+            if verdict != "new" or entry is None:
+                # Boot registry is empty, so 'new' is expected; anything else
+                # means a turn is already in flight for this session — don't
+                # double-spawn.
+                logger.warning(
+                    "[async-resume] session=%s already in-flight (verdict=%s) — skip",
+                    sid, verdict,
+                )
+                continue
+            await sessions.register_task(sid, entry.task)
             resumed += 1
             logger.info("[async-resume] session=%s re-enqueued after restart", sid)
         except Exception as exc:
             # A single bad row must not block the rest of the boot resume sweep.
             logger.exception("[async-resume-failed] session=%s", sid)
-            await sessions.set_async_status(
-                sid, sessions.AsyncStatus.ERROR, error=f"resume_enqueue_failed: {exc}",
+            await sessions.set_turn_status(
+                sid, sessions.TurnStatus.ERROR, error=f"resume_enqueue_failed: {exc}",
             )
+    if resumed:
+        logger.info(
+            "[async-resume-batch] scheduled=%d max_concurrency=%d",
+            resumed, _RESUME_CONCURRENCY,
+        )
     return resumed
 
 
@@ -344,7 +412,7 @@ async def start_async(*, skill_name: str, topic: str, project_name: str, upstrea
     """Allocate a session_id, schedule the background run, return immediately."""
     session_id = sessions.new_session_id()
     set_session(session_id)
-    await sessions.set_async_status(session_id, sessions.AsyncStatus.QUEUED)
+    await sessions.set_turn_status(session_id, sessions.TurnStatus.QUEUED)
     await sessions.upsert(session_id, {
         "skill_name": skill_name,
         "project_name": project_name,
@@ -361,12 +429,12 @@ async def continue_async(*, session_id: str, feedback: str) -> asyncio.Task:
 
     Returns the scheduled ``asyncio.Task`` so the caller can hand it to the
     in-flight registry for concurrency dedup. The task itself runs the chat
-    turn and writes its result via ``sessions.set_async_status``.
+    turn and writes its result via ``sessions.set_turn_status``.
     """
     set_session(session_id)
     if sessions.get(session_id) is None:
         raise ValueError(f"Session not found: {session_id}")
-    await sessions.set_async_status(session_id, sessions.AsyncStatus.QUEUED)
+    await sessions.set_turn_status(session_id, sessions.TurnStatus.QUEUED)
     task = asyncio.create_task(_async_chat_task(session_id, feedback))
     await sessions.register_task(session_id, task)
     logger.info("[async-chat-queued] feedback_len=%d", len(feedback))

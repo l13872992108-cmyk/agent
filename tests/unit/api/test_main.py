@@ -304,14 +304,14 @@ async def test_session_status_returns_404_for_unknown(client):
 async def test_session_status_includes_async_fields(client):
     sid = sessions_mod.new_session_id()
     await sessions_mod.upsert(sid, {"skill_name": "demo", "project_name": "datavibe"})
-    await sessions_mod.set_async_status(
-        sid, sessions_mod.AsyncStatus.DONE, result={"ok": True},
+    await sessions_mod.set_turn_status(
+        sid, sessions_mod.TurnStatus.DONE, result={"ok": True},
     )
     resp = client.get(f"/api/v1/sessions/{sid}")
     assert resp.status_code == 200
     body = resp.json()
     assert body["session_id"] == sid
-    assert body["async_status"] == "done"
+    assert body["turn_status"] == "done"
     assert body["async_result"] == {"ok": True}
 
 

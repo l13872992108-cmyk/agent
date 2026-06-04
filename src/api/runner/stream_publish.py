@@ -27,6 +27,7 @@ from security import PromptInjectionError, find_missing_kb_files
 from _request_usage import RequestUsage
 
 from .. import csip
+from .. import sessions
 from .. import storage
 
 logger = get_logger("api.runner")
@@ -157,6 +158,10 @@ async def _publish_done_trailers(
         "event": "summary",
         "data": {"summary": summary_text},
     })
+    # Persist the streamed summary + bump idempotency seq so a poll after a
+    # restart (or in-memory eviction) still returns this turn's message — the
+    # SSE delivery is otherwise live-only. Same record path as the batch turn.
+    await sessions.record_turn_result(session_id, summary_text)
 
 
 async def _publish_resources_mid_turn(

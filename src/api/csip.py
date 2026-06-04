@@ -478,19 +478,21 @@ Stages (in order):
 {marker_quick_reference}{outputs_block}"""
 
 
-# Phase 1 of the marker → tool_use migration. Introduces the
-# ``mcp__platform__report_state`` tool as the *preferred* state channel
-# while keeping the prose ``[STATE: ...]`` marker as a fallback. The
-# manifest places this section BEFORE the marker reference so the model
-# reads "tool first, prose as backup" rather than the reverse.
+# SUPERSEDED — DO NOT INJECT. This block describes the abandoned Phase 1
+# design (tool_use as *preferred* state channel, placed before the marker
+# reference). That ordering was tried and REVERTED: it surfaced datavibe
+# boundary violation + conversation spam loop. The LOCKED decision is prose-
+# primary; the manifest no longer appends this constant (see the call-site
+# comment in ``build_manifest`` ~L665 and docs/91.design-rationale.md §15,
+# plus the CLAUDE.md "CSIP 架构不变量" section). The constant + its original
+# wording below are retained ONLY because unit tests reference them; the body
+# text still reads "tool_use first" purely as a historical artifact of what
+# Phase 1 shipped — it is NOT the current contract. If you are here proposing
+# to make tool_use primary again, read §15 first.
 #
-# Why both run in parallel during Phase 1: see conversation analysis
-# (marker miss rate ~25-33% in production prose-only mode). Tool_use is
-# expected to be substantially more reliable due to schema enforcement +
-# SDK-level RLHF on tool calls. We need real production data to confirm
-# before deprecating prose; running both channels lets the runtime audit
-# ``STATE_SOURCE source=tool_use|prose|none`` per turn for direct
-# hit-rate comparison.
+# Historical context for Phase 1 (why it was attempted): marker miss rate
+# ~25-33% in production prose-only mode; tool_use was expected to be more
+# reliable via schema enforcement. Production data did not bear this out.
 _CSIP_STATE_CHANNEL = """
 <CSIP_STATE_CHANNEL>
 

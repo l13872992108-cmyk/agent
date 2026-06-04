@@ -33,7 +33,7 @@ import asyncio
 import datetime
 import os
 import uuid
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, Awaitable, Callable, Optional
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -147,6 +147,7 @@ async def stream_turn(
     timeout: float,
     lang: str = "zh",
     raw_text_sink: list[str] | None = None,
+    on_sdk_session_id: Optional[Callable[[str], Awaitable[None]]] = None,
 ) -> AsyncIterator[tuple[str, dict]]:
     """Drain one ``client.receive_response()`` cycle as SSE event tuples.
 
@@ -154,6 +155,12 @@ async def stream_turn(
     blocks (markers stripped from the final block) so callers can run
     end-of-turn checks like grounding against the model's true output
     rather than the redacted wire view.
+
+    ``on_sdk_session_id`` — early-bind durability hook (streaming counterpart
+    of the batch ``_consume_stream`` one). Fired once, on the first SDK message
+    carrying a ``session_id``, so the platform persists ``sdk_session_id``
+    mid-turn and a FIRST streaming turn interrupted by a restart stays
+    resumable instead of being downgraded to ``error``.
     """
 
     turn_id = uuid.uuid4().hex
@@ -227,6 +234,19 @@ async def stream_turn(
             raise
         except StopAsyncIteration:
             break
+
+        # Early-bind: persist sdk_session_id on the FIRST message carrying it
+        # (see the hook's docstring). Cleared after firing → one fsync per turn,
+        # not per message. A persist failure never breaks the stream; the
+        # end-of-turn bind in stream.py stays authoritative.
+        if on_sdk_session_id is not None:
+            _early_sid = getattr(msg, "session_id", None)
+            if _early_sid:
+                _cb, on_sdk_session_id = on_sdk_session_id, None
+                try:
+                    await _cb(_early_sid)
+                except Exception as exc:
+                    logger.warning("[early-bind] session_id persist failed: %r", exc)
 
         if isinstance(msg, AssistantMessage):
             for block in msg.content:

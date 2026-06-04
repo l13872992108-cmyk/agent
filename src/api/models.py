@@ -226,8 +226,33 @@ class AsyncStatusResponse(BaseModel):
     created_at: Optional[datetime] = None
     last_active_at: Optional[datetime] = None
     status: str = "active"
-    async_status: Optional[str] = Field(
+    # Monotonic per-session turn counter — the idempotency key. Bumped once per
+    # completed turn; a restart-interrupted turn never commits one, so the
+    # resumed re-run yields exactly one new seq (consumers dedupe on this to
+    # avoid double-display/record). See docs/06 §1.1 幂等契约.
+    turn_seq: int = 0
+    # Latest completed turn's clean message, persisted on the session row so a
+    # poll after restart / in-memory eviction still returns it (was in-memory
+    # only via ``turn_result.message`` before).
+    message: Optional[str] = None
+    # Last committed CSIP workflow state (stage/gate/status/is_final). Exposed
+    # so a consumer recovering a turn after a platform restart can decide
+    # whether the workflow should auto-continue (mid-auto-stage) vs pause at a
+    # gate — the streaming ``state`` event isn't available on the poll path.
+    session_state: Optional[dict[str, Any]] = None
+    # Axis-2 turn lifecycle (canonical). Written by all three call modes
+    # (sync / streaming / async) — not async-specific despite the legacy
+    # ``async_*`` alias fields below. See docs/05 §"状态模型".
+    turn_status: Optional[str] = Field(
         default=None, description="queued | running | done | error | cancelled"
+    )
+    turn_result: Optional[dict[str, Any]] = None
+    turn_error: Optional[str] = None
+    # DEPRECATED aliases — same values as ``turn_*`` above, kept so existing
+    # clients (datavibe-backend) don't break on the rename. New integrations
+    # MUST read ``turn_*``; these will be removed once consumers have migrated.
+    async_status: Optional[str] = Field(
+        default=None, description="DEPRECATED alias of turn_status"
     )
     async_result: Optional[dict[str, Any]] = None
     async_error: Optional[str] = None

@@ -62,7 +62,7 @@ def _patch_run_dependencies(monkeypatch, *, collect_result: dict, project_root):
     """Patch the SDK client + collect_turn so runner.run_skill is hermetic."""
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
         return collect_result
 
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
@@ -186,7 +186,7 @@ csip:
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, project: stub_skill_md(workspace))
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
         return collect_result
 
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
@@ -264,7 +264,7 @@ async def test_run_skill_retries_once_when_required_output_missing(monkeypatch, 
 
     call_count = {"n": 0}
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
         call_count["n"] += 1
         # Side-effect: between the first turn (which "completed" but with the
         # file missing) and the second collect, the assistant writes the file.
@@ -317,7 +317,7 @@ async def test_run_skill_retries_in_conversation_when_output_empty(monkeypatch, 
 
     call_count = {"n": 0}
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
         call_count["n"] += 1
         if call_count["n"] == 2:
             # Retry round: assistant overwrites the empty file with real content.
@@ -366,7 +366,7 @@ async def test_run_skill_retry_uses_same_pooled_client(monkeypatch, tmp_path, tm
     monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace))
     monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
         # Second call writes the file so retry succeeds.
         if len(client.queries) == 2:
             (workspace / "output" / "final_report.md").write_text("# ok", encoding="utf-8")
@@ -417,7 +417,7 @@ async def test_run_skill_degrades_to_warning_when_retry_still_missing(monkeypatc
 
     call_count = {"n": 0}
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
         call_count["n"] += 1
         # File never gets written, even on retry.
         return completed_turn
@@ -511,7 +511,7 @@ async def test_chat_uses_stored_workspace(monkeypatch, tmp_path):
 
     captured: dict = {}
 
-    async def _capture(client, catalog, *, timeout, allow_retry=True):
+    async def _capture(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
         captured["client_options"] = client.options
         return {
             "message": "ok",
@@ -557,8 +557,54 @@ def test_build_resume_nudge_degrades_without_structured_state():
 
 
 @pytest.mark.asyncio
-async def test_resume_orphaned_async_reenqueues_with_nudge(monkeypatch, tmp_path):
-    """resume_orphaned_async re-enqueues a continuation with the resume nudge
+async def test_resume_orphaned_turns_caps_fan_out_concurrency(monkeypatch, tmp_path):
+    """Boot resume never runs more than RESUME_CONCURRENCY turns at once, even
+    with more orphans than the cap — the rest queue behind the semaphore."""
+    cap = 2
+    monkeypatch.setattr(runner, "_RESUME_CONCURRENCY", cap)
+
+    sids = []
+    for _ in range(5):
+        sid = sessions.new_session_id()
+        await sessions.upsert(sid, {"skill_name": "demo", "project_name": "datavibe"})
+        await sessions.bind_sdk_session(sid, f"sdk-{sid}")
+        sids.append(sid)
+
+    live = 0
+    peak = 0
+    release = asyncio.Event()
+
+    async def _fake_chat_task(session_id, feedback):
+        nonlocal live, peak
+        live += 1
+        peak = max(peak, live)
+        # Hold the slot until the test lets the whole cohort drain, so peak
+        # concurrency reflects the gate width rather than scheduling luck.
+        await release.wait()
+        live -= 1
+
+    monkeypatch.setattr(runner, "_async_chat_task", _fake_chat_task)
+
+    n = await runner.resume_orphaned_turns(sids)
+    assert n == 5  # all scheduled + registered up front
+    # Let the gated cohort fill the semaphore; bounded spin so the assertion
+    # doesn't ride on a single scheduler tick.
+    for _ in range(20):
+        if live >= cap:
+            break
+        await asyncio.sleep(0)
+    # The semaphore caps live turns at `cap` even though 5 orphans are queued.
+    assert live == cap, f"expected exactly {cap} concurrent resumes, saw {live}"
+    assert peak == cap
+    release.set()
+    await asyncio.gather(*(sessions._tasks[s] for s in sids))
+    # Never exceeded the gate width across the whole drain.
+    assert peak == cap
+
+
+@pytest.mark.asyncio
+async def test_resume_orphaned_turns_reenqueues_with_nudge(monkeypatch, tmp_path):
+    """resume_orphaned_turns re-enqueues a continuation with the resume nudge
     and bumps the per-session attempt counter (crash-loop cap input)."""
     sid = sessions.new_session_id()
     await sessions.upsert(sid, {
@@ -574,7 +620,7 @@ async def test_resume_orphaned_async_reenqueues_with_nudge(monkeypatch, tmp_path
 
     monkeypatch.setattr(runner, "_async_chat_task", _fake_chat_task)
 
-    n = await runner.resume_orphaned_async([sid])
+    n = await runner.resume_orphaned_turns([sid])
     assert n == 1
 
     task = sessions._tasks.get(sid)
@@ -585,21 +631,21 @@ async def test_resume_orphaned_async_reenqueues_with_nudge(monkeypatch, tmp_path
 
     with sessions._connect() as conn:
         row = conn.execute(
-            "SELECT async_resume_attempts FROM sessions WHERE session_id=?", (sid,),
+            "SELECT turn_resume_attempts FROM sessions WHERE session_id=?", (sid,),
         ).fetchone()
-    assert row["async_resume_attempts"] == 1
+    assert row["turn_resume_attempts"] == 1
 
 
 @pytest.mark.asyncio
 async def test_restart_resume_end_to_end(monkeypatch, tmp_path):
     """End-to-end (hermetic SDK): a mid-flight async task survives a simulated
-    restart — reconcile flags it resumable, resume_orphaned_async re-drives it
+    restart — reconcile flags it resumable, resume_orphaned_turns re-drives it
     through the REAL chat() path with a state-anchored nudge, and it reaches a
     terminal DONE. This is the full restart-recovery sequence app.py lifespan
     runs, minus the live Claude subprocess.
     """
     # 1. A session that already committed ≥1 turn before the "restart": bound
-    #    sdk_session_id + a committed CSIP state + async_status=running.
+    #    sdk_session_id + a committed CSIP state + turn_status=running.
     sid = sessions.new_session_id()
     workspace = tmp_path / sid
     stub_skill_md(workspace, skill_name="demo")
@@ -614,18 +660,18 @@ async def test_restart_resume_end_to_end(monkeypatch, tmp_path):
         },
     })
     await sessions.bind_sdk_session(sid, "sdk-mid")
-    await sessions.set_async_status(sid, sessions.AsyncStatus.RUNNING)
+    await sessions.set_turn_status(sid, sessions.TurnStatus.RUNNING)
 
     # 2. Simulate restart: the in-memory async snapshot + task registry are gone
     #    (module-level dicts don't survive a process restart).
-    sessions._async_status.clear()
+    sessions._turn_status.clear()
     sessions._tasks.clear()
 
     # 3. Hermetic SDK: capture the prompt the resumed turn sends; return a
     #    terminal DONE so the resumed turn "finishes" the work.
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
         return {
             "message": "resumed and finished",
             "skill_loaded": True,
@@ -639,9 +685,9 @@ async def test_restart_resume_end_to_end(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     # 4. Drive the lifespan restart-recovery sequence.
-    resumable = await sessions.reconcile_orphaned_async(runner._ASYNC_RESUME_MAX_ATTEMPTS)
+    resumable = await sessions.reconcile_orphaned_turns(runner._ASYNC_RESUME_MAX_ATTEMPTS)
     assert resumable == [sid]  # flagged resumable (has sdk_session_id), not errored
-    resumed = await runner.resume_orphaned_async(resumable)
+    resumed = await runner.resume_orphaned_turns(resumable)
     assert resumed == 1
     await sessions._tasks[sid]  # let the resumed task run to completion
 
@@ -655,15 +701,68 @@ async def test_restart_resume_end_to_end(monkeypatch, tmp_path):
     assert "gate=gate_summary" in sent
 
     # 5b. Seamless from the client's view: it polls and lands on a terminal DONE.
-    st = sessions.get_async_status(sid)
+    st = sessions.get_turn_status(sid)
     assert st is not None and st["status"] == "done"
 
     # 5c. Attempt counter bumped (crash-loop accounting input).
     with sessions._connect() as conn:
         row = conn.execute(
-            "SELECT async_resume_attempts FROM sessions WHERE session_id=?", (sid,),
+            "SELECT turn_resume_attempts FROM sessions WHERE session_id=?", (sid,),
         ).fetchone()
-    assert row["async_resume_attempts"] == 1
+    assert row["turn_resume_attempts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_registers_inflight_so_reconnect_conflicts(monkeypatch, tmp_path):
+    """After a restart auto-resume, the resumed turn is registered in the
+    in-flight registry, so a client reconnecting during the resume window is
+    told the session is busy (conflict → 409 → poll) instead of racing a SECOND
+    turn on the same sdk session. Covers BOTH reconnect paths: /chat (same
+    registry) and /chat/stream (cross-type guard)."""
+    sid = sessions.new_session_id()
+    await sessions.upsert(sid, {
+        "skill_name": "demo", "project_name": "datavibe",
+        "workspace_dir": str(tmp_path / sid),
+    })
+    await sessions.bind_sdk_session(sid, "sdk-mid")
+    await sessions.set_turn_status(sid, sessions.TurnStatus.RUNNING)
+    # Simulate restart: in-memory task/status + inflight registries wiped.
+    sessions._turn_status.clear()
+    sessions._tasks.clear()
+    runner.inflight.reset_for_tests()
+
+    blocker = asyncio.Event()
+
+    async def _blocking_chat_task(session_id, feedback):
+        await blocker.wait()  # keep the resumed turn in flight while we probe
+
+    monkeypatch.setattr(runner, "_async_chat_task", _blocking_chat_task)
+
+    resumable = await sessions.reconcile_orphaned_turns(runner._ASYNC_RESUME_MAX_ATTEMPTS)
+    assert resumable == [sid]
+    await runner.resume_orphaned_turns(resumable)
+
+    # The resumed turn now holds the in-flight slot.
+    assert runner.inflight.get(sid) is not None, "resume must register in-flight"
+
+    # /chat reconnect with a (different) user prompt → conflict, factory unran.
+    verdict, _ = await runner.inflight.acquire(
+        sid, runner.inflight.fingerprint("a user message"),
+        lambda: pytest.fail("must NOT start a second /chat turn during resume"),
+    )
+    assert verdict == "conflict"
+
+    # /chat/stream reconnect → conflict via the cross-type guard.
+    sverdict, _ = await runner.inflight.acquire_stream(
+        sid, runner.inflight.fingerprint("a user message"),
+        lambda: pytest.fail("must NOT start a second stream turn during resume"),
+    )
+    assert sverdict == "conflict"
+
+    blocker.set()
+    task = sessions._tasks.get(sid)
+    if task is not None:
+        await task
 
 
 # ---------------------------------------------------------------------------
@@ -685,10 +784,10 @@ async def test_start_async_lifecycle_completes(monkeypatch, tmp_path):
     # Wait for the background task to finish.
     for _ in range(50):
         await asyncio.sleep(0.01)
-        status = sessions.get_async_status(sid)
-        if status and status["status"] == sessions.AsyncStatus.DONE.value:
+        status = sessions.get_turn_status(sid)
+        if status and status["status"] == sessions.TurnStatus.DONE.value:
             break
-    final = sessions.get_async_status(sid)
+    final = sessions.get_turn_status(sid)
     assert final is not None
     assert final["status"] == "done"
     assert final["result"]["done"] is True
@@ -703,10 +802,10 @@ async def test_start_async_records_error_on_exception(monkeypatch):
     sid = await runner.start_async(skill_name="demo", topic="x", project_name="datavibe")
     for _ in range(50):
         await asyncio.sleep(0.01)
-        status = sessions.get_async_status(sid)
-        if status and status["status"] == sessions.AsyncStatus.ERROR.value:
+        status = sessions.get_turn_status(sid)
+        if status and status["status"] == sessions.TurnStatus.ERROR.value:
             break
-    final = sessions.get_async_status(sid)
+    final = sessions.get_turn_status(sid)
     assert final is not None
     assert final["status"] == "error"
     assert "kaboom" in (final.get("error") or "")
@@ -1026,7 +1125,7 @@ async def test_interrupt_swallows_client_failure(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_interrupt_cancels_inflight_task(monkeypatch, tmp_path):
     """When inflight has a registered task, interrupt cancels it and waits for
-    unwind so async_status=cancelled is persisted before the endpoint returns."""
+    unwind so turn_status=cancelled is persisted before the endpoint returns."""
     from api import inflight
 
     sid = sessions.new_session_id()

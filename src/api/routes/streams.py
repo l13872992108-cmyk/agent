@@ -70,6 +70,8 @@ def register(app: FastAPI, limiter: Limiter) -> None:
                 "Session has an in-flight stream with a different prompt. "
                 "Wait for it to complete or query GET /api/v1/sessions/{session_id}.",
             )
+        # None only on conflict (raised above) — new/attach carry a real entry.
+        assert entry is not None
 
         # On 'new' kick off the producer; 'attach' shares the live channel.
         #
@@ -144,6 +146,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
                 request_id, 500,
                 f"Unexpected inflight verdict for new session_id: {verdict}",
             )
+        assert entry is not None  # 'new' carries a real entry
 
         # Subscribe first (the channel drops events when nobody's
         # listening), then publish the synthetic session_id frame so

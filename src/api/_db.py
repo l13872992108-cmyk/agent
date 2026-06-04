@@ -36,8 +36,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     workspace_dir  TEXT,
     status         TEXT NOT NULL DEFAULT 'active',
     session_state  TEXT,
-    async_status   TEXT,
-    async_error    TEXT,
+    turn_status    TEXT,
+    turn_error     TEXT,
+    last_message   TEXT,
+    turn_seq       INTEGER NOT NULL DEFAULT 0,
     created_at     TEXT NOT NULL,
     last_active_at TEXT NOT NULL
 );
@@ -68,21 +70,58 @@ CREATE INDEX IF NOT EXISTS idx_resources_session ON resources(session_id);
 # before the schema bump pick up the new columns. SQLite's ``ALTER TABLE
 # ADD COLUMN`` lacks an ``IF NOT EXISTS`` form, so we swallow the
 # "duplicate column" error and rely on the explicit name match.
+# Legacy ``async_*`` → canonical ``turn_*`` column renames (axis-2 正名,
+# 2026-06-04). Applied before the ADD-COLUMN migrations below: an old DB
+# carries ``async_status`` / ``async_error`` / ``async_resume_attempts``;
+# rename them in place (data-preserving) so the ADDs that follow become
+# no-op duplicates. Guarded by a column-existence check in ``_rename_legacy_
+# columns`` (SQLite has no ``RENAME COLUMN IF EXISTS``). Why renamed: the
+# lifecycle column is written by ALL call modes (sync / streaming / async),
+# not async-only — the old name was a half-truth. See docs/05 §"状态模型".
+_COLUMN_RENAMES: tuple[tuple[str, str], ...] = (
+    ("async_status", "turn_status"),
+    ("async_error", "turn_error"),
+    ("async_resume_attempts", "turn_resume_attempts"),
+)
+
+
 _COLUMN_MIGRATIONS: tuple[str, ...] = (
     "ALTER TABLE resources ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE resources ADD COLUMN content_hash TEXT",
-    # Async task lifecycle persisted on the session row so a poll after a
-    # restart returns a definitive terminal state (not a None/ghost). NULL
-    # for sync-only sessions.
-    "ALTER TABLE sessions ADD COLUMN async_status TEXT",
-    "ALTER TABLE sessions ADD COLUMN async_error TEXT",
+    # Turn lifecycle persisted on the session row so a poll after a restart
+    # returns a definitive terminal state (not a None/ghost). NULL for a
+    # session whose turn never wrote a lifecycle (legacy rows). These ADDs are
+    # the fallback for ancient DBs that predate the column entirely; an old DB
+    # with ``async_*`` gets there via ``_COLUMN_RENAMES`` above (ADD → dup → swallowed).
+    "ALTER TABLE sessions ADD COLUMN turn_status TEXT",
+    "ALTER TABLE sessions ADD COLUMN turn_error TEXT",
     "ALTER TABLE sessions ADD COLUMN upstream_label TEXT",
-    # How many times this async session has been auto-resumed after a restart
+    # How many times this session's turn has been auto-resumed after a restart
     # interruption. Capped by ``ASYNC_RESUME_MAX_ATTEMPTS`` so a crash-loop
     # can't re-run (and re-bill) a job forever — see
-    # ``runner.resume_orphaned_async`` / ``sessions.reconcile_orphaned_async``.
-    "ALTER TABLE sessions ADD COLUMN async_resume_attempts INTEGER NOT NULL DEFAULT 0",
+    # ``runner.resume_orphaned_turns`` / ``sessions.reconcile_orphaned_turns``.
+    "ALTER TABLE sessions ADD COLUMN turn_resume_attempts INTEGER NOT NULL DEFAULT 0",
+    # Latest completed turn's clean message text + a monotonic per-session
+    # turn counter. Persisting the message means a poll after restart / in-memory
+    # eviction still returns it (was in-memory-only before). ``turn_seq`` is the
+    # idempotency key consumers dedupe on (re-runs after a restart-resume don't
+    # double-increment: an interrupted turn never commits a seq).
+    "ALTER TABLE sessions ADD COLUMN last_message TEXT",
+    "ALTER TABLE sessions ADD COLUMN turn_seq INTEGER NOT NULL DEFAULT 0",
 )
+
+
+def _rename_legacy_columns(conn: sqlite3.Connection) -> None:
+    """Rename pre-2026-06-04 ``async_*`` session columns to ``turn_*`` in place.
+
+    Only renames when the old column exists AND the new one doesn't, so it's
+    idempotent across boots and a no-op on fresh DBs (which get ``turn_*``
+    from ``_SCHEMA`` directly).
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+    for old, new in _COLUMN_RENAMES:
+        if old in cols and new not in cols:
+            conn.execute(f"ALTER TABLE sessions RENAME COLUMN {old} TO {new}")
 
 
 def connect() -> sqlite3.Connection:
@@ -91,7 +130,14 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_FILE, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
+    # FULL (not NORMAL) so a committed turn-lifecycle / session-state write
+    # survives not just an application crash but a power loss / OS kernel
+    # crash too — the platform's contract is "restart doesn't lose data"
+    # (docs/06 §8.5), and under NORMAL+WAL the last transactions before a
+    # power cut can roll back. The fsync-per-commit cost is affordable here:
+    # every write runs in a worker thread (``asyncio.to_thread``) off the
+    # event loop, and is per-turn (not per-token), so it's never on a hot path.
+    conn.execute("PRAGMA synchronous=FULL")
     return conn
 
 
@@ -99,6 +145,9 @@ def init() -> None:
     """Create both tables. Idempotent — safe to call repeatedly."""
     with connect() as conn:
         conn.executescript(_SCHEMA)
+        # Rename legacy async_* → turn_* BEFORE the ADD-COLUMN migrations so
+        # the renamed columns satisfy them (ADD → duplicate → swallowed).
+        _rename_legacy_columns(conn)
         for stmt in _COLUMN_MIGRATIONS:
             try:
                 conn.execute(stmt)

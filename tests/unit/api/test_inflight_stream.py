@@ -23,6 +23,7 @@ async def test_acquire_stream_new_registers_channel():
         "sess-1", inflight.fingerprint("hi"), lambda: ch,
     )
     assert verdict == "new"
+    assert entry is not None
     assert entry.channel is ch
     assert entry.prompt_fingerprint == inflight.fingerprint("hi")
     assert inflight.get_stream("sess-1") is entry
@@ -35,6 +36,7 @@ async def test_acquire_stream_attach_returns_existing_channel():
     _, entry1 = await inflight.acquire_stream("sess-2", fp, lambda: ch1)
     verdict, entry2 = await inflight.acquire_stream("sess-2", fp, lambda: ch2)
     assert verdict == "attach"
+    assert entry2 is not None
     assert entry2.channel is ch1
 
 
@@ -46,6 +48,47 @@ async def test_acquire_stream_conflict_on_different_prompt():
         "sess-3", inflight.fingerprint("b"), EventChannel,
     )
     assert verdict == "conflict"
+
+
+async def test_batch_acquire_conflicts_with_inflight_stream():
+    """A streaming turn owns the session → a /chat (batch) acquire is rejected
+    with ('conflict', None), and its task factory never runs. Without this
+    cross-type guard the batch turn would cold-connect a SECOND SDK client on
+    the same resume jsonl."""
+    await inflight.acquire_stream(
+        "sess-x", inflight.fingerprint("topic"), EventChannel,
+    )
+    verdict, entry = await inflight.acquire(
+        "sess-x", inflight.fingerprint("topic"),
+        lambda: pytest.fail("batch factory must NOT run while a stream is in flight"),
+    )
+    assert verdict == "conflict"
+    assert entry is None  # cross-type: no batch entry to hand back
+
+
+async def test_stream_acquire_conflicts_with_inflight_batch():
+    """A batch turn (e.g. a restart auto-resume) owns the session → a
+    /chat/stream acquire is rejected with ('conflict', None), factory unran."""
+    blocker = asyncio.Event()
+
+    async def _work():
+        await blocker.wait()
+
+    await inflight.acquire(
+        "sess-y", inflight.fingerprint("feedback"),
+        lambda: asyncio.create_task(_work()),
+    )
+    verdict, entry = await inflight.acquire_stream(
+        "sess-y", inflight.fingerprint("feedback"),
+        lambda: pytest.fail("stream factory must NOT run while a batch turn is in flight"),
+    )
+    assert verdict == "conflict"
+    assert entry is None
+
+    blocker.set()
+    batch_entry = inflight.get("sess-y")
+    if batch_entry is not None:
+        await batch_entry.task
 
 
 async def test_release_stream_clears_entry():

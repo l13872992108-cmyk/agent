@@ -13,8 +13,8 @@ description: 长跑压测——单 session 反复对话 + 并发 session，观�
 
 A. 单 session turn 累积
 - 起一个 datavibe session，topic 房地产相关。
-- 通过反复在 gate 处给「修订意见」把 turn 数推到接近 `_MAX_TURNS=50`（注意：跨 `/chat` `/continue` 累计，resume **不**重置；见 `docs/06` §8.1）；记 turn 40 / 45 / 49 / 50 / 51 时的：
-  - 平台响应内容（第 51 turn 应触发 SDK `ResultMessage(stop_reason="max_turns")` + audit `STOP reason=max_turns`；看响应字段 + UI 行为有没有优雅传达兜底）
+- 通过反复在 gate 处给「修订意见」把 turn 数推到接近 `_MAX_TURNS=150`（注意：跨 `/chat` `/continue` 累计，resume **不**重置；见 `docs/06` §8.1）；记 turn 145 / 148 / 149 / 150 / 151 时的：
+  - 平台响应内容（第 151 turn 应触发 SDK `ResultMessage(stop_reason="max_turns")` + audit `STOP reason=max_turns`；看响应字段 + UI 行为有没有优雅传达兜底）
   - audit log 量（行数 / 文件大小）
   - workspace 大小（`results/<run_id>/workspace`）
   - platform 进程 RSS

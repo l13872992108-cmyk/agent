@@ -61,7 +61,7 @@ async def _seeded_session(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
         return {
             "message": "seeded",
             "skill_loaded": False,
@@ -207,6 +207,71 @@ async def test_producer_emits_error_on_exception(monkeypatch, _seeded_session):
     assert any(e["event"] == "error" and e["data"]["code"] == "stream_failed"
                for e in main_events)
     assert any(e["event"] == "error" for e in thinking_events)
+
+
+async def test_producer_records_turn_status_done(monkeypatch, _seeded_session):
+    """A completed streaming turn writes axis-2 turn_status=done so a poll
+    (and the restart reconciler) sees a definitive terminal state."""
+    sid = _seeded_session
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
+        yield "main", {"event": "text_chunk", "data": {"text": "raw answer"}}
+        yield "main", {"event": "turn_end", "data": {
+            "done": True, "duration_ms": 5, "cost_usd": 0.0,
+            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
+        }}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    from api.chat import summary as summary_mod
+    async def fake_summary(text, **kw):
+        return "clean summary"
+    monkeypatch.setattr(summary_mod, "generate_clean_summary", fake_summary)
+
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    await main_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    turn = sessions.get_turn_status(sid)
+    assert turn is not None and turn["status"] == "done"
+    # The streamed summary + idempotency seq are persisted (survive restart):
+    # the seeding run is seq 1, this completed turn is seq 2.
+    meta = sessions.get(sid)
+    assert meta is not None
+    assert meta["turn_seq"] == 2
+    assert meta["last_message"] == "clean summary"
+
+
+async def test_producer_records_turn_status_error(monkeypatch, _seeded_session):
+    """A failed streaming turn writes axis-2 turn_status=error."""
+    sid = _seeded_session
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        raise RuntimeError("boom")
+        yield  # unreachable — make this an async generator
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+    monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    main_ch = EventChannel()
+    thinking_ch = EventChannel()
+    await main_ch.subscribe()
+    await thinking_ch.subscribe()
+
+    await runner._stream_producer(
+        session_id=sid, feedback="hi", lang="zh",
+        main_channel=main_ch, thinking_channel=thinking_ch,
+    )
+
+    turn = sessions.get_turn_status(sid)
+    assert turn is not None and turn["status"] == "error"
 
 
 async def test_producer_404_when_session_missing(monkeypatch):

@@ -69,20 +69,33 @@ async def acquire(
     session_id: str,
     prompt_fingerprint: str,
     task_factory: Callable[[], asyncio.Task],
-) -> tuple[Verdict, InFlightTurn]:
+) -> tuple[Verdict, InFlightTurn | None]:
     """Atomic check-or-register for a session's in-flight turn.
 
     - ``new``: no entry existed; ``task_factory()`` was called inside the
       lock to create the task and the new ``InFlightTurn`` is registered.
     - ``attach``: an entry exists with the same fingerprint; caller should
       await ``entry.task``. ``task_factory`` is **not** called.
-    - ``conflict``: an entry exists with a different fingerprint; caller
-      should reject (e.g. HTTP 409) without awaiting. ``task_factory`` is
-      **not** called.
+    - ``conflict``: a turn is already in flight for this session — either a
+      different-prompt batch turn (entry returned) or ANY streaming turn
+      (entry is ``None``, since a batch awaiter can't attach to a stream
+      channel). Caller should reject (e.g. HTTP 409) without awaiting;
+      ``task_factory`` is **not** called.
 
-    The registry pops the entry automatically when the task finishes.
+    Batch and streaming turns share ``_lock`` (one mutex over both
+    registries) so the cross-type check below is race-free — two requests
+    of different kinds for the same session can't both see an empty registry
+    and both register. The registry pops the batch entry automatically when
+    the task finishes.
     """
     async with _lock:
+        # Cross-type guard: a streaming turn already owns this session. A
+        # batch turn would cold-connect a SECOND SDK client racing the same
+        # resume jsonl, so reject. ``None`` entry — there's no batch entry to
+        # hand back, and the caller only reads ``entry`` on new/attach.
+        if session_id in _inflight_streams:
+            _load_metrics.note_rej409()
+            return ("conflict", None)
         existing = _inflight.get(session_id)
         if existing is None:
             task = task_factory()
@@ -159,21 +172,31 @@ class InFlightStreamTurn:
     started_at: float
 
 
+# Guarded by the SAME ``_lock`` as ``_inflight`` (not a separate mutex) so the
+# cross-type checks in ``acquire`` / ``acquire_stream`` are race-free.
 _inflight_streams: dict[str, InFlightStreamTurn] = {}
-_stream_lock = asyncio.Lock()
 
 
 async def acquire_stream(
     session_id: str,
     prompt_fingerprint: str,
     channel_factory: Callable[[], EventChannel],
-) -> tuple[Verdict, InFlightStreamTurn]:
+) -> tuple[Verdict, InFlightStreamTurn | None]:
     """Atomic check-or-register for a streaming turn.
 
-    Same verdicts as :func:`acquire`. The factory only runs on ``new``;
-    cleanup is the caller's job (``release_stream`` after channel close).
+    Same verdicts as :func:`acquire`, including the cross-type guard: if a
+    batch turn already owns this session, returns ``("conflict", None)`` (a
+    stream subscriber can't attach to a batch ``Task``). The factory only
+    runs on ``new``; cleanup is the caller's job (``release_stream`` after
+    channel close). Shares ``_lock`` with :func:`acquire`.
     """
-    async with _stream_lock:
+    async with _lock:
+        # Cross-type guard: a batch turn (incl. a restart auto-resume, which
+        # registers here too) already owns this session. Reject rather than
+        # start a second turn racing the same resume jsonl.
+        if session_id in _inflight:
+            _load_metrics.note_rej409()
+            return ("conflict", None)
         existing = _inflight_streams.get(session_id)
         if existing is None:
             ch = channel_factory()
@@ -193,7 +216,7 @@ async def acquire_stream(
 
 async def release_stream(session_id: str) -> None:
     """Drop the stream entry once the channel has been closed."""
-    async with _stream_lock:
+    async with _lock:
         _inflight_streams.pop(session_id, None)
 
 

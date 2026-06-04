@@ -122,11 +122,11 @@ def _isolate_session_state(tmp_path, monkeypatch):
     db_path = tmp_path / "_sessions.db"
     monkeypatch.setattr(_db, "DB_FILE", db_path)
     sessions_mod.init()
-    sessions_mod._async_status.clear()
+    sessions_mod._turn_status.clear()
     sessions_mod._tasks.clear()
     inflight.reset_for_tests()
     yield
-    sessions_mod._async_status.clear()
+    sessions_mod._turn_status.clear()
     sessions_mod._tasks.clear()
     inflight.reset_for_tests()
 

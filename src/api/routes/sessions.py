@@ -66,7 +66,9 @@ def register(app: FastAPI, limiter: Limiter) -> None:
                 "Wait for it to complete or query GET /api/v1/sessions/{session_id}.",
             )
 
-        # Both 'new' and 'attach' await the same task.
+        # Both 'new' and 'attach' carry a real entry (None only on conflict,
+        # which raised above).
+        assert entry is not None
         try:
             result = await entry.task
         except ValueError as exc:
@@ -123,7 +125,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # 'new' = task scheduled this call; 'attach' = idempotent retry,
         # the existing task is still running. Both surface the same shape.
         return AsyncContinueResponse(
-            session_id=session_id, status=sessions_mod.AsyncStatus.QUEUED.value,
+            session_id=session_id, status=sessions_mod.TurnStatus.QUEUED.value,
         )
 
     @app.get("/api/v1/sessions/{session_id}", response_model=AsyncStatusResponse)
@@ -133,7 +135,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         meta = sessions_mod.get(session_id)
         if meta is None:
             raise http_error(request.state.request_id, 404, f"Session not found: {session_id}")
-        async_status = sessions_mod.get_async_status(session_id) or {}
+        turn = sessions_mod.get_turn_status(session_id) or {}
         return AsyncStatusResponse(
             session_id=session_id,
             skill_name=meta.get("skill_name"),
@@ -141,9 +143,19 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             created_at=meta.get("created_at"),
             last_active_at=meta.get("last_active_at"),
             status=meta.get("status", "active"),
-            async_status=async_status.get("status"),
-            async_result=async_status.get("result"),
-            async_error=async_status.get("error"),
+            # Idempotency key + persisted message (survive restart; from the row).
+            turn_seq=meta.get("turn_seq", 0) or 0,
+            message=meta.get("last_message"),
+            # Last committed CSIP state — lets a recovering consumer decide
+            # auto-continue vs gate-pause without the streaming state event.
+            session_state=meta.get("session_state"),
+            # Canonical axis-2 fields + deprecated async_* aliases (same values).
+            turn_status=turn.get("status"),
+            turn_result=turn.get("result"),
+            turn_error=turn.get("error"),
+            async_status=turn.get("status"),
+            async_result=turn.get("result"),
+            async_error=turn.get("error"),
         )
 
     @app.post(

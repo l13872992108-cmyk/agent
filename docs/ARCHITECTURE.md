@@ -179,10 +179,10 @@ runner.run_skill(session_id, skill_name, topic, project_name)
 ```
 POST .../tasks/<skill>/execute → start_async()
    ├─ sessions.new_session_id()
-   ├─ AsyncStatus.QUEUED
+   ├─ TurnStatus.QUEUED
    └─ asyncio.create_task(_async_run_task) → 后台跑
                                   ↓
-                          AsyncStatus.RUNNING → DONE / ERROR / CANCELLED
+                          TurnStatus.RUNNING → DONE / ERROR / CANCELLED
 
 GET .../sessions/<sid>            → 查 async_status + 最新 result
 POST .../sessions/<sid>/continue  → continue_async(feedback)（必须 DONE 状态）

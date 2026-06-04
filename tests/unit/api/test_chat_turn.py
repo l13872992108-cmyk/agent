@@ -28,8 +28,11 @@ class _FakeToolUseBlock:
 
 
 class _FakeAssistantMessage:
-    def __init__(self, blocks: list):
+    def __init__(self, blocks: list, *, session_id=None):
         self.content = blocks
+        # Real AssistantMessage carries session_id (message_parser passes
+        # ``data.get("session_id")``); the early-bind hook reads it here.
+        self.session_id = session_id
 
 
 class _FakeResultMessage:
@@ -699,7 +702,7 @@ async def test_collect_turn_does_not_log_retry_result_when_retry_disabled(caplog
 # ---------------------------------------------------------------------------
 # CSIP retry timeout scaling — fixed regression where heavy projects (datavibe
 # 1800s base) hit a 60s retry cap and surfaced as ``TimeoutError("")`` →
-# empty ``async_error``. The retry now scales as ``main_timeout // 4`` with a
+# empty ``turn_error``. The retry now scales as ``main_timeout // 4`` with a
 # 60s floor so per-project overrides propagate naturally.
 # ---------------------------------------------------------------------------
 
@@ -1156,3 +1159,107 @@ async def test_consume_stream_hides_upstream_error_surfaced_as_textblock():
         "quota-upgrade", "upgrade to get more",
     ):
         assert leak not in low, f"leaked upstream detail {leak!r} in {frame.text!r}"
+
+
+# ---------------------------------------------------------------------------
+# Early-bind durability hook (restart-resumability of a FIRST turn)
+#
+# The SDK assigns session_id on its first frame, but the platform used to
+# persist it only at turn end. A first turn interrupted mid-flight by a
+# restart then had no sdk_session_id → reconcile downgraded it to ``error``
+# (lost work). The ``on_sdk_session_id`` hook binds it the moment it appears.
+# ---------------------------------------------------------------------------
+
+class _RaisingStream:
+    """Yields a few messages, then raises — simulates a mid-turn crash/restart."""
+
+    def __init__(self, messages: list, exc: BaseException):
+        self._messages = list(messages)
+        self._exc = exc
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._messages:
+            return self._messages.pop(0)
+        raise self._exc
+
+
+class _RaisingClient:
+    def __init__(self, messages: list, exc: BaseException):
+        self._messages = messages
+        self._exc = exc
+
+    def receive_response(self):
+        return _RaisingStream(self._messages, self._exc)
+
+
+@pytest.mark.asyncio
+async def test_consume_stream_early_binds_session_id_from_first_message():
+    """The hook fires with the session_id carried by the first AssistantMessage,
+    not the one on the trailing ResultMessage."""
+    seen: list[str] = []
+
+    async def _hook(sid: str) -> None:
+        seen.append(sid)
+
+    client = _FakeClient([[
+        _FakeAssistantMessage([_FakeTextBlock("working...")], session_id="sdk-early"),
+        _FakeResultMessage(session_id="sdk-early", duration_ms=10, cost_usd=0.0),
+    ]])
+    await stream_mod._consume_stream(client, on_sdk_session_id=_hook)  # type: ignore[arg-type]
+    assert seen == ["sdk-early"]
+
+
+@pytest.mark.asyncio
+async def test_consume_stream_early_bind_fires_before_turn_completes():
+    """Data-loss regression: when the stream dies AFTER the first frame but
+    BEFORE the ResultMessage (a restart mid-turn), the hook must already have
+    fired — that's what makes the interrupted first turn resumable."""
+    seen: list[str] = []
+
+    async def _hook(sid: str) -> None:
+        seen.append(sid)
+
+    client = _RaisingClient(
+        [_FakeAssistantMessage([_FakeTextBlock("half done")], session_id="sdk-x")],
+        RuntimeError("connection reset (restart)"),
+    )
+    with pytest.raises(RuntimeError):
+        await stream_mod._consume_stream(client, on_sdk_session_id=_hook)  # type: ignore[arg-type]
+    assert seen == ["sdk-x"], "session_id must be bound before the turn was interrupted"
+
+
+@pytest.mark.asyncio
+async def test_consume_stream_early_bind_fires_exactly_once():
+    """One fsync per turn, not per message: the hook fires only on the first
+    message that carries a session_id, even across many frames."""
+    calls: list[str] = []
+
+    async def _hook(sid: str) -> None:
+        calls.append(sid)
+
+    client = _FakeClient([[
+        _FakeAssistantMessage([_FakeTextBlock("a")], session_id="sdk-1"),
+        _FakeAssistantMessage([_FakeTextBlock("b")], session_id="sdk-1"),
+        _FakeResultMessage(session_id="sdk-1", duration_ms=10, cost_usd=0.0),
+    ]])
+    await stream_mod._consume_stream(client, on_sdk_session_id=_hook)  # type: ignore[arg-type]
+    assert calls == ["sdk-1"]
+
+
+@pytest.mark.asyncio
+async def test_consume_stream_early_bind_failure_does_not_break_turn():
+    """The hook is best-effort durability — a persist failure is swallowed so a
+    transient DB write error can't fail an otherwise-healthy turn."""
+    async def _hook(sid: str) -> None:
+        raise OSError("disk full")
+
+    client = _FakeClient([[
+        _FakeAssistantMessage([_FakeTextBlock("hello")], session_id="sdk-9"),
+        _FakeResultMessage(session_id="sdk-9", duration_ms=10, cost_usd=0.0),
+    ]])
+    frame = await stream_mod._consume_stream(client, on_sdk_session_id=_hook)  # type: ignore[arg-type]
+    assert "hello" in frame.text
+    assert frame.sdk_session_id == "sdk-9"

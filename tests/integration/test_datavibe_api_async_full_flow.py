@@ -7,7 +7,7 @@ a Business Backend would use when it wants to hand off long-running work to
 the platform and poll for progress instead of blocking on the HTTP request:
 
     POST /api/v1/projects/datavibe/conversations/datavibe/execute   →  202 + session_id
-    GET  /api/v1/sessions/{id}                                      →  poll async_status
+    GET  /api/v1/sessions/{id}                                      →  poll turn_status
     POST /api/v1/sessions/{id}/continue                             →  202, drive next gate
     GET  /api/v1/sessions/{id}/resources                            →  list outputs
     GET  /api/v1/sessions/{id}/resources/{rid}                      →  download report
@@ -129,10 +129,10 @@ def _require_credentials():
 # ---------------------------------------------------------------------------
 
 def _poll_until_terminal(client, session_id: str, headers: dict) -> dict:
-    """Block until ``async_status`` flips to done/error/cancelled.
+    """Block until ``turn_status`` flips to done/error/cancelled.
 
     Returns the FULL response body of the final ``GET /sessions/{id}`` (so the
-    caller has access to ``async_result``, ``async_error``, and any metadata).
+    caller has access to ``async_result``, ``turn_error``, and any metadata).
     Fails the test if the task errors, gets cancelled, or exceeds the budget.
     """
     deadline = time.monotonic() + PER_TURN_POLL_BUDGET_SECONDS
@@ -146,10 +146,10 @@ def _poll_until_terminal(client, session_id: str, headers: dict) -> dict:
                 f"{resp.text[:500]}"
             )
         body = resp.json()
-        status = body.get("async_status")
+        status = body.get("turn_status")
         if status != last_status:
             log.info(
-                "[poll #%d] async_status %s → %s",
+                "[poll #%d] turn_status %s → %s",
                 poll_count, last_status, status,
             )
             last_status = status
@@ -159,11 +159,11 @@ def _poll_until_terminal(client, session_id: str, headers: dict) -> dict:
             return body
         if status == "error":
             pytest.fail(
-                f"async task ended in error: {body.get('async_error')!r}\n"
+                f"async task ended in error: {body.get('turn_error')!r}\n"
                 f"full body: {body}"
             )
         if status == "cancelled":
-            pytest.fail(f"async task was cancelled: {body.get('async_error')!r}")
+            pytest.fail(f"async task was cancelled: {body.get('turn_error')!r}")
 
         time.sleep(POLL_INTERVAL_SECONDS)
 

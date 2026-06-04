@@ -347,8 +347,9 @@ async def lifespan(app: FastAPI):
     from . import runner
     resumable_async: list[str] = []
     try:
-        resumable_async = await sessions.reconcile_orphaned_async(
-            runner._ASYNC_RESUME_MAX_ATTEMPTS
+        resumable_async = await sessions.reconcile_orphaned_turns(
+            runner._ASYNC_RESUME_MAX_ATTEMPTS,
+            runner._RESUME_MAX_TOTAL,
         )
         if resumable_async:
             log.info("[startup] %d orphaned async task(s) flagged resumable", len(resumable_async))
@@ -368,10 +369,10 @@ async def lifespan(app: FastAPI):
     # Runs after ``regenerate_all`` so project workspaces are warm. Each
     # re-enqueues a continuation turn driven by ``_build_resume_nudge`` (resume via
     # the persisted ``sdk_session_id``). Non-fatal — a failed resume per
-    # session is downgraded to ``error`` inside ``resume_orphaned_async``.
+    # session is downgraded to ``error`` inside ``resume_orphaned_turns``.
     if resumable_async:
         try:
-            resumed = await runner.resume_orphaned_async(resumable_async)
+            resumed = await runner.resume_orphaned_turns(resumable_async)
             log.info("[startup] auto-resumed %d/%d orphaned async task(s)",
                      resumed, len(resumable_async))
         except Exception as exc:
@@ -436,6 +437,23 @@ async def lifespan(app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 pass
+        # Phase 2 graceful drain — MUST run before ``shutdown_pool``: latch
+        # shutdown mode (so tearing-down tasks can't downgrade their status)
+        # then reclassify every in-flight turn to ``interrupted_resumable`` in
+        # one UPDATE while the rows still say ``running``. Disconnecting clients
+        # below would otherwise race the in-flight tasks into error/cancelled,
+        # leaving them unresumable on next boot. The marked rows are picked up
+        # by ``reconcile_orphaned_turns`` at startup.
+        try:
+            sessions.begin_shutdown()
+            drained = await sessions.mark_inflight_interrupted_resumable()
+            if drained:
+                log.info(
+                    "[shutdown-drain] marked %d in-flight turn(s) interrupted_resumable",
+                    drained,
+                )
+        except Exception as exc:
+            log.warning("[shutdown-drain] failed: %s", exc)
         # Disconnect every cached SDK client cleanly so the claude CLI
         # subprocesses exit instead of being orphaned at process teardown.
         from . import runner

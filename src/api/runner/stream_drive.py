@@ -151,10 +151,20 @@ async def _drive_stream_turn(
     first_thinking_at: Optional[float] = None
     first_text_at: Optional[float] = None
     first_tool_at: Optional[float] = None
+    # Early-bind durability hook: persist sdk_session_id the moment the SDK
+    # emits it (first message), not at turn_end — so a FIRST streaming turn
+    # (``/start/stream``) interrupted by a restart is resumable instead of
+    # downgraded to ``error``. Lazy sessions import mirrors the ``stream_events``
+    # import below (avoids a module-load cycle through the runner package).
+    async def _early_bind(sdk_sid: str) -> None:
+        from .. import sessions
+        await sessions.bind_sdk_session(session_id, sdk_sid)
+
     try:
         async for ch, evt in stream_events.stream_turn(
             client, catalog, timeout=timeout, lang=lang,
             raw_text_sink=raw_text_sink,
+            on_sdk_session_id=_early_bind,
         ):
             if ch == "main":
                 await main_channel.publish(evt)

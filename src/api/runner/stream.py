@@ -89,6 +89,11 @@ async def _stream_producer(
         lang=lang,
         request_timing_label="stream-chat",
     )
+    # Axis-2: mark this turn in-progress so a restart mid-turn leaves a
+    # ``running`` row that ``reconcile_orphaned_turns`` resumes (parity with
+    # the async path). The continuation row already exists, so this persists;
+    # terminal state is written in ``_finalize_streaming_lifecycle``.
+    await sessions.set_turn_status(session_id, sessions.TurnStatus.RUNNING)
     used_pool = False
     client: Optional[ClaudeSDKClient] = None
     done_flag = False  # captured in outer finally for session-level emit
@@ -301,6 +306,11 @@ async def _run_skill_stream_producer(
         lang=lang,
         request_timing_label="stream-skill",
     )
+    # Axis-2: mark in-progress. First-turn row doesn't exist until the upsert
+    # below, so this is in-memory only until then (parity with start_async's
+    # QUEUED-before-upsert); an interrupted first turn has no sdk_session_id to
+    # resume anyway, so reconcile correctly errors it rather than resuming.
+    await sessions.set_turn_status(session_id, sessions.TurnStatus.RUNNING)
     used_pool = False
     client: Optional[ClaudeSDKClient] = None
     done_flag = False

@@ -65,7 +65,7 @@ async def seeded_session(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True):
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
         return {
             "message": "seeded",
             "skill_loaded": False,

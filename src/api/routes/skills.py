@@ -28,7 +28,7 @@ def _check_topic_limit(request_id: str, project: str, topic: str) -> None:
     per-project (default 4000, raised for e.g. pptx so callers can pass a full
     markdown outline). Reject early — before session/workspace allocation — and
     for the async path too, so an over-limit input fails fast at submit rather
-    than surfacing later as ``async_status=error``.
+    than surfacing later as ``turn_status=error``.
     """
     limit = get_topic_max_chars(project)
     if len(topic) > limit:
@@ -72,7 +72,7 @@ async def _execute_async(request: Request, project: str, skill: str, req: AsyncS
         project_name=project,
         upstream=req.upstream,
     )
-    return AsyncStartResponse(session_id=session_id, status=sessions.AsyncStatus.QUEUED.value)
+    return AsyncStartResponse(session_id=session_id, status=sessions.TurnStatus.QUEUED.value)
 
 
 def register(app: FastAPI, limiter: Limiter) -> None:

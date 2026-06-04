@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 from claude_agent_sdk import ClaudeSDKClient
 
@@ -143,6 +143,7 @@ async def _collect_with_outputs_retry(
     workspace: Optional[Path],
     *,
     timeout: int,
+    on_sdk_session_id=None,
 ) -> dict:
     """Wrap ``collect_turn`` with conversational outputs retry.
 
@@ -156,7 +157,9 @@ async def _collect_with_outputs_retry(
     has no marker, fall back to the current state rather than triggering
     yet another nudge.
     """
-    turn = await collect_turn(client, catalog, timeout=timeout)
+    turn = await collect_turn(
+        client, catalog, timeout=timeout, on_sdk_session_id=on_sdk_session_id,
+    )
     if not turn.get("done") or not catalog.outputs or workspace is None:
         return turn
 
@@ -294,6 +297,20 @@ async def _run_turn(
     timeout = get_request_timeout(project_name)
     workspace = ws.workspace_from_options(options)
 
+    # Early-bind hook (cold path only — the pooled path is always a continue,
+    # so its session already has a persisted sdk_session_id). Persists the SDK
+    # session id mid-turn so a FIRST turn interrupted by a restart is resumable
+    # instead of being downgraded to ``error``. None when the caller didn't
+    # opt into pooling (no session_id → nothing to bind against).
+    _early_bind: Optional[Callable[[str], Awaitable[None]]] = None
+    if session_id is not None:
+        _bind_sid = session_id
+
+        async def _do_early_bind(sdk_sid: str) -> None:
+            await sessions.bind_sdk_session(_bind_sid, sdk_sid)
+
+        _early_bind = _do_early_bind
+
     # ② Marker reanchor (recency): append the condensed [STATE: ...] reminder
     # at the end of every turn's user prompt — closest to the generation point.
     # Counters the drift where the opening manifest's marker rules fall out of
@@ -319,6 +336,7 @@ async def _run_turn(
             await client.query(prompt)
             result = await _collect_with_outputs_retry(
                 client, catalog, workspace, timeout=timeout,
+                on_sdk_session_id=_early_bind,
             )
         except Exception as exc:
             # Classify the failure so ``grep '\[turn-failed\]'`` answers
@@ -516,6 +534,10 @@ async def run_skill(
             outputs=catalog.outputs,
         )
         finalized["session_id"] = session_id
+        # Persist the turn's message + bump the idempotency seq (survives restart).
+        finalized["turn_seq"] = await sessions.record_turn_result(
+            session_id, finalized.get("message", "") or "",
+        )
         _attach_request_usage(finalized, request_usage, session_id)
         # Surface end-of-request facts on the ``[request-summary]`` line so
         # one grep answers "did this finish, and as what" — including the
@@ -611,6 +633,10 @@ async def chat(*, session_id: str, feedback: str) -> dict:
             outputs=catalog.outputs,
         )
         finalized["session_id"] = session_id
+        # Persist the turn's message + bump the idempotency seq (survives restart).
+        finalized["turn_seq"] = await sessions.record_turn_result(
+            session_id, finalized.get("message", "") or "",
+        )
         _attach_request_usage(finalized, request_usage, session_id)
         set_timing_extras(
             done=bool(finalized.get("done")),
