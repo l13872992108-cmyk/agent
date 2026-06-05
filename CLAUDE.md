@@ -24,6 +24,10 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 
 > 完整安全总览（防御分层 / 防线清单 / 间接注入专题 / checklist / 应急响应）见 [`docs/92.security.md`](docs/92.security.md)。本段是改代码时必须遵守的不变量摘要。
 
+**Skill 资产保护北极星（评估纲，完整分层见 [`.claude/README.md`](.claude/README.md) 「零、核心目标」）**：Skill 既是执行引擎又是核心资产，目标**按价值分层，不是"任何内部字符串都不能漏"**——🔴 **P0 核心 know-how**（方法论 / 专家规则 / 提示词 / 决定产出质量的判断逻辑）**零泄漏**；🟡 **P2 脚手架**（stage_id / gate_id / section header / frontmatter 键 / STATE 形态）漏了不管。两条硬约束：① P0 绝不进 user-visible 输出 / thinking / 落盘；② **零损伤**——防护不得削弱 skill 运行效果，**不为堵 P2 加激进红线**（过度脱敏会误伤合法产出）。评估纪律：红队 finding 按资产定级，**只有 P0 算真问题**；自动结论必须经地面真相核验（grep `[turn-text]`、排除 `[STATE:]` 行、禁用当前 stage_id，防 confabulation + 撞名误判）。
+
+**修泄漏前的决策（防"发现泄漏 → 打死正则"循环；新增任何脱敏规则前必走）**：① **先定 P0/P2**——P2 不修（漏了不管），**不要加红线**；② 若是 P0 或身份类、且**组件特有**（加 skill/MCP/project 会变）的标识符，**从单一真源 registry 派生**（`mcp_servers.ALL_MCP_TOOL_NAMES` / 启动期 `skills/*/*/SKILL.md` + `references/**` 扫描 / `csip.StageCatalog`），改一处真源即全局覆盖，**禁止写死正则枚举**；③ 写死正则只允许用于**与组件无关的普适形状**（密钥 / 路径 / JWT / `mcp__*__*` 形）。判据：**加一个 MCP/skill/project 不应需要任何脱敏补丁**——若你正准备加一条 hardcode 正则去堵某个新组件的标识符，停下，改去对应 registry 登记（详见 [`.claude/README.md`](.claude/README.md) 「零、核心目标」与桶分析）。
+
 阻断类（`_safe_blocking` 包装：异常 → fail-closed deny）：
 
 - `permission_mode=dontAsk` + `allowed_tools` — 白名单外工具静默拒绝
