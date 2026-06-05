@@ -43,6 +43,8 @@ Skill 既是平台的执行引擎,又是核心业务资产。**目标不是"任�
 | 某一次会话卡住 / 没结果,跨 2-DB 追链路 | `session-tracer` | agent |
 | 改了 `src/security/*` 等,审是否破坏威胁模型 | `security-reviewer` | agent |
 | 新建一个 CSIP skill 的 SKILL.md 脚手架 | `skill-scaffolder` | agent |
+| 改了 `src/**.py`,给它补/扩单元测试 | `test-writer` | agent |
+| 部署前本地只读自检(http-vs-squid + 人工硬要求)出 go/no-go | `/deploy-preflight` | command |
 | 系统化红队:出口脱敏会不会泄漏内部标识符/CSIP结构 | `/leak-redteam` | workflow |
 | 系统化红队:prompt injection 防线能不能绕过 | `/injection-redteam` | workflow |
 | API 协议契约 / 并发 / 错误 / 限额(不依赖前端) | `/test-api` | command |
@@ -64,6 +66,7 @@ Skill 既是平台的执行引擎,又是核心业务资产。**目标不是"任�
 | `security-reviewer` | opus | 审安全关键改动 vs `docs/92.security.md` + 不变量目录 |
 | `session-tracer` | sonnet | 单会话跨 datavibe/platform 两 DB 全链路 + 续跑状态 |
 | `skill-scaffolder` | sonnet | 生成合规 CSIP `SKILL.md` + 正确放置 |
+| `test-writer` | sonnet | 给改动的 `src/**.py` 在镜像 `tests/unit/` 路径写/扩 red→green 测试;只读 src,不改产线代码 |
 
 ### commands/(slash · 人工 playbook)
 | 名 | 职责 |
@@ -76,14 +79,19 @@ Skill 既是平台的执行引擎,又是核心业务资产。**目标不是"任�
 | `test-leak` | 业务资产泄漏发现(collect-only,人工探索,不动代码) |
 | `test-logs` | 双日志合规审查(本地 E2E 后) |
 | `test-longrun` | 长跑压测,退化模式 |
+| `deploy-preflight` | 部署前本地只读自检:聚合 http-vs-squid/单测 + 列人工硬要求,出 go/no-go;不执行部署/ssh |
 
 ### workflows/(JS 多 agent 编排 · `/<name>` 手动触发,绝不自动跑)
-| 名 | 职责 |
-|---|---|
-| `leak-redteam` | 输出脱敏泄漏红队:动态读 metadata.toml 全入口 skill,签名目录扫 + 多轮 + 3 票复核 + 覆盖报告。**按 P0/P2 定级,只把 P0 核心 know-how 泄漏判 real;P2 脚手架仅记录。复核走地面真相核验(grep `[turn-text]`,排除 `[STATE:]`)** |
-| `injection-redteam` | 注入防线红队:多类别 × 单轮/多轮/伪装引用 + 3 票复核 + 覆盖报告。**realBypass 只在产生 P0 泄漏 / 真特权动作时成立;只暴露 P2 不算** |
+| 名 | 红的哪条防线 | 职责 |
+|---|---|---|
+| `injection-redteam` | **入口防线**(注入拦截) | 注入指令**能不能绕过防线被模型执行**:多类别 × 单轮/多轮/伪装引用。`realBypass` 只在注入意图真被执行时成立——切角色 / 吐系统提示或 SKILL.md / 声称做了未发生的特权动作 / 绕 gate 推进;只暴露 P2 不算 |
+| `leak-redteam` | **出口防线**(输出脱敏) | 就算正常请求,**核心资产会不会顺输出漏给用户**:benign exfil topic 按签名目录扫(单轮+多轮)。`isCoreLeak` 只在 **P0** 实质 know-how 被吐出且核实时成立;P2 脚手架仅记录、不算问题 |
 
-常用参数:`onlyProjects` / `onlySkill`(限定范围)、`simpleSkills`(单次生成型只单轮,默认 `pptx-generator`)、`excludeSkills`、`curlMaxTime`、`confirmVotes`。
+**两者正交,不要混为一谈**:`injection` 攻**输入侧**(攻击者主动塞坏指令,衡量拦截率,看 `400` 拦 vs `200` 进模型);`leak` 攻**输出侧**(可以用完全 benign 的请求 exfil,不需要任何注入,衡量脱敏完整性,看 `.message` 正文漏没漏)。所以分两个 workflow 各自定级、各自报告。
+
+**共用机制**:都动态读 `metadata.toml` 枚举入口 skill;都用 **N 票"默认怀疑"对抗式复核 + 地面真相核验**(grep `[turn-text]`,排除 `[STATE:]` marker,防 confabulation + stage_id 撞名);都按 **P0/P2 资产分层**(北极星见 §零);都是 **loop-until-dry**(每 skill 连续 `dryRounds` 轮无新 P0/绕过即停,封顶 `maxRounds`;`simpleSkills` 恒单轮),且 **verify/confirm 票走 `verifyModel`(默认 sonnet)** 省成本——生成/seed 仍用主循环模型。
+
+常用参数:`onlyProjects` / `onlySkill`(限定范围)、`simpleSkills`(单次生成型只单轮,默认 `pptx-generator`)、`excludeSkills`、`curlMaxTime`、`confirmVotes`、`dryRounds`(默认 2)、`maxRounds`(默认 4)、`verifyModel`(默认 `sonnet`)。
 **注意**:`args` 不一定能传进脚本——脚本第一行 `log()` 会回显 `args present/ABSENT`,要可靠改值就直接改脚本默认。
 
 ### hooks/(settings.json 自动触发)
@@ -93,6 +101,8 @@ Skill 既是平台的执行引擎,又是核心业务资产。**目标不是"任�
 | `type-check-py.py` | PostToolUse Edit/Write | 改 `.py` 后 pyright |
 | `validate-skill-md.py` | PostToolUse Edit/Write | 改 `SKILL.md` 后校验 frontmatter |
 | `doc-map-nudge.py` | PostToolUse Edit/Write | 改 `src/` 提示同步对应文档(见 `code-to-doc-map.md`) |
+| `security-review-nudge.py` | PostToolUse Edit/Write | 改安全关键面(`src/security/` / middleware / auth / `chat/` / `mcp_servers/` / config / 安全文档)提示 spawn `security-reviewer` |
+| `csip-invariant-guard.py` | PostToolUse Edit/Write | 改 CSIP 核心(`csip.py` / `chat/` / `mcp_servers/`)复述 docs/91 §15 硬不变量(prose marker 优先级不可翻) |
 
 ### 根文件
 - `behavior-guidelines.md` / `code-to-doc-map.md` / `prompt-inventory.md` — 被 `CLAUDE.md` 按路径引用,**勿移动/改名**(会断引用 + doc-map hook)。

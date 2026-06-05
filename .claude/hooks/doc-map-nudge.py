@@ -88,9 +88,9 @@ DOC_MAP: list[tuple[list[str], list[str], str, str]] = [
         "若 hook 列表变动，同步检查 _EXPECTED_HOOK_REGISTRY",
     ),
     (
-        ["src/constants.py"],
-        ["源码 docstring"],
-        "路径安全策略变化",
+        ["src/security/upstream_errors.py"],
+        ["docs/92.security.md", "docs/93.logging.md"],
+        "squid / 网络层签名集变化；user-safe 文案变化；新增上游错误类别",
         "",
     ),
     (
@@ -129,10 +129,16 @@ DOC_MAP: list[tuple[list[str], list[str], str, str]] = [
         "",
     ),
     (
-        ["skills/workflow/", "skills/tools/", "skills/platform/"],
+        ["project_sources/skills/workflow/"],
         ["docs/04.skill-integration-guide.md", "docs/02.csip-protocol.md"],
         "新增 skill；stage/gate 结构变化",
         "",
+    ),
+    (
+        ["skills/ysinsight-conversation-skill-audit/SKILL.md"],
+        ["docs/04.skill-integration-guide.md", "tests/unit/api/test_audit_skill_alignment.py"],
+        "source-coupled 审计员 skill：A 节内联 frontmatter schema / B 节按模块.常量名注入层",
+        "改 SkillFrontmatter / 注入层常量 / docs/04 schema 时必须同步本 skill（test_audit_skill_alignment.py 兜底）",
     ),
 ]
 

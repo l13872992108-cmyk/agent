@@ -28,7 +28,7 @@
 | `src/mcp_servers/*.py` | `docs/03.skill-execution-protocol.md`（§8.1 MCP 注册） | 新增 MCP server |
 | `src/generate_projects.py` | `docs/03.skill-execution-protocol.md`（§3 / §4） | 项目生成逻辑变化；metadata.toml 解析变化 |
 | `project_sources/metadata.toml` | `docs/04.skill-integration-guide.md` | 项目注册变化；extra_prompt 行为变化 |
-| `skills/workflow/`、`skills/tools/`、`skills/platform/` | `docs/04.skill-integration-guide.md`、`docs/02.csip-protocol.md` | 新增 skill；stage/gate 结构变化 |
+| `project_sources/skills/workflow/` | `docs/04.skill-integration-guide.md`、`docs/02.csip-protocol.md` | 新增 skill；stage/gate 结构变化 |
 | `skills/ysinsight-conversation-skill-audit/SKILL.md` | `docs/04.skill-integration-guide.md`（§2 schema + §5 audit 闭环）、`tests/unit/api/test_audit_skill_alignment.py` | 这是 source-coupled 审计员 skill：A 节内联 frontmatter schema、B 节按"模块.常量名"点名注入层。改 `SkillFrontmatter` / 注入层常量 / docs/04 schema 时必须同步本 skill；pin 测试兜底常量改名与模块错位 |
 
 ## 新增文档归属规则
