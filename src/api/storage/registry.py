@@ -16,9 +16,8 @@ import json
 import shutil
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
 
 from _logging import get_logger
 from security.constants import BLOCKED_PATH_PREFIXES
@@ -27,7 +26,6 @@ from .. import _db
 from . import cleanup as results_mod
 from .media import media_type
 from .scanner import collect_declared_outputs, scan_output_files
-
 
 # ---------------------------------------------------------------------------
 # Hard-coded layout for the session-side resource directory
@@ -48,6 +46,7 @@ logger = get_logger(__name__)
 # ---------------------------------------------------------------------------
 # Path helpers
 # ---------------------------------------------------------------------------
+
 
 def _results_dir() -> Path:
     return results_mod.RESULTS_DIR
@@ -92,6 +91,7 @@ def _hash_file(path: Path) -> tuple[str, int]:
 # Registry entry (returned to callers; not directly tied to a row)
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class ResourceEntry:
     role: str
@@ -101,7 +101,7 @@ class ResourceEntry:
     media_type: str = "application/octet-stream"
 
 
-def _row_to_entry(row: sqlite3.Row) -> Optional[ResourceEntry]:
+def _row_to_entry(row: sqlite3.Row) -> ResourceEntry | None:
     """Build an entry from a DB row; reject paths that escape RESULTS_DIR."""
     path = Path(row["path"])
     try:
@@ -122,6 +122,7 @@ def _row_to_entry(row: sqlite3.Row) -> Optional[ResourceEntry]:
 # DB ops
 # ---------------------------------------------------------------------------
 
+
 def _insert_resource(
     *,
     resource_id: str,
@@ -131,7 +132,7 @@ def _insert_resource(
     path: Path,
     mime: str,
     byte_size: int = 0,
-    content_hash: Optional[str] = None,
+    content_hash: str | None = None,
 ) -> None:
     """Upsert a resource row. Same id → overwrite (path/role may change).
 
@@ -156,14 +157,14 @@ def _insert_resource(
                 filename,
                 str(path),
                 mime,
-                datetime.now(timezone.utc).isoformat(),
+                datetime.now(UTC).isoformat(),
                 byte_size,
                 content_hash,
             ),
         )
 
 
-def _select_resource(resource_id: str) -> Optional[sqlite3.Row]:
+def _select_resource(resource_id: str) -> sqlite3.Row | None:
     with _db.connect() as conn:
         cur = conn.execute(
             "SELECT * FROM resources WHERE resource_id=?", (resource_id,)
@@ -184,6 +185,7 @@ def _select_session_resources(session_id: str) -> list[sqlite3.Row]:
 # Public registration + lookup
 # ---------------------------------------------------------------------------
 
+
 def _session_results_dir(session_id: str) -> Path:
     """``results/{session_id}/results/`` — fixed deliverable layout."""
     return _results_dir() / session_id / SESSION_RESULTS_SUBDIR
@@ -194,8 +196,8 @@ def register_file_resource(
     source_path: Path,
     *,
     role: str = "artifact",
-    media_type_override: Optional[str] = None,
-) -> Optional[str]:
+    media_type_override: str | None = None,
+) -> str | None:
     """Copy ``source_path`` into ``results/{session_id}/results/`` and register it.
 
     The destination is always at the basename level inside the fixed
@@ -225,7 +227,8 @@ def register_file_resource(
     except OSError as exc:
         logger.warning(
             "[resource-hash-fail] path=%s err=%s — registering without hash",
-            dest_path, exc,
+            dest_path,
+            exc,
         )
         content_hash, byte_size = None, 0
 
@@ -242,17 +245,20 @@ def register_file_resource(
         content_hash=content_hash,
     )
     logger.info(
-        "[resource-registered] role=%s rid=%s file=%s", role, rid, source_path.name,
+        "[resource-registered] role=%s rid=%s file=%s",
+        role,
+        rid,
+        source_path.name,
     )
     return rid
 
 
-def get_resource_entry(resource_id: str) -> Optional[ResourceEntry]:
+def get_resource_entry(resource_id: str) -> ResourceEntry | None:
     row = _select_resource(resource_id)
     return _row_to_entry(row) if row else None
 
 
-def get_resource_path(resource_id: str) -> Optional[Path]:
+def get_resource_path(resource_id: str) -> Path | None:
     """Resolve ``resource_id`` to a file path.
 
     Two paths tried, in order:
@@ -276,7 +282,10 @@ def get_resource_path(resource_id: str) -> Optional[Path]:
         if not deliverables_dir.is_dir():
             continue
         for fp in deliverables_dir.iterdir():
-            if fp.is_file() and _make_resource_id(session_dir.name, fp.name) == resource_id:
+            if (
+                fp.is_file()
+                and _make_resource_id(session_dir.name, fp.name) == resource_id
+            ):
                 _insert_resource(
                     resource_id=resource_id,
                     session_id=session_dir.name,
@@ -293,6 +302,7 @@ def get_resource_path(resource_id: str) -> Optional[Path]:
 # Listing
 # ---------------------------------------------------------------------------
 
+
 def list_session_resources(session_id: str) -> list[dict]:
     """List a session's resources (DB first, filesystem fallback).
 
@@ -301,9 +311,15 @@ def list_session_resources(session_id: str) -> list[dict]:
     (audit logs, archived workspace copies, etc.) are not surfaced as
     deliverables.
     """
+
     def _entry(
-        *, resource_id: str, role: str, filename: str, mime: str,
-        byte_size: int, content_hash: Optional[str],
+        *,
+        resource_id: str,
+        role: str,
+        filename: str,
+        mime: str,
+        byte_size: int,
+        content_hash: str | None,
     ) -> dict:
         # ``content_hash=None`` is the documented "unknown — please
         # re-fetch" signal (see ``_db.py``'s ``resources`` schema note).
@@ -347,23 +363,28 @@ def list_session_resources(session_id: str) -> list[dict]:
             file_size = fp.stat().st_size
         except OSError as exc:
             logger.warning(
-                "[resource-fallback-stat-fail] path=%s err=%s", fp, exc,
+                "[resource-fallback-stat-fail] path=%s err=%s",
+                fp,
+                exc,
             )
             file_size = 0
-        fallback.append(_entry(
-            resource_id=_make_resource_id(session_id, fp.name),
-            role="artifact",
-            filename=fp.name,
-            mime=media_type(fp.name),
-            byte_size=file_size,
-            content_hash=None,
-        ))
+        fallback.append(
+            _entry(
+                resource_id=_make_resource_id(session_id, fp.name),
+                role="artifact",
+                filename=fp.name,
+                mime=media_type(fp.name),
+                byte_size=file_size,
+                content_hash=None,
+            )
+        )
     return fallback
 
 
 # ---------------------------------------------------------------------------
 # Orchestration: manifest-driven collection (called by runner)
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class _SaveResult:
@@ -375,8 +396,8 @@ def save_result(
     session_id: str,
     text: str,
     *,
-    workspace_dir: Optional[str] = None,
-    outputs: Optional[list] = None,
+    workspace_dir: str | None = None,
+    outputs: list | None = None,
 ) -> tuple[str, _SaveResult]:
     """Manifest-driven artifact registration.
 
@@ -394,7 +415,10 @@ def save_result(
 
     with timing("save_result", logger_name=__name__):
         return _save_result_impl(
-            session_id, text, workspace_dir=workspace_dir, outputs=outputs,
+            session_id,
+            text,
+            workspace_dir=workspace_dir,
+            outputs=outputs,
         )
 
 
@@ -402,8 +426,8 @@ def _save_result_impl(
     session_id: str,
     text: str,
     *,
-    workspace_dir: Optional[str] = None,
-    outputs: Optional[list] = None,
+    workspace_dir: str | None = None,
+    outputs: list | None = None,
 ) -> tuple[str, _SaveResult]:
     (_results_dir() / session_id).mkdir(parents=True, exist_ok=True)
     summary = _SaveResult()
@@ -448,6 +472,7 @@ def _save_result_impl(
 # ---------------------------------------------------------------------------
 # One-time migration from legacy _registry.json
 # ---------------------------------------------------------------------------
+
 
 def migrate_legacy_registry() -> None:
     """Import old ``results/_registry.json`` into SQLite, then rename it."""

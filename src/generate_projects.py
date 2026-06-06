@@ -9,10 +9,9 @@ Requires: Python 3.12+
 
 import os
 import shutil
+import tomllib
 from abc import ABC, abstractmethod
 from pathlib import Path
-
-import tomllib
 
 from _logging import get_logger
 from config import get_project_root
@@ -23,6 +22,7 @@ logger = get_logger(__name__)
 # ---------------------------------------------------------------------------
 # Confirmator protocol
 # ---------------------------------------------------------------------------
+
 
 class Confirmator(ABC):
     """Abstract confirmation interface for destructive operations."""
@@ -83,11 +83,15 @@ def generate_project(
     skills_dir = claude_dir / "skills"
 
     if dry_run:
-        logger.info("[dry-run] 项目: %s (%s)", project_name, project_config.get("name", ""))
+        logger.info(
+            "[dry-run] 项目: %s (%s)", project_name, project_config.get("name", "")
+        )
     else:
         claude_dir.mkdir(parents=True, exist_ok=True)
         skills_dir.mkdir(parents=True, exist_ok=True)
-        logger.info("[project] 项目: %s (%s)", project_name, project_config.get("name", ""))
+        logger.info(
+            "[project] 项目: %s (%s)", project_name, project_config.get("name", "")
+        )
 
     # 处理 CLAUDE.md
     claude_source = project_config.get("claude")
@@ -124,7 +128,12 @@ def generate_project(
         ensure_symlink(skill_src, skill_dst, dry_run)
 
 
-def regenerate_all(clean: bool = False, dry_run: bool = False, project: str | None = None, confirmator: Confirmator | None = None) -> None:
+def regenerate_all(
+    clean: bool = False,
+    dry_run: bool = False,
+    project: str | None = None,
+    confirmator: Confirmator | None = None,
+) -> None:
     """重新生成 projects/ 目录。
 
     Args:

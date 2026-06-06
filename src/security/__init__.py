@@ -19,6 +19,7 @@ from .execution_pattern import (
     hook_track_execution,
     observe_stage,
 )
+from .grounding import find_missing_kb_files
 from .guard import (
     PromptInjectionError,
     check_prompt_injection,
@@ -29,8 +30,11 @@ from .guard import (
     make_hook_protect_sensitive_files,
     make_hook_protect_writes,
 )
-from .grounding import find_missing_kb_files
-from .sanitize import sanitize_text, scan_output_patterns, scrub_csip_marker_for_thinking
+from .sanitize import (
+    sanitize_text,
+    scan_output_patterns,
+    scrub_csip_marker_for_thinking,
+)
 from .skill_registry import (
     register_mcp_tool_names,
     register_reference_files,

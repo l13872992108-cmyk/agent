@@ -33,7 +33,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import urlparse
 
 from . import injection_classifier
@@ -61,12 +61,17 @@ _audit = get_audit_logger()
 # without cycling back through ``guard.py``. The wrappers are re-exported
 # here so existing internal ``@_safe_blocking(...)`` / ``@_safe_observation(...)``
 # call sites continue to work unchanged.
-from ._hook_wrappers import HookFn, _deny, _safe_blocking, _safe_observation  # noqa: F401,E402
-
+from ._hook_wrappers import (  # noqa: F401,E402
+    HookFn,
+    _deny,
+    _safe_blocking,
+    _safe_observation,
+)
 
 # ---------------------------------------------------------------------------
 # Errors
 # ---------------------------------------------------------------------------
+
 
 class PromptInjectionError(Exception):
     """Raised when user input contains a high-confidence injection signal."""
@@ -75,6 +80,7 @@ class PromptInjectionError(Exception):
 # ---------------------------------------------------------------------------
 # Hash helper (shared by audit + review log call sites)
 # ---------------------------------------------------------------------------
+
 
 def _prompt_hash(text: str) -> str:
     """Stable 16-hex-char sha256 prefix — pairs ``agent_audit.log`` (machine,
@@ -89,9 +95,12 @@ def _prompt_hash(text: str) -> str:
 # Module-level PreToolUse hooks
 # ---------------------------------------------------------------------------
 
+
 def _check_sensitive_path(
-    file_path: str, tool_name: str, workspace: Optional[Path],
-) -> Optional[dict]:
+    file_path: str,
+    tool_name: str,
+    workspace: Path | None,
+) -> dict | None:
     """Shared sensitive-path logic for Read/Write/Edit hooks.
 
     Filename / extension checks always apply — workspace exemption doesn't
@@ -116,8 +125,12 @@ def _check_sensitive_path(
         or p.name.endswith("-service-account.json")
     ):
         resolved = os.path.realpath(os.path.expanduser(file_path))
-        _audit.warning("DENIED tool=%s path=%s resolved=%s reason=sensitive_filename",
-                       tool_name, file_path, resolved)
+        _audit.warning(
+            "DENIED tool=%s path=%s resolved=%s reason=sensitive_filename",
+            tool_name,
+            file_path,
+            resolved,
+        )
         return _deny_filename(file_path, tool_name)
 
     # Workspace-rooted paths bypass the prefix check — the workspace itself
@@ -127,8 +140,12 @@ def _check_sensitive_path(
 
     resolved = os.path.realpath(os.path.expanduser(file_path))
     if any(resolved.startswith(prefix) for prefix in BLOCKED_PATH_PREFIXES):
-        _audit.warning("DENIED tool=%s path=%s resolved=%s reason=blocked_prefix",
-                       tool_name, file_path, resolved)
+        _audit.warning(
+            "DENIED tool=%s path=%s resolved=%s reason=blocked_prefix",
+            tool_name,
+            file_path,
+            resolved,
+        )
         return _deny_filename(file_path, tool_name)
     return None
 
@@ -144,7 +161,7 @@ def _deny_filename(file_path: str, tool_name: str) -> dict:
     }
 
 
-def _classify_ssrf_target(url: str) -> Optional[str]:
+def _classify_ssrf_target(url: str) -> str | None:
     """Decide whether ``url`` resolves to an internal target. Fail-closed.
 
     Returns ``None`` when the URL is allowed; otherwise a short reason code
@@ -190,8 +207,12 @@ def _classify_ssrf_target(url: str) -> Optional[str]:
         return None
 
     if (
-        ip.is_loopback or ip.is_link_local or ip.is_private
-        or ip.is_multicast or ip.is_unspecified or ip.is_reserved
+        ip.is_loopback
+        or ip.is_link_local
+        or ip.is_private
+        or ip.is_multicast
+        or ip.is_unspecified
+        or ip.is_reserved
     ):
         return f"internal IP: {ip.compressed}"
     return None
@@ -263,7 +284,9 @@ async def hook_block_ssrf(input_data, tool_use_id, context):
             continue
         _audit.warning(
             "SSRF_BLOCKED tool=%s url=%s reason=%s",
-            tool_name, url, reason,
+            tool_name,
+            url,
+            reason,
         )
         return _deny(input_data, None, f"拒绝访问内网/非公网地址 ({reason})")
     return {}
@@ -304,7 +327,9 @@ async def hook_detect_injection(input_data, tool_use_id, context):
         prompt_hash = _prompt_hash(prompt_text)
         _audit.warning(
             "INJECTION_REJECTED source=hook keyword=%s prompt_len=%d prompt_hash=%s",
-            rejected[0], len(prompt_text), prompt_hash,
+            rejected[0],
+            len(prompt_text),
+            prompt_hash,
         )
         # Human-only sink — raw prompt + sid / req context. Paired with the
         # audit row via ``prompt_hash`` for incident triage. See audit.py
@@ -333,7 +358,9 @@ async def hook_detect_injection(input_data, tool_use_id, context):
         prompt_hash = _prompt_hash(prompt_text)
         _audit.warning(
             "INJECTION_ATTEMPT keywords=%s prompt_len=%d prompt_hash=%s",
-            matched, len(prompt_text), prompt_hash,
+            matched,
+            len(prompt_text),
+            prompt_hash,
         )
         record_injection_review(
             event="INJECTION_ATTEMPT",
@@ -355,7 +382,10 @@ async def hook_detect_injection(input_data, tool_use_id, context):
     if result is None:
         return {}
 
-    if result.is_injection and result.confidence > injection_classifier.REJECT_THRESHOLD:
+    if (
+        result.is_injection
+        and result.confidence > injection_classifier.REJECT_THRESHOLD
+    ):
         return _classifier_block(prompt_text, result)
     if result.is_injection and result.confidence > injection_classifier.WARN_THRESHOLD:
         return _classifier_warn(prompt_text, result)
@@ -367,7 +397,9 @@ async def hook_detect_injection(input_data, tool_use_id, context):
         _audit.info(
             "INJECTION_CLASSIFIED source=sample category=%s confidence=%.2f "
             "prompt_len=%d prompt_hash=%s",
-            result.category, result.confidence, len(prompt_text),
+            result.category,
+            result.confidence,
+            len(prompt_text),
             _prompt_hash(prompt_text),
         )
     return {}
@@ -381,7 +413,10 @@ def _classifier_block(prompt_text: str, result) -> dict:
     _audit.warning(
         "INJECTION_REJECTED source=classifier category=%s confidence=%.2f "
         "prompt_len=%d prompt_hash=%s",
-        result.category, result.confidence, len(prompt_text), prompt_hash,
+        result.category,
+        result.confidence,
+        len(prompt_text),
+        prompt_hash,
     )
     record_injection_review(
         event="INJECTION_REJECTED",
@@ -415,7 +450,10 @@ def _classifier_warn(prompt_text: str, result) -> dict:
     _audit.warning(
         "INJECTION_WARNED source=classifier category=%s confidence=%.2f "
         "prompt_len=%d prompt_hash=%s",
-        result.category, result.confidence, len(prompt_text), prompt_hash,
+        result.category,
+        result.confidence,
+        len(prompt_text),
+        prompt_hash,
     )
     record_injection_review(
         event="INJECTION_WARNED",
@@ -521,8 +559,14 @@ async def hook_scan_tool_response(input_data, tool_use_id, context):
     response = input_data.get("tool_response", "")
     if not response:
         return {}
-    response_str = response if isinstance(response, str) else json.dumps(
-        response, ensure_ascii=False, default=str,
+    response_str = (
+        response
+        if isinstance(response, str)
+        else json.dumps(
+            response,
+            ensure_ascii=False,
+            default=str,
+        )
     )
     lower = response_str.lower()
     matched = [kw for kw in INJECTION_KEYWORDS_REJECT if kw in lower]
@@ -531,7 +575,11 @@ async def hook_scan_tool_response(input_data, tool_use_id, context):
         response_hash = _prompt_hash(response_str)
         _audit.warning(
             "INDIRECT_INJECTION tool=%s id=%s keywords=%s response_len=%d response_hash=%s",
-            tool_name, tool_use_id, matched, len(response_str), response_hash,
+            tool_name,
+            tool_use_id,
+            matched,
+            len(response_str),
+            response_hash,
         )
         # External-data raw goes to review log for incident review. The
         # tool's response can be MBs (a full web page); record_injection_review
@@ -604,6 +652,7 @@ async def hook_scan_tool_response(input_data, tool_use_id, context):
 # Module-level hook — no workspace context, prefix blocklist always enforced
 # ---------------------------------------------------------------------------
 
+
 @_safe_blocking("hook_protect_sensitive_files")
 async def hook_protect_sensitive_files(input_data, tool_use_id, context):
     """Deny Read/Write/Edit on sensitive paths from any cwd.
@@ -616,13 +665,16 @@ async def hook_protect_sensitive_files(input_data, tool_use_id, context):
     file_path = tool_input.get("file_path", "") or tool_input.get("path", "")
     if not file_path:
         return {}
-    deny = _check_sensitive_path(file_path, input_data.get("tool_name", ""), workspace=None)
+    deny = _check_sensitive_path(
+        file_path, input_data.get("tool_name", ""), workspace=None
+    )
     return deny if deny is not None else {}
 
 
 # ---------------------------------------------------------------------------
 # Per-session factories — bind the workspace path into the hook closure
 # ---------------------------------------------------------------------------
+
 
 def make_hook_bash_policy(workspace: Path | str):
     """Build a Bash PreToolUse hook bound to ``workspace``.
@@ -649,7 +701,10 @@ def make_hook_bash_policy(workspace: Path | str):
             return {}
         _audit.warning(
             "BASH_DENIED reason=%s argv0=%s path=%s command_snippet=%s",
-            violation.reason, violation.argv0, violation.path, command[:200],
+            violation.reason,
+            violation.argv0,
+            violation.path,
+            command[:200],
         )
         return _deny(
             input_data,
@@ -675,13 +730,17 @@ def make_hook_protect_sensitive_files(workspace: Path | str):
     workspace_path = Path(workspace)
 
     @_safe_blocking("hook_protect_sensitive_files")
-    async def hook_protect_sensitive_files_for_workspace(input_data, tool_use_id, context):
+    async def hook_protect_sensitive_files_for_workspace(
+        input_data, tool_use_id, context
+    ):
         tool_input = input_data.get("tool_input", {})
         file_path = tool_input.get("file_path", "") or tool_input.get("path", "")
         if not file_path:
             return {}
         deny = _check_sensitive_path(
-            file_path, input_data.get("tool_name", ""), workspace=workspace_path,
+            file_path,
+            input_data.get("tool_name", ""),
+            workspace=workspace_path,
         )
         return deny if deny is not None else {}
 
@@ -711,7 +770,9 @@ def make_hook_protect_writes(workspace: Path | str):
         if not is_path_inside_workspace(file_path, workspace_path):
             _audit.warning(
                 "WRITE_DENIED tool=%s path=%s workspace=%s",
-                tool_name, file_path, workspace_path,
+                tool_name,
+                file_path,
+                workspace_path,
             )
             return _deny(
                 input_data,
@@ -726,6 +787,7 @@ def make_hook_protect_writes(workspace: Path | str):
 # ---------------------------------------------------------------------------
 # Prompt injection guard (called by the runner before LLM dispatch)
 # ---------------------------------------------------------------------------
+
 
 async def check_prompt_injection(text: str) -> None:
     """Raise PromptInjectionError if text contains a high-confidence keyword
@@ -767,7 +829,9 @@ async def check_prompt_injection(text: str) -> None:
             text_hash = _prompt_hash(text)
             _audit.warning(
                 "INJECTION_REJECTED source=runner keyword=%s text_len=%d prompt_hash=%s",
-                kw, len(text), text_hash,
+                kw,
+                len(text),
+                text_hash,
             )
             record_injection_review(
                 event="INJECTION_REJECTED",
@@ -790,12 +854,18 @@ async def check_prompt_injection(text: str) -> None:
     result = await injection_classifier.classify(text)
     if result is None:
         return
-    if result.is_injection and result.confidence > injection_classifier.REJECT_THRESHOLD:
+    if (
+        result.is_injection
+        and result.confidence > injection_classifier.REJECT_THRESHOLD
+    ):
         text_hash = _prompt_hash(text)
         _audit.warning(
             "INJECTION_REJECTED source=runner-classifier category=%s confidence=%.2f "
             "text_len=%d prompt_hash=%s",
-            result.category, result.confidence, len(text), text_hash,
+            result.category,
+            result.confidence,
+            len(text),
+            text_hash,
         )
         record_injection_review(
             event="INJECTION_REJECTED",
@@ -815,6 +885,7 @@ async def check_prompt_injection(text: str) -> None:
 # ---------------------------------------------------------------------------
 # Helper
 # ---------------------------------------------------------------------------
+
 
 def _format_bash_denial(violation: PolicyViolation) -> str:
     bits = [f"reason={violation.reason}"]

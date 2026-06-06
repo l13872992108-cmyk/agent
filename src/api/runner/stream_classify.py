@@ -33,11 +33,9 @@ usually self-corrects on the next user turn.
 
 from __future__ import annotations
 
-from typing import Optional
-
 
 def _classify_terminal_reason(
-    state: Optional[dict],
+    state: dict | None,
     saw_invalid_marker: bool,
 ) -> str:
     if state is None or state.get("status") == "unstructured":

@@ -20,7 +20,6 @@ import time
 from typing import Annotated, Any
 
 import httpx
-
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
 import _load_metrics
@@ -90,7 +89,9 @@ def _text(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}]}
 
 
-async def _submit_job(client: httpx.AsyncClient, question: str, database: str | None) -> str:
+async def _submit_job(
+    client: httpx.AsyncClient, question: str, database: str | None
+) -> str:
     """POST a question, return the ``job_id`` for downstream polling."""
     resp = await client.post(
         f"{_BASE_URL}/api/v1/qa/async",

@@ -31,7 +31,6 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 import bashlex
 import bashlex.errors
@@ -42,7 +41,6 @@ from .constants import (
     BASH_INTERPRETER_SCRIPT_ARG,
     BASH_MAX_COMMAND_LENGTH,
 )
-
 
 # ---------------------------------------------------------------------------
 # Heredoc workaround for bashlex
@@ -70,25 +68,31 @@ def _normalise_for_parser(command: str) -> str:
 # Result types
 # ---------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class PolicyViolation:
     """Why a command was denied. ``argv0`` may be None for path violations."""
+
     reason: str
-    argv0: Optional[str] = None
-    path: Optional[str] = None
+    argv0: str | None = None
+    path: str | None = None
 
 
 # ---------------------------------------------------------------------------
 # AST walking
 # ---------------------------------------------------------------------------
 
-def _word_value(node) -> Optional[str]:
+
+def _word_value(node) -> str | None:
     """Extract the literal text of a WordNode, or None if it contains an
     unevaluable substitution (``$(...)`` etc.) we shouldn't trust."""
     if getattr(node, "kind", None) != "word":
         return None
     parts = getattr(node, "parts", None) or []
-    if any(getattr(p, "kind", None) in ("commandsubstitution", "processsubstitution") for p in parts):
+    if any(
+        getattr(p, "kind", None) in ("commandsubstitution", "processsubstitution")
+        for p in parts
+    ):
         # The word is built from a subshell — caller treats this as untrusted.
         return None
     return getattr(node, "word", None)
@@ -109,8 +113,17 @@ def _iter_command_nodes(tree):
         if kind == "command":
             yield node
         # Walk the union of attribute names bashlex uses for children.
-        for attr in ("parts", "list", "commands", "pipe", "left", "right",
-                     "command", "body", "output"):
+        for attr in (
+            "parts",
+            "list",
+            "commands",
+            "pipe",
+            "left",
+            "right",
+            "command",
+            "body",
+            "output",
+        ):
             child = getattr(node, attr, None)
             if child is None:
                 continue
@@ -120,7 +133,9 @@ def _iter_command_nodes(tree):
                 stack.append(child)
 
 
-def _extract_argv_and_redirects(cmd_node) -> tuple[list[Optional[str]], list[tuple[str, Optional[str]]]]:
+def _extract_argv_and_redirects(
+    cmd_node,
+) -> tuple[list[str | None], list[tuple[str, str | None]]]:
     """Pull (argv, redirects) out of one CommandNode.
 
     Returns:
@@ -129,8 +144,8 @@ def _extract_argv_and_redirects(cmd_node) -> tuple[list[Optional[str]], list[tup
         redirects: list of (op, target_path) where op is ``>``, ``>>``, ``&>``,
                    ``2>``, ``<<``, etc.; target may be ``None`` for untrusted.
     """
-    argv: list[Optional[str]] = []
-    redirects: list[tuple[str, Optional[str]]] = []
+    argv: list[str | None] = []
+    redirects: list[tuple[str, str | None]] = []
     for part in getattr(cmd_node, "parts", []) or []:
         kind = getattr(part, "kind", None)
         if kind == "word":
@@ -146,6 +161,7 @@ def _extract_argv_and_redirects(cmd_node) -> tuple[list[Optional[str]], list[tup
 # ---------------------------------------------------------------------------
 # Path containment
 # ---------------------------------------------------------------------------
+
 
 def is_path_inside_workspace(path: str, workspace: Path) -> bool:
     """Return True iff ``path`` resolves to a location inside ``workspace``.
@@ -188,14 +204,16 @@ _FILE_PRODUCERS = frozenset({"tee", "cp", "mv", "ln", "tar", "zip", "gzip", "bzi
 _PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "awk", "gawk", "sed"})
 
 
-def _check_command(cmd_node, workspace: Path) -> Optional[PolicyViolation]:
+def _check_command(cmd_node, workspace: Path) -> PolicyViolation | None:
     argv, redirects = _extract_argv_and_redirects(cmd_node)
     if not argv:
         return None  # empty command (e.g. just a redirect — bashlex shouldn't emit but defensive)
 
     argv0_raw = argv[0]
     if argv0_raw is None:
-        return PolicyViolation(reason="第一个词来自子 shell 替换，无法静态校验", argv0=None)
+        return PolicyViolation(
+            reason="第一个词来自子 shell 替换，无法静态校验", argv0=None
+        )
 
     # bash allows path-prefixed invocations (`/usr/bin/cat`); reduce to basename
     # for the lookup but we already deny absolute interpreter paths via the
@@ -203,7 +221,10 @@ def _check_command(cmd_node, workspace: Path) -> Optional[PolicyViolation]:
     argv0 = os.path.basename(argv0_raw)
 
     if argv0 in BASH_EXECUTABLE_DENYLIST:
-        return PolicyViolation(reason=f"命令 {argv0} 在禁用列表（网络/代码执行/包管理/VCS 等）", argv0=argv0)
+        return PolicyViolation(
+            reason=f"命令 {argv0} 在禁用列表（网络/代码执行/包管理/VCS 等）",
+            argv0=argv0,
+        )
     if argv0 not in BASH_EXECUTABLE_ALLOWLIST:
         return PolicyViolation(reason=f"命令 {argv0} 不在白名单", argv0=argv0)
 
@@ -219,7 +240,9 @@ def _check_command(cmd_node, workspace: Path) -> Optional[PolicyViolation]:
             )
         script_arg = argv[1]
         if script_arg is None:
-            return PolicyViolation(reason=f"{argv0} 的脚本参数来自子 shell，禁止", argv0=argv0)
+            return PolicyViolation(
+                reason=f"{argv0} 的脚本参数来自子 shell，禁止", argv0=argv0
+            )
         if script_arg.startswith("-"):
             return PolicyViolation(
                 reason=f"{argv0} 禁止 {script_arg} 选项（仅允许 '解释器 脚本路径' 形式）。"
@@ -231,7 +254,8 @@ def _check_command(cmd_node, workspace: Path) -> Optional[PolicyViolation]:
             return PolicyViolation(
                 reason=f"{argv0} 脚本路径不在 workspace 内: {script_arg}。"
                 f"workspace 是当前 cwd，目标脚本应当用相对路径如 ./xxx.py 或 .claude/skills/.../xxx.py",
-                argv0=argv0, path=script_arg,
+                argv0=argv0,
+                path=script_arg,
             )
 
     # Redirect targets — every write redirect destination must be in workspace.
@@ -239,11 +263,14 @@ def _check_command(cmd_node, workspace: Path) -> Optional[PolicyViolation]:
         if op in _REDIRECT_OPS_WRITE:
             if target is None:
                 return PolicyViolation(
-                    reason=f"重定向目标来自子 shell ({op})，禁止", argv0=argv0,
+                    reason=f"重定向目标来自子 shell ({op})，禁止",
+                    argv0=argv0,
                 )
             if not is_path_inside_workspace(target, workspace):
                 return PolicyViolation(
-                    reason=f"重定向写入目标不在 workspace: {target}", argv0=argv0, path=target,
+                    reason=f"重定向写入目标不在 workspace: {target}",
+                    argv0=argv0,
+                    path=target,
                 )
 
     # File-producer utilities — their destination args must also be in workspace.
@@ -283,8 +310,10 @@ def _looks_like_escape_path(arg: str) -> bool:
 
 
 def _check_argv_escape_paths(
-    argv0: str, argv: list[Optional[str]], workspace: Path,
-) -> Optional[PolicyViolation]:
+    argv0: str,
+    argv: list[str | None],
+    workspace: Path,
+) -> PolicyViolation | None:
     skip_first = argv0 in _PATTERN_FIRST
     positional_index = -1
     for arg in argv[1:]:
@@ -297,14 +326,18 @@ def _check_argv_escape_paths(
             continue
         if not is_path_inside_workspace(arg, workspace):
             return PolicyViolation(
-                reason=f"参数路径在 workspace 之外: {arg}", argv0=argv0, path=arg,
+                reason=f"参数路径在 workspace 之外: {arg}",
+                argv0=argv0,
+                path=arg,
             )
     return None
 
 
 def _check_file_producer_paths(
-    argv0: str, argv: list[Optional[str]], workspace: Path,
-) -> Optional[PolicyViolation]:
+    argv0: str,
+    argv: list[str | None],
+    workspace: Path,
+) -> PolicyViolation | None:
     """For tee/cp/mv/etc., enforce that destination paths land in workspace.
 
     Heuristic — kept narrow on purpose, treats anything not understood as
@@ -317,7 +350,9 @@ def _check_file_producer_paths(
                 continue
             if not is_path_inside_workspace(arg, workspace):
                 return PolicyViolation(
-                    reason=f"tee 写入目标不在 workspace: {arg}", argv0=argv0, path=arg,
+                    reason=f"tee 写入目标不在 workspace: {arg}",
+                    argv0=argv0,
+                    path=arg,
                 )
         return None
 
@@ -328,7 +363,9 @@ def _check_file_producer_paths(
             dest = positional[-1]
             if not is_path_inside_workspace(dest, workspace):
                 return PolicyViolation(
-                    reason=f"{argv0} 目标不在 workspace: {dest}", argv0=argv0, path=dest,
+                    reason=f"{argv0} 目标不在 workspace: {dest}",
+                    argv0=argv0,
+                    path=dest,
                 )
         return None
 
@@ -343,7 +380,9 @@ def _check_file_producer_paths(
         # like "archive" are typically inside cwd anyway.
         if "/" in arg and not is_path_inside_workspace(arg, workspace):
             return PolicyViolation(
-                reason=f"{argv0} 路径参数不在 workspace: {arg}", argv0=argv0, path=arg,
+                reason=f"{argv0} 路径参数不在 workspace: {arg}",
+                argv0=argv0,
+                path=arg,
             )
     return None
 
@@ -352,7 +391,8 @@ def _check_file_producer_paths(
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def evaluate_bash_command(command: str, workspace: Path) -> Optional[PolicyViolation]:
+
+def evaluate_bash_command(command: str, workspace: Path) -> PolicyViolation | None:
     """Return None if the command is safe, otherwise a PolicyViolation.
 
     Conservative on parse failure: any bashlex error → deny. Real malicious

@@ -18,17 +18,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Optional
 
-from _logging import get_logger
 import config
+from _logging import get_logger
+from _request_usage import RequestUsage
 from security import PromptInjectionError, find_missing_kb_files
 
-from _request_usage import RequestUsage
-
-from .. import csip
-from .. import sessions
-from .. import storage
+from .. import csip, sessions, storage
 
 logger = get_logger("api.runner")
 
@@ -46,19 +42,23 @@ async def _publish_request_end_and_done(
     success exit, so the trio lives in one helper. ``terminal_reason`` is
     the classifier output (see :mod:`stream_classify`).
     """
-    await main_channel.publish({
-        "event": "request_end",
-        "data": {"total_tokens": request_usage.to_dict()},
-    })
+    await main_channel.publish(
+        {
+            "event": "request_end",
+            "data": {"total_tokens": request_usage.to_dict()},
+        }
+    )
     # Carry the platform's terminal classification on the ``done`` event
     # so SSE consumers can branch UI without reconstructing the decision
     # from the prior ``state`` event + retry logs. Backwards compat:
     # older clients treating ``done`` as a bare lifecycle frame ignore
     # the new field.
-    await main_channel.publish({
-        "event": "done",
-        "data": {"terminal_reason": terminal_reason},
-    })
+    await main_channel.publish(
+        {
+            "event": "done",
+            "data": {"terminal_reason": terminal_reason},
+        }
+    )
     logger.info("[stream-terminal-reason] %s", terminal_reason)
 
 
@@ -73,7 +73,7 @@ async def _publish_turn_completion(
     request_usage: RequestUsage,
     terminal_reason: str,
     done_flag: bool,
-    model: Optional[str],
+    model: str | None,
 ) -> None:
     """End-of-turn fan-out: done trailer (if final) OR mid-turn resources
     (if not), then the ``request_end`` + ``done`` pair.
@@ -121,7 +121,7 @@ async def _publish_done_trailers(
     raw_text_sink: list[str],
     catalog: csip.StageCatalog,
     main_channel,
-    model: Optional[str],
+    model: str | None,
 ) -> None:
     """Run save_result + grounding + clean_summary; publish warnings + summary
     + done frames on ``main_channel``. Called only when the turn ended with
@@ -131,21 +131,24 @@ async def _publish_done_trailers(
     raw_text = "\n".join(accumulated_text).strip()
     workspace_str = str(workspace)
     sanitized_text, save_summary = storage.save_result(
-        session_id, raw_text,
-        workspace_dir=workspace_str, outputs=list(catalog.outputs),
+        session_id,
+        raw_text,
+        workspace_dir=workspace_str,
+        outputs=list(catalog.outputs),
     )
-    warnings = [
-        f"missing_required_output:{n}" for n in save_summary.missing_required
-    ]
+    warnings = [f"missing_required_output:{n}" for n in save_summary.missing_required]
     missing_kb = find_missing_kb_files(
-        "\n".join(raw_text_sink), workspace_str,
+        "\n".join(raw_text_sink),
+        workspace_str,
     )
     warnings.extend(f"missing_kb_file:{p}" for p in missing_kb)
     resources = storage.list_session_resources(session_id)
-    await main_channel.publish({
-        "event": "warnings",
-        "data": {"warnings": warnings, "resources": resources},
-    })
+    await main_channel.publish(
+        {
+            "event": "warnings",
+            "data": {"warnings": warnings, "resources": resources},
+        }
+    )
     if sanitized_text:
         summary_text = await generate_clean_summary(sanitized_text, model=model)
     else:
@@ -154,10 +157,12 @@ async def _publish_done_trailers(
             summary_text = f"工作流已完成。产出文件：{files}。"
         else:
             summary_text = "工作流已完成。"
-    await main_channel.publish({
-        "event": "summary",
-        "data": {"summary": summary_text},
-    })
+    await main_channel.publish(
+        {
+            "event": "summary",
+            "data": {"summary": summary_text},
+        }
+    )
     # Persist the streamed summary + bump idempotency seq so a poll after a
     # restart (or in-memory eviction) still returns this turn's message — the
     # SSE delivery is otherwise live-only. Same record path as the batch turn.
@@ -186,7 +191,10 @@ async def _publish_resources_mid_turn(
     if not catalog.outputs:
         return
     _, save_summary = storage.save_result(
-        session_id, "", workspace_dir=str(workspace), outputs=list(catalog.outputs),
+        session_id,
+        "",
+        workspace_dir=str(workspace),
+        outputs=list(catalog.outputs),
     )
     resources = storage.list_session_resources(session_id)
     if not resources:
@@ -194,15 +202,21 @@ async def _publish_resources_mid_turn(
     warnings = [
         f"missing_required_output:{name}" for name in save_summary.missing_required
     ]
-    await main_channel.publish({
-        "event": "warnings",
-        "data": {"warnings": warnings, "resources": resources},
-    })
+    await main_channel.publish(
+        {
+            "event": "warnings",
+            "data": {"warnings": warnings, "resources": resources},
+        }
+    )
 
 
 async def _publish_terminal_error(
-    *, exc: BaseException, session_id: str, log_tag: str,
-    main_channel, thinking_channel,
+    *,
+    exc: BaseException,
+    session_id: str,
+    log_tag: str,
+    main_channel,
+    thinking_channel,
 ) -> tuple[bool, str, str]:
     """Publish ``event: error`` on both channels and return
     ``(is_cancel, code, msg)`` for the caller's cleanup branch."""
@@ -235,17 +249,22 @@ async def _publish_terminal_error(
     # interrupted (user/watchdog cancel) and content-policy rejection
     # (audited separately via INJECTION_REJECTED) from real SDK failure
     # so we don't false-positive on intentional cancels.
-    if not is_cancel and not isinstance(exc, (PromptInjectionError, config.UpstreamOptionError)):
+    if not is_cancel and not isinstance(
+        exc, (PromptInjectionError, config.UpstreamOptionError)
+    ):
         logger.warning(
             "[turn-failed] stream path type=%s exc=%r",
-            type(exc).__name__, exc,
+            type(exc).__name__,
+            exc,
         )
     for ch in (main_channel, thinking_channel):
         try:
-            await ch.publish({
-                "event": "error",
-                "data": {"code": code, "message": msg},
-            })
+            await ch.publish(
+                {
+                    "event": "error",
+                    "data": {"code": code, "message": msg},
+                }
+            )
         except Exception:  # nosec — channel may already be closed
             pass
     return is_cancel, code, msg

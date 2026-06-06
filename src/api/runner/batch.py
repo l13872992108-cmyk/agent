@@ -15,12 +15,21 @@ retry. Bounded to one retry; surviving misses propagate as
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Awaitable, Callable, Optional
 
 from claude_agent_sdk import ClaudeSDKClient
 
+import _load_metrics
+from _logging import get_logger, set_session, timed
+from _request_timing import request_timing_scope
+from _request_timing import set_extras as set_timing_extras
+from _request_usage import (
+    accumulate_to_session,
+    finalize_session_usage,
+    request_usage_scope,
+)
 from config import get_request_timeout
 from security import (
     check_prompt_injection,
@@ -29,20 +38,10 @@ from security import (
 )
 from security.guard import _MARKER_REANCHOR
 
-from .. import csip
-from .. import sessions
-from .. import storage
+from .. import csip, sessions, storage
+from ..chat import collect_turn, generate_clean_summary
 from . import pool as pool
 from . import workspace as ws
-import _load_metrics
-from _logging import get_logger, set_session, timed
-from _request_timing import request_timing_scope, set_extras as set_timing_extras
-from _request_usage import (
-    accumulate_to_session,
-    finalize_session_usage,
-    request_usage_scope,
-)
-from ..chat import collect_turn, generate_clean_summary
 
 logger = get_logger("api.runner")
 _audit = get_audit_logger()
@@ -140,7 +139,7 @@ def _sum_opt(a, b):
 async def _collect_with_outputs_retry(
     client: ClaudeSDKClient,
     catalog: csip.StageCatalog,
-    workspace: Optional[Path],
+    workspace: Path | None,
     *,
     timeout: int,
     on_sdk_session_id=None,
@@ -158,7 +157,10 @@ async def _collect_with_outputs_retry(
     yet another nudge.
     """
     turn = await collect_turn(
-        client, catalog, timeout=timeout, on_sdk_session_id=on_sdk_session_id,
+        client,
+        catalog,
+        timeout=timeout,
+        on_sdk_session_id=on_sdk_session_id,
     )
     if not turn.get("done") or not catalog.outputs or workspace is None:
         return turn
@@ -174,15 +176,18 @@ async def _collect_with_outputs_retry(
     # ``agent_audit.log``. Audit log keeps its tamper-evident copy too.
     logger.info(
         "[outputs-retry] nudging LLM — %d required output(s) failed: %s",
-        len(issues), [f"{n}:{r}" for n, r in issues],
+        len(issues),
+        [f"{n}:{r}" for n, r in issues],
     )
     _audit.warning(
         "MANIFEST_RETRY workspace=%s issues=%s",
-        workspace, [(n, r) for n, r in issues],
+        workspace,
+        [(n, r) for n, r in issues],
     )
     await client.query(_build_outputs_retry_prompt(issues))
     retry = await collect_turn(
-        client, catalog,
+        client,
+        catalog,
         timeout=min(timeout, _OUTPUTS_RETRY_TIMEOUT_CAP),
         allow_retry=False,
     )
@@ -216,11 +221,13 @@ async def _collect_with_outputs_retry(
         )
         _audit.warning(
             "MANIFEST_DEGRADED workspace=%s issues=%s",
-            workspace, [(n, r) for n, r in issues_after],
+            workspace,
+            [(n, r) for n, r in issues_after],
         )
     else:
         logger.info(
-            "[outputs-retry-result] outcome=resolved required=%d", len(issues),
+            "[outputs-retry-result] outcome=resolved required=%d",
+            len(issues),
         )
     return merged
 
@@ -229,13 +236,14 @@ async def _collect_with_outputs_retry(
 # Per-turn execution
 # ---------------------------------------------------------------------------
 
+
 async def _try_pooled_turn(
     session_id: str,
     prompt: str,
     catalog: csip.StageCatalog,
-    workspace: Optional[Path],
+    workspace: Path | None,
     timeout: int,
-) -> Optional[dict]:
+) -> dict | None:
     """Best-effort cache hit. Returns the turn dict on success, ``None`` on
     miss / cached-client failure (caller falls through to the cold path)."""
     cached = pool.get_cached(session_id)
@@ -252,12 +260,16 @@ async def _try_pooled_turn(
         try:
             await cached.query(prompt)
             result = await _collect_with_outputs_retry(
-                cached, catalog, workspace, timeout=timeout,
+                cached,
+                catalog,
+                workspace,
+                timeout=timeout,
             )
         except Exception as exc:
             logger.warning(
                 "[pool] cached client failed for session=%s: %r — evicting",
-                session_id, exc,
+                session_id,
+                exc,
             )
             pool.evict(session_id)
             try:
@@ -277,8 +289,8 @@ async def _run_turn(
     options,
     prompt: str,
     catalog: csip.StageCatalog,
-    project_name: Optional[str],
-    session_id: Optional[str] = None,
+    project_name: str | None,
+    session_id: str | None = None,
 ) -> dict:
     """Run one CSIP turn against the SDK.
 
@@ -302,7 +314,7 @@ async def _run_turn(
     # session id mid-turn so a FIRST turn interrupted by a restart is resumable
     # instead of being downgraded to ``error``. None when the caller didn't
     # opt into pooling (no session_id → nothing to bind against).
-    _early_bind: Optional[Callable[[str], Awaitable[None]]] = None
+    _early_bind: Callable[[str], Awaitable[None]] | None = None
     if session_id is not None:
         _bind_sid = session_id
 
@@ -335,7 +347,10 @@ async def _run_turn(
         try:
             await client.query(prompt)
             result = await _collect_with_outputs_retry(
-                client, catalog, workspace, timeout=timeout,
+                client,
+                catalog,
+                workspace,
+                timeout=timeout,
                 on_sdk_session_id=_early_bind,
             )
         except Exception as exc:
@@ -347,7 +362,8 @@ async def _run_turn(
             # this single line stays small.
             logger.warning(
                 "[turn-failed] cold path type=%s exc=%r",
-                type(exc).__name__, exc,
+                type(exc).__name__,
+                exc,
             )
             try:
                 await client.disconnect()
@@ -374,13 +390,14 @@ async def _run_turn(
 # Done-turn finalization (manifest snapshot + clean summary)
 # ---------------------------------------------------------------------------
 
+
 @timed("finalize_done_turn")
 async def _finalize_done_turn(
     session_id: str,
     workspace: str,
     turn: dict,
     *,
-    model: Optional[str],
+    model: str | None,
     outputs: tuple = (),
 ) -> dict:
     """On done=true: register manifest-declared artifacts and shape the
@@ -397,7 +414,10 @@ async def _finalize_done_turn(
 
     raw_msg = turn.get("message") or ""
     sanitized_text, save_summary = storage.save_result(
-        session_id, raw_msg, workspace_dir=workspace, outputs=list(outputs),
+        session_id,
+        raw_msg,
+        workspace_dir=workspace,
+        outputs=list(outputs),
     )
 
     warnings: list[str] = [
@@ -410,8 +430,10 @@ async def _finalize_done_turn(
     # missing_required is just *this* finalize's misses.
     logger.info(
         "[manifest-collect] artifacts=%d resources=%d missing_required=%d declared=%d",
-        len(save_summary.artifacts), len(resources),
-        len(save_summary.missing_required), len(outputs),
+        len(save_summary.artifacts),
+        len(resources),
+        len(save_summary.missing_required),
+        len(outputs),
     )
 
     if sanitized_text.strip():
@@ -435,6 +457,7 @@ async def _finalize_done_turn(
 # Public API — used by main.py (sync) and sessions task wrappers (async)
 # ---------------------------------------------------------------------------
 
+
 @timed("run_skill")
 async def run_skill(
     *,
@@ -442,7 +465,7 @@ async def run_skill(
     skill_name: str,
     topic: str,
     project_name: str,
-    upstream: Optional[str] = None,
+    upstream: str | None = None,
 ) -> dict:
     """Start a fresh skill run bound to ``session_id`` (caller must allocate).
 
@@ -460,29 +483,38 @@ async def run_skill(
     # emission (STATE_SOURCE / STATE_TURN_BOUNDARY_VIOLATION / SESSION_SUMMARY)
     # carries skill + project without lookup overhead.
     from _logging import set_project, set_skill, set_upstream
+
     set_skill(skill_name)
     set_project(project_name or "-")
     set_upstream(upstream or "-")
-    with request_timing_scope("run_skill", logger), \
-            request_usage_scope(logger) as request_usage:
+    with (
+        request_timing_scope("run_skill", logger),
+        request_usage_scope(logger) as request_usage,
+    ):
         # Pre-init [request-summary] extras so the line ALWAYS carries
         # done/status/model/upstream — even when build_options / _run_turn /
         # _finalize_done_turn raises before the success-path set_timing_extras
         # below. Mirrors the stream paths' pre-init pattern. Later calls below
         # override (set_extras is dict.update, last write wins).
         set_timing_extras(
-            done=False, status="unknown",
-            model="-", upstream=upstream or "-",
+            done=False,
+            status="unknown",
+            model="-",
+            upstream=upstream or "-",
         )
         logger.info(
             "[run-skill-start] skill=%s project=%s topic_len=%d",
-            skill_name, project_name, len(topic),
+            skill_name,
+            project_name,
+            len(topic),
         )
         await check_prompt_injection(topic)
 
         workspace = ws.provision_workspace(session_id, project_name)
         options = csip.build_options(
-            project_name, cwd_override=str(workspace), session_id=session_id,
+            project_name,
+            cwd_override=str(workspace),
+            session_id=session_id,
             upstream_label=upstream,
         )
         # Announce the resolved routing immediately — one grep on the request_id
@@ -491,10 +523,14 @@ async def run_skill(
         # runs that never reach the summary).
         logger.info(
             "[upstream-resolved] upstream=%s model=%s",
-            upstream or "-", getattr(options, "model", None) or "-",
+            upstream or "-",
+            getattr(options, "model", None) or "-",
         )
         skill_prompt = csip.build_skill_prompt(
-            skill_name, topic, str(workspace), session_id=session_id,
+            skill_name,
+            topic,
+            str(workspace),
+            session_id=session_id,
         )
         catalog = skill_prompt.catalog
         register_skill_content(session_id, skill_prompt.raw_content)
@@ -515,28 +551,34 @@ async def run_skill(
                 "[no-sdk-session] returned — chat() will not be resumable",
             )
 
-        now = datetime.now(timezone.utc)
-        await sessions.upsert(session_id, {
-            "skill_name": skill_name,
-            "project_name": project_name,
-            "model": getattr(options, "model", None),
-            "upstream_label": upstream,
-            "created_at": now,
-            "last_active_at": now,
-            "status": "completed" if turn.get("done") else "active",
-            "session_state": turn.get("session_state"),
-            "workspace_dir": str(workspace),
-        })
+        now = datetime.now(UTC)
+        await sessions.upsert(
+            session_id,
+            {
+                "skill_name": skill_name,
+                "project_name": project_name,
+                "model": getattr(options, "model", None),
+                "upstream_label": upstream,
+                "created_at": now,
+                "last_active_at": now,
+                "status": "completed" if turn.get("done") else "active",
+                "session_state": turn.get("session_state"),
+                "workspace_dir": str(workspace),
+            },
+        )
 
         finalized = await _finalize_done_turn(
-            session_id, str(workspace), turn,
+            session_id,
+            str(workspace),
+            turn,
             model=getattr(options, "model", None),
             outputs=catalog.outputs,
         )
         finalized["session_id"] = session_id
         # Persist the turn's message + bump the idempotency seq (survives restart).
         finalized["turn_seq"] = await sessions.record_turn_result(
-            session_id, finalized.get("message", "") or "",
+            session_id,
+            finalized.get("message", "") or "",
         )
         _attach_request_usage(finalized, request_usage, session_id)
         # Surface end-of-request facts on the ``[request-summary]`` line so
@@ -565,14 +607,19 @@ async def run_skill(
 async def chat(*, session_id: str, feedback: str) -> dict:
     """Continue an existing session. Raises ValueError if session unknown."""
     set_session(session_id)
-    with request_timing_scope("chat", logger), \
-            request_usage_scope(logger) as request_usage:
+    with (
+        request_timing_scope("chat", logger),
+        request_usage_scope(logger) as request_usage,
+    ):
         # Pre-init [request-summary] extras — see ``run_skill`` for rationale.
         # ``upstream`` is unknown until meta loads (unlike run_skill where it's
         # a function arg), so it starts at ``-`` and is overridden after the
         # meta fetch below.
         set_timing_extras(
-            done=False, status="unknown", model="-", upstream="-",
+            done=False,
+            status="unknown",
+            model="-",
+            upstream="-",
         )
         logger.info("[chat-start] feedback_len=%d", len(feedback))
         await check_prompt_injection(feedback)
@@ -583,7 +630,9 @@ async def chat(*, session_id: str, feedback: str) -> dict:
 
         sdk_session_id = sessions.get_sdk_session(session_id)
         if not sdk_session_id:
-            raise ValueError(f"Session has no SDK resume id (run never produced one): {session_id}")
+            raise ValueError(
+                f"Session has no SDK resume id (run never produced one): {session_id}"
+            )
 
         workspace = meta.get("workspace_dir") or str(ws.workspace_for(session_id))
         project_name = meta.get("project_name")
@@ -598,13 +647,17 @@ async def chat(*, session_id: str, feedback: str) -> dict:
         # See ``run_skill`` for the start-time announce rationale.
         logger.info(
             "[upstream-resolved] upstream=%s model=%s",
-            meta.get("upstream_label") or "-", meta.get("model") or "-",
+            meta.get("upstream_label") or "-",
+            meta.get("model") or "-",
         )
         skill_name = meta.get("skill_name") or ""
-        _load_metrics.bind_session(session_id, skill_name, project_name=project_name or "-")
+        _load_metrics.bind_session(
+            session_id, skill_name, project_name=project_name or "-"
+        )
         # Same ContextVar stamp as run_skill so /chat continuation also
         # writes enriched audit rows.
         from _logging import set_project, set_skill, set_upstream
+
         set_skill(skill_name)
         set_project(project_name or "-")
         set_upstream(meta.get("upstream_label") or "-")
@@ -621,21 +674,27 @@ async def chat(*, session_id: str, feedback: str) -> dict:
             session_id=session_id,
         )
 
-        await sessions.update(session_id, {
-            "last_active_at": datetime.now(timezone.utc),
-            "session_state": turn.get("session_state"),
-            "status": "completed" if turn.get("done") else "active",
-        })
+        await sessions.update(
+            session_id,
+            {
+                "last_active_at": datetime.now(UTC),
+                "session_state": turn.get("session_state"),
+                "status": "completed" if turn.get("done") else "active",
+            },
+        )
 
         finalized = await _finalize_done_turn(
-            session_id, workspace, turn,
+            session_id,
+            workspace,
+            turn,
             model=meta.get("model"),
             outputs=catalog.outputs,
         )
         finalized["session_id"] = session_id
         # Persist the turn's message + bump the idempotency seq (survives restart).
         finalized["turn_seq"] = await sessions.record_turn_result(
-            session_id, finalized.get("message", "") or "",
+            session_id,
+            finalized.get("message", "") or "",
         )
         _attach_request_usage(finalized, request_usage, session_id)
         set_timing_extras(

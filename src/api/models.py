@@ -4,14 +4,14 @@ Contract aligned with docs/02.csip-protocol.md and docs/06.api-integration-guide
 """
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
-
 
 # ---------------------------------------------------------------------------
 # Request bodies
 # ---------------------------------------------------------------------------
+
 
 def _reject_blank(v: str) -> str:
     """Reject empty or whitespace-only strings.
@@ -35,9 +35,15 @@ _TOPIC_MAX_CHARS_ABS = 50_000
 
 
 class SkillRunRequest(BaseModel):
-    topic: str = Field(..., min_length=1, max_length=_TOPIC_MAX_CHARS_ABS, description="用户输入的任务描述")
-    upstream: Optional[str] = Field(
-        default=None, max_length=64,
+    topic: str = Field(
+        ...,
+        min_length=1,
+        max_length=_TOPIC_MAX_CHARS_ABS,
+        description="用户输入的任务描述",
+    )
+    upstream: str | None = Field(
+        default=None,
+        max_length=64,
         description="可选:本请求使用的上游 label(须在项目 upstream_options 内);省略=项目默认",
     )
 
@@ -45,15 +51,18 @@ class SkillRunRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    feedback: str = Field(..., min_length=1, max_length=4000, description="用户反馈或后续指令")
+    feedback: str = Field(
+        ..., min_length=1, max_length=4000, description="用户反馈或后续指令"
+    )
 
     _validate_feedback = field_validator("feedback")(_reject_blank)
 
 
 class AsyncStartRequest(BaseModel):
     topic: str = Field(..., min_length=1, max_length=_TOPIC_MAX_CHARS_ABS)
-    upstream: Optional[str] = Field(
-        default=None, max_length=64,
+    upstream: str | None = Field(
+        default=None,
+        max_length=64,
         description="可选:本请求使用的上游 label(须在项目 upstream_options 内);省略=项目默认",
     )
 
@@ -70,6 +79,7 @@ class AsyncContinueRequest(BaseModel):
 # Response components
 # ---------------------------------------------------------------------------
 
+
 class SessionState(BaseModel):
     """Workflow state derived from CSIP marker + frontmatter label catalog.
 
@@ -78,14 +88,14 @@ class SessionState(BaseModel):
     (clients should fallback to *_id when labels are null).
     """
 
-    stage_id: Optional[str] = None
-    stage_label: Optional[str] = None
-    gate_id: Optional[str] = None
-    gate_label: Optional[str] = None
+    stage_id: str | None = None
+    stage_label: str | None = None
+    gate_id: str | None = None
+    gate_label: str | None = None
     status: str = "unstructured"
     user_action_required: str = "none"
-    blocking_reason: Optional[str] = None
-    summary: Optional[str] = None
+    blocking_reason: str | None = None
+    summary: str | None = None
     is_final: bool = False
 
 
@@ -105,7 +115,7 @@ class ResourceInfo(BaseModel):
     # turn re-emits the same logical artifact. ``content_hash`` is
     # ``None`` for pre-migration rows; ``byte_size`` defaults to 0.
     byte_size: int = 0
-    content_hash: Optional[str] = None
+    content_hash: str | None = None
 
 
 class ArtifactInfo(BaseModel):
@@ -116,14 +126,15 @@ class ArtifactInfo(BaseModel):
     """
 
     type: str
-    artifact_id: Optional[str] = None
-    title: Optional[str] = None
-    payload: Optional[dict[str, Any]] = None
+    artifact_id: str | None = None
+    title: str | None = None
+    payload: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
 # Response bodies
 # ---------------------------------------------------------------------------
+
 
 class RequestUsageInfo(BaseModel):
     """Per-request token totals returned to integrators.
@@ -132,6 +143,7 @@ class RequestUsageInfo(BaseModel):
     fields let callers attribute spend per source (LLM turns vs. online
     search vs. knowledge_qa vs. summary). Mirrors ``_request_usage.RequestUsage``.
     """
+
     total: int = Field(..., description="所有来源 token 总和")
     llm_tokens: int = 0
     llm_turns: int = 0
@@ -146,7 +158,9 @@ class SkillRunResponse(BaseModel):
     session_id: str = Field(..., description="平台 session_id；外部用此续话与下载资源")
     message: str = Field(default="", description="干净摘要，不含路径")
     skill_loaded: bool = Field(default=False)
-    done: bool = Field(default=False, description="等价于 session_state.status == 'completed'")
+    done: bool = Field(
+        default=False, description="等价于 session_state.status == 'completed'"
+    )
     session_state: SessionState = Field(default_factory=SessionState)
     artifacts: list[ArtifactInfo] = Field(default_factory=list)
     resources: list[ResourceInfo] = Field(default_factory=list)
@@ -159,8 +173,8 @@ class SkillRunResponse(BaseModel):
             "render a notice but should not treat the turn as failed."
         ),
     )
-    duration_ms: Optional[int] = None
-    total_tokens: Optional[RequestUsageInfo] = None
+    duration_ms: int | None = None
+    total_tokens: RequestUsageInfo | None = None
 
 
 class ChatResponse(BaseModel):
@@ -171,24 +185,25 @@ class ChatResponse(BaseModel):
     artifacts: list[ArtifactInfo] = Field(default_factory=list)
     resources: list[ResourceInfo] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
-    duration_ms: Optional[int] = None
-    total_tokens: Optional[RequestUsageInfo] = None
+    duration_ms: int | None = None
+    total_tokens: RequestUsageInfo | None = None
 
 
 class SessionInfo(BaseModel):
     session_id: str
-    skill_name: Optional[str] = None
-    project_name: Optional[str] = None
-    model: Optional[str] = None
+    skill_name: str | None = None
+    project_name: str | None = None
+    model: str | None = None
     created_at: datetime
     last_active_at: datetime
     status: str = "active"
-    session_state: Optional[SessionState] = None
+    session_state: SessionState | None = None
 
 
 # ---------------------------------------------------------------------------
 # Async API
 # ---------------------------------------------------------------------------
+
 
 class AsyncStartResponse(BaseModel):
     session_id: str = Field(..., description="平台 session_id")
@@ -208,6 +223,7 @@ class InterruptResponse(BaseModel):
     are ``true`` for an actually-running turn, both ``false`` for an idle
     session — neither outcome is an error, just an observation.
     """
+
     session_id: str
     client_interrupted: bool = Field(
         default=False,
@@ -221,10 +237,10 @@ class InterruptResponse(BaseModel):
 
 class AsyncStatusResponse(BaseModel):
     session_id: str
-    skill_name: Optional[str] = None
-    project_name: Optional[str] = None
-    created_at: Optional[datetime] = None
-    last_active_at: Optional[datetime] = None
+    skill_name: str | None = None
+    project_name: str | None = None
+    created_at: datetime | None = None
+    last_active_at: datetime | None = None
     status: str = "active"
     # Monotonic per-session turn counter — the idempotency key. Bumped once per
     # completed turn; a restart-interrupted turn never commits one, so the
@@ -234,25 +250,25 @@ class AsyncStatusResponse(BaseModel):
     # Latest completed turn's clean message, persisted on the session row so a
     # poll after restart / in-memory eviction still returns it (was in-memory
     # only via ``turn_result.message`` before).
-    message: Optional[str] = None
+    message: str | None = None
     # Last committed CSIP workflow state (stage/gate/status/is_final). Exposed
     # so a consumer recovering a turn after a platform restart can decide
     # whether the workflow should auto-continue (mid-auto-stage) vs pause at a
     # gate — the streaming ``state`` event isn't available on the poll path.
-    session_state: Optional[dict[str, Any]] = None
+    session_state: dict[str, Any] | None = None
     # Axis-2 turn lifecycle (canonical). Written by all three call modes
     # (sync / streaming / async) — not async-specific despite the legacy
     # ``async_*`` alias fields below. See docs/05 §"状态模型".
-    turn_status: Optional[str] = Field(
+    turn_status: str | None = Field(
         default=None, description="queued | running | done | error | cancelled"
     )
-    turn_result: Optional[dict[str, Any]] = None
-    turn_error: Optional[str] = None
+    turn_result: dict[str, Any] | None = None
+    turn_error: str | None = None
     # DEPRECATED aliases — same values as ``turn_*`` above, kept so existing
     # clients (datavibe-backend) don't break on the rename. New integrations
     # MUST read ``turn_*``; these will be removed once consumers have migrated.
-    async_status: Optional[str] = Field(
+    async_status: str | None = Field(
         default=None, description="DEPRECATED alias of turn_status"
     )
-    async_result: Optional[dict[str, Any]] = None
-    async_error: Optional[str] = None
+    async_result: dict[str, Any] | None = None
+    async_error: str | None = None

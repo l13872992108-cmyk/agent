@@ -11,12 +11,10 @@ from __future__ import annotations
 import shutil
 import time
 from pathlib import Path
-from typing import Optional
-
-from config import resolve_project_cwd
 
 from _logging import get_logger
 from _request_timing import record_stage
+from config import resolve_project_cwd
 
 from ..storage import cleanup as results_mod
 
@@ -56,12 +54,13 @@ def provision_workspace(session_id: str, project_name: str) -> Path:
     duration_ms = (time.monotonic() - start) * 1000
     logger.info(
         "[workspace-provision] project=%s duration_ms=%.0f",
-        project_name, duration_ms,
+        project_name,
+        duration_ms,
     )
     record_stage("workspace_provision", duration_ms)
     return workspace
 
 
-def workspace_from_options(options) -> Optional[Path]:
+def workspace_from_options(options) -> Path | None:
     cwd = getattr(options, "cwd", None)
     return Path(cwd) if cwd else None

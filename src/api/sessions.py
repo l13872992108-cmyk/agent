@@ -35,9 +35,9 @@ import json
 import os
 import secrets
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 
 import _load_metrics
 from _logging import get_logger, session_context
@@ -60,7 +60,7 @@ SESSION_TTL_HOURS = int(os.getenv("SESSION_TTL_HOURS", "24"))
 ASYNC_RESULT_TTL_HOURS = int(os.getenv("ASYNC_RESULT_TTL_HOURS", "1"))
 
 
-class TurnStatus(str, Enum):
+class TurnStatus(str, Enum):  # noqa: UP042 — 保持 str+Enum，不改 StrEnum 以免影响序列化
     QUEUED = "queued"
     RUNNING = "running"
     DONE = "done"
@@ -97,7 +97,7 @@ def _migrate_legacy_session_map_sync() -> None:
         return
     if not isinstance(data, dict):
         return
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     imported = 0
     with _connect() as conn:
         for plat, sdk in data.items():
@@ -158,6 +158,7 @@ def begin_shutdown() -> None:
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def new_session_id() -> str:
     """Short opaque ID (8 hex chars). Matches workspace dir name conventions."""
     return secrets.token_hex(4)
@@ -182,7 +183,7 @@ def _row_to_meta(row: sqlite3.Row) -> dict:
     }
 
 
-def _parse_ts(value: Optional[str]) -> Optional[datetime]:
+def _parse_ts(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
@@ -196,15 +197,23 @@ def _serialize_value(key: str, value: Any) -> Any:
 
 
 _ALLOWED_COLUMNS = {
-    "sdk_session_id", "skill_name", "project_name", "model", "upstream_label",
-    "workspace_dir", "status", "session_state",
-    "created_at", "last_active_at",
+    "sdk_session_id",
+    "skill_name",
+    "project_name",
+    "model",
+    "upstream_label",
+    "workspace_dir",
+    "status",
+    "session_state",
+    "created_at",
+    "last_active_at",
 }
 
 
 # ---------------------------------------------------------------------------
 # Synchronous DB ops (called inline for reads; via to_thread for writes)
 # ---------------------------------------------------------------------------
+
 
 def _upsert_sync(session_id: str, updates: dict) -> None:
     fields: dict[str, Any] = {}
@@ -214,7 +223,7 @@ def _upsert_sync(session_id: str, updates: dict) -> None:
             continue
         fields[k] = _serialize_value(k, v)
 
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     with _connect() as conn:
         cur = conn.execute("SELECT 1 FROM sessions WHERE session_id=?", (session_id,))
         existing = cur.fetchone() is not None
@@ -223,7 +232,10 @@ def _upsert_sync(session_id: str, updates: dict) -> None:
                 return
             assignments = ", ".join(f"{k}=?" for k in fields)
             params = (*fields.values(), session_id)
-            conn.execute(f"UPDATE sessions SET {assignments} WHERE session_id=?", params)
+            conn.execute(
+                f"UPDATE sessions SET {assignments} WHERE session_id=?",  # noqa: S608 — 列名来自 _ALLOWED_COLUMNS 白名单，值参数化
+                params,
+            )
         else:
             row = {
                 "session_id": session_id,
@@ -235,7 +247,7 @@ def _upsert_sync(session_id: str, updates: dict) -> None:
             cols = ", ".join(row.keys())
             placeholders = ", ".join("?" for _ in row)
             conn.execute(
-                f"INSERT INTO sessions ({cols}) VALUES ({placeholders})",
+                f"INSERT INTO sessions ({cols}) VALUES ({placeholders})",  # noqa: S608 — 列名来自白名单键，值参数化
                 tuple(row.values()),
             )
 
@@ -255,13 +267,16 @@ def _update_sync(session_id: str, updates: dict) -> bool:
             return False
         assignments = ", ".join(f"{k}=?" for k in fields)
         params = (*fields.values(), session_id)
-        conn.execute(f"UPDATE sessions SET {assignments} WHERE session_id=?", params)
+        conn.execute(
+            f"UPDATE sessions SET {assignments} WHERE session_id=?",  # noqa: S608 — 列名来自 _ALLOWED_COLUMNS 白名单，值参数化
+            params,
+        )
         return True
 
 
 def _bind_sdk_sync(session_id: str, sdk_session_id: str) -> None:
     """Insert if missing (so the legacy 'mapping table' use case works), else update."""
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     with _connect() as conn:
         conn.execute(
             "INSERT INTO sessions (session_id, sdk_session_id, status, created_at, last_active_at) "
@@ -302,7 +317,8 @@ def _cleanup_expired_sync(cutoff_iso: str) -> list[str]:
 # Public sync read API
 # ---------------------------------------------------------------------------
 
-def get(session_id: str) -> Optional[dict]:
+
+def get(session_id: str) -> dict | None:
     """Look up a session's metadata by id; returns None if absent."""
     with _connect() as conn:
         cur = conn.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,))
@@ -318,7 +334,7 @@ def list_all() -> list[dict]:
     return [_row_to_meta(r) for r in rows]
 
 
-def get_sdk_session(session_id: str) -> Optional[str]:
+def get_sdk_session(session_id: str) -> str | None:
     with _connect() as conn:
         cur = conn.execute(
             "SELECT sdk_session_id FROM sessions WHERE session_id=?",
@@ -328,7 +344,7 @@ def get_sdk_session(session_id: str) -> Optional[str]:
     return row["sdk_session_id"] if row else None
 
 
-def get_turn_status(session_id: str) -> Optional[dict]:
+def get_turn_status(session_id: str) -> dict | None:
     # Live in-memory entry wins — it carries the full result dict. After a
     # restart it's gone, so fall back to the persisted lifecycle (status +
     # error) on the session row; the result dict is None and callers fetch
@@ -347,7 +363,7 @@ def get_turn_status(session_id: str) -> Optional[dict]:
     return None
 
 
-def _select_async_sync(session_id: str) -> Optional[sqlite3.Row]:
+def _select_async_sync(session_id: str) -> sqlite3.Row | None:
     with _connect() as conn:
         cur = conn.execute(
             "SELECT turn_status, turn_error FROM sessions WHERE session_id=?",
@@ -356,7 +372,7 @@ def _select_async_sync(session_id: str) -> Optional[sqlite3.Row]:
         return cur.fetchone()
 
 
-def _persist_async_sync(session_id: str, status: str, error: Optional[str]) -> None:
+def _persist_async_sync(session_id: str, status: str, error: str | None) -> None:
     """Mirror the durable async lifecycle subset onto the session row.
 
     No-op when the row doesn't exist yet (e.g. ``queued`` set before the
@@ -371,7 +387,8 @@ def _persist_async_sync(session_id: str, status: str, error: Optional[str]) -> N
 
 
 async def reconcile_orphaned_turns(
-    max_resume_attempts: int, max_total: int = 0,
+    max_resume_attempts: int,
+    max_total: int = 0,
 ) -> list[str]:
     """Boot-time triage of async sessions left mid-flight (``queued`` /
     ``running``) — no live task survives a restart, so every such row is an
@@ -399,12 +416,15 @@ async def reconcile_orphaned_turns(
 
     Returns the resumable ``session_id`` list (possibly empty)."""
     return await asyncio.to_thread(
-        _reconcile_orphaned_turns_sync, max_resume_attempts, max_total,
+        _reconcile_orphaned_turns_sync,
+        max_resume_attempts,
+        max_total,
     )
 
 
 def _reconcile_orphaned_turns_sync(
-    max_resume_attempts: int, max_total: int,
+    max_resume_attempts: int,
+    max_total: int,
 ) -> list[str]:
     with _connect() as conn:
         # Most-recently-active first: under a ``max_total`` cap these are the
@@ -488,6 +508,7 @@ def _bump_resume_attempt_sync(session_id: str) -> None:
 # Public async write API (run blocking SQLite I/O on a worker thread)
 # ---------------------------------------------------------------------------
 
+
 async def upsert(session_id: str, updates: dict) -> None:
     await asyncio.to_thread(_upsert_sync, session_id, updates)
 
@@ -550,7 +571,7 @@ async def cleanup_expired() -> int:
     in-memory-only sweep gets its own ``[async-status-cleanup]`` summary
     line for greppability without per-sid noise.
     """
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=SESSION_TTL_HOURS)).isoformat()
+    cutoff = (datetime.now(UTC) - timedelta(hours=SESSION_TTL_HOURS)).isoformat()
     evicted_ids = await asyncio.to_thread(_cleanup_expired_sync, cutoff)
     async with _turn_lock:
         # Mirror the SQLite delete on both in-memory dicts so neither
@@ -564,11 +585,10 @@ async def cleanup_expired() -> int:
         # Sweep stale async result entries whose SQLite row is still
         # live. Terminal-status requirement guards against dropping
         # the cancel handle for a long-running task (see docstring).
-        async_cutoff = datetime.now(timezone.utc) - timedelta(
-            hours=ASYNC_RESULT_TTL_HOURS
-        )
+        async_cutoff = datetime.now(UTC) - timedelta(hours=ASYNC_RESULT_TTL_HOURS)
         stale_async = [
-            sid for sid, entry in _turn_status.items()
+            sid
+            for sid, entry in _turn_status.items()
             if _turn_entry_is_stale(entry, async_cutoff)
         ]
         for sid in stale_async:
@@ -595,7 +615,8 @@ async def cleanup_expired() -> int:
         logger.info(
             "[async-status-cleanup] dropped %d stale in-memory result(s) "
             "older than %dh",
-            len(stale_async), ASYNC_RESULT_TTL_HOURS,
+            len(stale_async),
+            ASYNC_RESULT_TTL_HOURS,
         )
     return len(evicted_ids)
 
@@ -607,11 +628,13 @@ async def cleanup_expired() -> int:
 # the entry would orphan its ``_tasks`` cancel handle while the task
 # keeps running and eventually re-creates ``_turn_status[sid]`` via its
 # DONE write — leaving us with a fresh status entry but no task handle.
-_TERMINAL_TURN_STATUSES = frozenset({
-    TurnStatus.DONE.value,
-    TurnStatus.ERROR.value,
-    TurnStatus.CANCELLED.value,
-})
+_TERMINAL_TURN_STATUSES = frozenset(
+    {
+        TurnStatus.DONE.value,
+        TurnStatus.ERROR.value,
+        TurnStatus.CANCELLED.value,
+    }
+)
 
 
 def _turn_entry_is_stale(entry: dict, cutoff: datetime) -> bool:
@@ -660,22 +683,31 @@ def log_close(caller_logger, reason: str = "completed") -> None:
     # Use the unaliased ``get_audit_logger`` name so the AST-based logging
     # spec test (tests/unit/test_logging_spec.py) recognises this as an
     # audit-sink call and exempts it from the kebab-tag rule.
-    from _logging import current_session
     from _load_metrics import (
         drain_session_aggregator,
         project_for,
         skill_for,
     )
+    from _logging import current_session
     from security import get_audit_logger
+
     sid = current_session() or "-"
     agg = drain_session_aggregator(sid)
     get_audit_logger().info(
         "SESSION_SUMMARY session=%s skill=%s project=%s reason=%s "
         "total_turns=%d source_tool_use=%d source_prose=%d source_none=%d "
         "retry_count=%d boundary_violations=%d prose_also=%d",
-        sid, skill_for(sid), project_for(sid), reason,
-        agg["turns"], agg["source_tool_use"], agg["source_prose"],
-        agg["source_none"], agg["retries"], agg["bvio"], agg["prose_also"],
+        sid,
+        skill_for(sid),
+        project_for(sid),
+        reason,
+        agg["turns"],
+        agg["source_tool_use"],
+        agg["source_prose"],
+        agg["source_none"],
+        agg["retries"],
+        agg["bvio"],
+        agg["prose_also"],
     )
 
 
@@ -683,12 +715,13 @@ def log_close(caller_logger, reason: str = "completed") -> None:
 # Async task registry — all in-memory
 # ---------------------------------------------------------------------------
 
+
 async def set_turn_status(
     session_id: str,
     status: TurnStatus,
     *,
     result: Any = None,
-    error: Optional[str] = None,
+    error: str | None = None,
 ) -> None:
     # Phase 2 shutdown guard: once the drain has marked in-flight turns
     # ``interrupted_resumable``, the same turns' tasks tear down (CancelledError
@@ -706,7 +739,7 @@ async def set_turn_status(
             "status": status.value,
             "result": result,
             "error": error,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
         }
     # Mirror the durable subset (status enum + error) onto the session row so a
     # poll after a restart still resolves. Outside the lock — disk I/O must not
@@ -759,6 +792,6 @@ async def cancel(session_id: str) -> bool:
             "status": TurnStatus.CANCELLED.value,
             "result": None,
             "error": "Cancelled by user",
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
         }
         return True

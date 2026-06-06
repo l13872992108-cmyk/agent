@@ -24,13 +24,13 @@ import os
 import time
 from typing import Optional
 
-from .. import inflight
-from .. import sessions
+from _logging import get_logger, set_session
+
+from .. import inflight, sessions
 from . import batch as _batch
 from . import pool as _pool_mod
 from . import stream as _stream
 from . import workspace as _ws
-from _logging import get_logger, set_session
 
 logger = get_logger(__name__)
 
@@ -68,6 +68,7 @@ _provision_workspace = _ws.provision_workspace
 # interrupt_turn — spans pool (active client) + inflight (active task)
 # ---------------------------------------------------------------------------
 
+
 async def interrupt_turn(session_id: str) -> dict:
     """Interrupt the in-flight turn for ``session_id`` without closing the session.
 
@@ -101,9 +102,9 @@ async def interrupt_turn(session_id: str) -> dict:
     t_start = time.monotonic()
     interrupted_client = False
     cancelled_task = False
-    sdk_ms: Optional[int] = None
-    unwind_ms: Optional[int] = None
-    unwind_outcome: Optional[str] = None  # unwound / timeout / raised / not_applicable
+    sdk_ms: int | None = None
+    unwind_ms: int | None = None
+    unwind_outcome: str | None = None  # unwound / timeout / raised / not_applicable
     unwind_raised_exc: str = ""
 
     pooled = _pool_mod.get_cached(session_id)
@@ -111,13 +112,13 @@ async def interrupt_turn(session_id: str) -> dict:
     stream_entry = inflight.get_stream(session_id)
     sub_count = (
         getattr(stream_entry.channel, "subscriber_count", None)
-        if stream_entry is not None else None
+        if stream_entry is not None
+        else None
     )
     task_age_ms = (
         # monotonic matches the clock used at registration in inflight.py;
         # mixing time.time + monotonic deltas would mis-report on NTP jumps.
-        int((time.monotonic() - entry.started_at) * 1000)
-        if entry is not None else None
+        int((time.monotonic() - entry.started_at) * 1000) if entry is not None else None
     )
     logger.info(
         "[interrupt-state] session=%s pool=%s inflight=%s task_age_ms=%s "
@@ -139,7 +140,8 @@ async def interrupt_turn(session_id: str) -> dict:
             sdk_ms = int((time.monotonic() - sdk_t0) * 1000)
             logger.info(
                 "[interrupt-sdk] session=%s outcome=sent duration_ms=%d",
-                session_id, sdk_ms,
+                session_id,
+                sdk_ms,
             )
         except Exception as exc:
             sdk_ms = int((time.monotonic() - sdk_t0) * 1000)
@@ -147,7 +149,9 @@ async def interrupt_turn(session_id: str) -> dict:
             # subprocess died. We still try the task-level cancel below.
             logger.warning(
                 "[interrupt-sdk] session=%s outcome=failed duration_ms=%d exc=%r",
-                session_id, sdk_ms, exc,
+                session_id,
+                sdk_ms,
+                exc,
             )
 
     if entry is not None and not entry.task.done():
@@ -165,7 +169,7 @@ async def interrupt_turn(session_id: str) -> dict:
             unwind_outcome = "unwound"
         except asyncio.CancelledError:
             unwind_outcome = "unwound"  # expected — that's what we just asked for
-        except asyncio.TimeoutError:
+        except TimeoutError:
             unwind_outcome = "timeout"
         except Exception as exc:
             unwind_outcome = "raised"
@@ -174,32 +178,43 @@ async def interrupt_turn(session_id: str) -> dict:
         if unwind_outcome == "timeout":
             logger.warning(
                 "[interrupt-unwind] session=%s outcome=timeout duration_ms=%d",
-                session_id, unwind_ms,
+                session_id,
+                unwind_ms,
             )
         elif unwind_outcome == "raised":
             logger.warning(
                 "[interrupt-unwind] session=%s outcome=raised duration_ms=%d exc=%s",
-                session_id, unwind_ms, unwind_raised_exc,
+                session_id,
+                unwind_ms,
+                unwind_raised_exc,
             )
         else:
             logger.info(
                 "[interrupt-unwind] session=%s outcome=%s duration_ms=%d",
-                session_id, unwind_outcome, unwind_ms,
+                session_id,
+                unwind_outcome,
+                unwind_ms,
             )
     elif entry is not None:
         # task.done() — racy: it finished naturally between the snapshot and
         # this branch. Don't log a warning, just note that no cancel was needed.
         unwind_outcome = "not_applicable"
         logger.info(
-            "[interrupt-task] session=%s outcome=already_done", session_id,
+            "[interrupt-task] session=%s outcome=already_done",
+            session_id,
         )
 
     total_ms = int((time.monotonic() - t_start) * 1000)
     logger.info(
         "[interrupt-done] session=%s client_interrupted=%s task_cancelled=%s "
         "sdk_ms=%s unwind_ms=%s unwind_outcome=%s total_ms=%d",
-        session_id, interrupted_client, cancelled_task,
-        sdk_ms, unwind_ms, unwind_outcome, total_ms,
+        session_id,
+        interrupted_client,
+        cancelled_task,
+        sdk_ms,
+        unwind_ms,
+        unwind_outcome,
+        total_ms,
     )
     return {"client_interrupted": interrupted_client, "task_cancelled": cancelled_task}
 
@@ -208,7 +223,14 @@ async def interrupt_turn(session_id: str) -> dict:
 # Async task wrappers (used by /execute and /continue endpoints)
 # ---------------------------------------------------------------------------
 
-async def _async_run_task(session_id: str, skill_name: str, topic: str, project_name: str, upstream: Optional[str] = None) -> None:
+
+async def _async_run_task(
+    session_id: str,
+    skill_name: str,
+    topic: str,
+    project_name: str,
+    upstream: str | None = None,
+) -> None:
     try:
         await sessions.set_turn_status(session_id, sessions.TurnStatus.RUNNING)
         result = await run_skill(
@@ -218,30 +240,42 @@ async def _async_run_task(session_id: str, skill_name: str, topic: str, project_
             project_name=project_name,
             upstream=upstream,
         )
-        await sessions.set_turn_status(session_id, sessions.TurnStatus.DONE, result=result)
+        await sessions.set_turn_status(
+            session_id, sessions.TurnStatus.DONE, result=result
+        )
     except asyncio.CancelledError:
         await sessions.set_turn_status(
-            session_id, sessions.TurnStatus.CANCELLED, error="Task cancelled",
+            session_id,
+            sessions.TurnStatus.CANCELLED,
+            error="Task cancelled",
         )
         raise
     except Exception as exc:
         logger.exception("[async-task-failed] kind=run")
-        await sessions.set_turn_status(session_id, sessions.TurnStatus.ERROR, error=str(exc))
+        await sessions.set_turn_status(
+            session_id, sessions.TurnStatus.ERROR, error=str(exc)
+        )
 
 
 async def _async_chat_task(session_id: str, feedback: str) -> None:
     try:
         await sessions.set_turn_status(session_id, sessions.TurnStatus.RUNNING)
         result = await chat(session_id=session_id, feedback=feedback)
-        await sessions.set_turn_status(session_id, sessions.TurnStatus.DONE, result=result)
+        await sessions.set_turn_status(
+            session_id, sessions.TurnStatus.DONE, result=result
+        )
     except asyncio.CancelledError:
         await sessions.set_turn_status(
-            session_id, sessions.TurnStatus.CANCELLED, error="Task cancelled",
+            session_id,
+            sessions.TurnStatus.CANCELLED,
+            error="Task cancelled",
         )
         raise
     except Exception as exc:
         logger.exception("[async-task-failed] kind=chat")
-        await sessions.set_turn_status(session_id, sessions.TurnStatus.ERROR, error=str(exc))
+        await sessions.set_turn_status(
+            session_id, sessions.TurnStatus.ERROR, error=str(exc)
+        )
 
 
 # Auto-resume nudge sent to a restart-interrupted async session. NOT a bare
@@ -279,7 +313,7 @@ _RESUME_NUDGE_BASE = (
 )
 
 
-def _build_resume_nudge(session_state: Optional[dict]) -> str:
+def _build_resume_nudge(session_state: dict | None) -> str:
     """Render the resume nudge, optionally anchored to the last committed CSIP
     state. Degrades cleanly: when there's no structured prior state (None /
     ``unstructured`` / no stage+gate) the anchor clause is omitted entirely
@@ -303,6 +337,7 @@ def _build_resume_nudge(session_state: Optional[dict]) -> str:
                 "authoritative. "
             )
     return _RESUME_NUDGE_BASE.format(anchor=anchor)
+
 
 # Crash-loop guard: max times an async session may be auto-resumed across
 # restarts before it's given up as ``error``. Each resume re-runs (and re-bills)
@@ -333,7 +368,9 @@ _RESUME_MAX_TOTAL = max(0, int(os.getenv("RESUME_MAX_TOTAL", "0")))
 
 
 async def _gated_resume(
-    sem: asyncio.Semaphore, session_id: str, nudge: str,
+    sem: asyncio.Semaphore,
+    session_id: str,
+    nudge: str,
 ) -> None:
     """Run one orphaned-session resume behind the boot fan-out semaphore.
 
@@ -379,7 +416,8 @@ async def resume_orphaned_turns(session_ids: list[str]) -> int:
             # documented recovery path). The nudge fingerprint never matches a
             # user prompt, so a reconnect resolves to 'conflict', not 'attach'.
             verdict, entry = await inflight.acquire(
-                sid, inflight.fingerprint(nudge),
+                sid,
+                inflight.fingerprint(nudge),
                 lambda s=sid, n=nudge: asyncio.create_task(_gated_resume(sem, s, n)),
             )
             if verdict != "new" or entry is None:
@@ -388,7 +426,8 @@ async def resume_orphaned_turns(session_ids: list[str]) -> int:
                 # double-spawn.
                 logger.warning(
                     "[async-resume] session=%s already in-flight (verdict=%s) — skip",
-                    sid, verdict,
+                    sid,
+                    verdict,
                 )
                 continue
             await sessions.register_task(sid, entry.task)
@@ -398,27 +437,37 @@ async def resume_orphaned_turns(session_ids: list[str]) -> int:
             # A single bad row must not block the rest of the boot resume sweep.
             logger.exception("[async-resume-failed] session=%s", sid)
             await sessions.set_turn_status(
-                sid, sessions.TurnStatus.ERROR, error=f"resume_enqueue_failed: {exc}",
+                sid,
+                sessions.TurnStatus.ERROR,
+                error=f"resume_enqueue_failed: {exc}",
             )
     if resumed:
         logger.info(
             "[async-resume-batch] scheduled=%d max_concurrency=%d",
-            resumed, _RESUME_CONCURRENCY,
+            resumed,
+            _RESUME_CONCURRENCY,
         )
     return resumed
 
 
-async def start_async(*, skill_name: str, topic: str, project_name: str, upstream: Optional[str] = None) -> str:
+async def start_async(
+    *, skill_name: str, topic: str, project_name: str, upstream: str | None = None
+) -> str:
     """Allocate a session_id, schedule the background run, return immediately."""
     session_id = sessions.new_session_id()
     set_session(session_id)
     await sessions.set_turn_status(session_id, sessions.TurnStatus.QUEUED)
-    await sessions.upsert(session_id, {
-        "skill_name": skill_name,
-        "project_name": project_name,
-        "status": "active",
-    })
-    task = asyncio.create_task(_async_run_task(session_id, skill_name, topic, project_name, upstream))
+    await sessions.upsert(
+        session_id,
+        {
+            "skill_name": skill_name,
+            "project_name": project_name,
+            "status": "active",
+        },
+    )
+    task = asyncio.create_task(
+        _async_run_task(session_id, skill_name, topic, project_name, upstream)
+    )
     await sessions.register_task(session_id, task)
     logger.info("[async-skill-queued] skill=%s project=%s", skill_name, project_name)
     return session_id

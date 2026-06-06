@@ -29,7 +29,10 @@ def register(app: FastAPI) -> None:
         """
         from security import classify_upstream_error
 
-        base_url = os.environ.get("ANTHROPIC_BASE_URL", "").strip() or "https://api.anthropic.com"
+        base_url = (
+            os.environ.get("ANTHROPIC_BASE_URL", "").strip()
+            or "https://api.anthropic.com"
+        )
 
         try:
             async with httpx.AsyncClient(timeout=10.0) as http:

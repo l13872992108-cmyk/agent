@@ -135,11 +135,17 @@ async def report_state(args: dict[str, Any]) -> dict[str, Any]:
     gate_id = args.get("gate_id") or ""
     # Lazy import to avoid a top-of-module cycle with _load_metrics.
     from _load_metrics import current_turn_num, skill_for
+
     _audit.info(
         "STATE_TOOL_INVOKED session=%s skill=%s turn_num=%d "
         "stage=%s status=%s user_action=%s gate=%s",
-        session, skill_for(session), current_turn_num(session),
-        stage_id, status, user_action, gate_id,
+        session,
+        skill_for(session),
+        current_turn_num(session),
+        stage_id,
+        status,
+        user_action,
+        gate_id,
     )
     return {"content": [{"type": "text", "text": "ok"}]}
 

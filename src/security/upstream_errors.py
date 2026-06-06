@@ -31,8 +31,6 @@ The remaining safety nets are ``sanitize_text`` (path / token redaction) and
 from __future__ import annotations
 
 import re
-from typing import Optional
-
 
 EGRESS_BLOCKED = "egress_blocked"
 UPSTREAM_AUTH = "upstream_auth"
@@ -43,14 +41,10 @@ UPSTREAM_REJECTED = "upstream_rejected"
 # Egress family keeps its own wording (it's a connectivity problem, not an
 # API rejection). Per-category wording within a family would let attackers
 # fingerprint topology, so we collapse to one message per family.
-_USER_SAFE_MESSAGE = (
-    "服务暂时不可用：上游连接受限，请稍后重试或联系管理员。"
-)
+_USER_SAFE_MESSAGE = "服务暂时不可用：上游连接受限，请稍后重试或联系管理员。"
 # Upstream-rejection family (auth / quota / billing / hard status). Generic
 # on purpose — no provider name, no quota/billing wording, no URL.
-_UPSTREAM_MESSAGE = (
-    "服务暂时不可用，请稍后重试；如持续失败请联系管理员。"
-)
+_UPSTREAM_MESSAGE = "服务暂时不可用，请稍后重试；如持续失败请联系管理员。"
 
 
 # Squid error-page signatures. Anchored on phrases unique to Squid's stock
@@ -125,7 +119,7 @@ _QUOTA_RE = re.compile(
 _HARD_UPSTREAM_STATUSES = frozenset({401, 402, 403, 429, 500, 502, 503, 504, 529})
 
 
-def classify_upstream_error(text: str) -> Optional[tuple[str, str]]:
+def classify_upstream_error(text: str) -> tuple[str, str] | None:
     """Return ``(user_safe_message, audit_category)`` when ``text`` matches a
     known egress / network failure signature; ``None`` otherwise.
 
@@ -147,8 +141,10 @@ def classify_upstream_error(text: str) -> Optional[tuple[str, str]]:
 
 
 def safe_result_message(
-    text: str, *, api_status: Optional[int] = None,
-) -> Optional[tuple[str, str]]:
+    text: str,
+    *,
+    api_status: int | None = None,
+) -> tuple[str, str] | None:
     """Response-boundary policy for an **errored** ``ResultMessage``.
 
     Returns ``(user_safe_message, audit_category)`` when the raw upstream

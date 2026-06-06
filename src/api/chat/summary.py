@@ -11,15 +11,13 @@ import json
 import os
 import time
 from dataclasses import dataclass
-from typing import Optional
 
 import httpx
 
-from config import get_summary_model
-from security import sanitize_text, scan_output_patterns
-
 from _logging import get_logger, timed
 from _request_usage import record_summary
+from config import get_summary_model
+from security import sanitize_text, scan_output_patterns
 
 from ._usage import estimate_cost_usd, total_tokens
 
@@ -59,19 +57,25 @@ class SummaryConfig:
     max_tokens: int = 512
 
     @classmethod
-    def from_env(cls) -> "SummaryConfig":
-        enabled = os.environ.get("SUMMARY_ENABLED", "true").lower() in ("true", "1", "yes")
+    def from_env(cls) -> SummaryConfig:
+        enabled = os.environ.get("SUMMARY_ENABLED", "true").lower() in (
+            "true",
+            "1",
+            "yes",
+        )
         return cls(
             api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
             auth_token=os.environ.get("ANTHROPIC_AUTH_TOKEN", ""),
             base_url=os.environ.get("ANTHROPIC_BASE_URL", ""),
             model=get_summary_model(),
-            timeout=-1 if not enabled else float(os.environ.get("SUMMARY_TIMEOUT", "30")),
+            timeout=-1
+            if not enabled
+            else float(os.environ.get("SUMMARY_TIMEOUT", "30")),
             max_tokens=int(os.environ.get("SUMMARY_MAX_TOKENS", "512")),
         )
 
 
-def _resolve_credentials(config: SummaryConfig) -> Optional[tuple[str, str]]:
+def _resolve_credentials(config: SummaryConfig) -> tuple[str, str] | None:
     """Return (token, base_url) if a credential is configured, else None."""
     if config.api_key:
         return config.api_key, config.base_url or _ANTHROPIC_DEFAULT_BASE
@@ -84,8 +88,8 @@ def _resolve_credentials(config: SummaryConfig) -> Optional[tuple[str, str]]:
 async def generate_clean_summary(
     raw_output: str,
     *,
-    model: Optional[str] = None,
-    config: Optional[SummaryConfig] = None,
+    model: str | None = None,
+    config: SummaryConfig | None = None,
 ) -> str:
     """Summarize ``raw_output`` via the LLM; fall back to raw on any failure."""
     config = config or SummaryConfig.from_env()

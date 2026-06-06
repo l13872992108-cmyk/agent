@@ -21,7 +21,8 @@ Both helpers are pure and side-effect-free for unit testing.
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, Literal, Optional, Tuple
+from collections.abc import Iterable
+from typing import Any, Literal
 
 from _logging import get_logger
 
@@ -59,9 +60,9 @@ STATE_MARKER_RE = re.compile(
 )
 
 
-def find_last_marker(text: str) -> Optional[re.Match[str]]:
+def find_last_marker(text: str) -> re.Match[str] | None:
     """Return the LAST match in ``text`` (markers are appended per turn)."""
-    last: Optional[re.Match[str]] = None
+    last: re.Match[str] | None = None
     for match in STATE_MARKER_RE.finditer(text):
         last = match
     return last
@@ -87,8 +88,9 @@ def count_tools_after_last_report_state(tool_use_blocks: Iterable[Any]) -> int:
 
 
 def parse_state_from_tool_use(
-    tool_use_blocks: Iterable[Any], catalog: StageCatalog,
-) -> Tuple[Optional[dict], Optional[ParseReason]]:
+    tool_use_blocks: Iterable[Any],
+    catalog: StageCatalog,
+) -> tuple[dict | None, ParseReason | None]:
     """Extract CSIP state from ``mcp__platform__report_state`` tool_use calls.
 
     AUXILIARY / audit-only fallback — consulted ONLY after prose yields
@@ -112,7 +114,7 @@ def parse_state_from_tool_use(
     Accepts any iterable of blocks with ``.name`` and ``.input`` attrs;
     blocks without those (text / thinking) are skipped silently.
     """
-    last_args: Optional[dict] = None
+    last_args: dict | None = None
     for block in tool_use_blocks:
         name = getattr(block, "name", None)
         if name != _REPORT_STATE_TOOL_NAME:
@@ -128,7 +130,7 @@ def parse_state_from_tool_use(
     status = str(last_args.get("status", "") or "")
     user_action = str(last_args.get("user_action", "") or "")
     gate_raw = last_args.get("gate_id")
-    gate_id: Optional[str] = str(gate_raw) if gate_raw not in (None, "") else None
+    gate_id: str | None = str(gate_raw) if gate_raw not in (None, "") else None
 
     # Same entry-clarification backfill as prose path — preserves the
     # narrow safety net for datavibe Stage 1 mid-clarification turns.
@@ -164,8 +166,9 @@ def strip_markers(text: str) -> str:
 
 
 def parse_state_with_reason(
-    text: str, catalog: StageCatalog,
-) -> Tuple[Optional[dict], Optional[ParseReason]]:
+    text: str,
+    catalog: StageCatalog,
+) -> tuple[dict | None, ParseReason | None]:
     """Like :func:`parse_state` but also returns the failure reason.
 
     Reason vocabulary:
@@ -230,7 +233,7 @@ def parse_state_with_reason(
     }, None
 
 
-def parse_state(text: str, catalog: StageCatalog) -> Optional[dict]:
+def parse_state(text: str, catalog: StageCatalog) -> dict | None:
     """Extract the trailing marker and shape it into a session_state dict.
 
     Returns None when the marker is absent OR fails vocabulary / gate validation

@@ -13,7 +13,7 @@ HTTP / runtime layer.
 import os
 import shutil
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from _logging import get_logger
@@ -29,9 +29,7 @@ RESULTS_TTL_HOURS = int(os.getenv("RESULTS_TTL_HOURS", "168"))
 # session ``results/`` tree doesn't extend the periodic cleanup tick
 # unboundedly. Beyond the cap the summary records ``results_disk_mb=
 # skipped`` rather than a misleadingly-low partial number.
-_DISK_PROBE_TIMEOUT_S = float(
-    os.getenv("RESULTS_CLEANUP_DISK_PROBE_TIMEOUT_S", "2.0")
-)
+_DISK_PROBE_TIMEOUT_S = float(os.getenv("RESULTS_CLEANUP_DISK_PROBE_TIMEOUT_S", "2.0"))
 
 _logger = get_logger(__name__)
 
@@ -73,7 +71,7 @@ def cleanup_expired_results() -> int:
         )
         return 0
 
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=RESULTS_TTL_HOURS)
+    cutoff = datetime.now(UTC) - timedelta(hours=RESULTS_TTL_HOURS)
     removed = 0
     errors = 0
     swept = 0
@@ -83,13 +81,19 @@ def cleanup_expired_results() -> int:
             continue
         swept += 1
         try:
-            mtime = datetime.fromtimestamp(entry.stat().st_mtime, tz=timezone.utc)
+            mtime = datetime.fromtimestamp(entry.stat().st_mtime, tz=UTC)
             if mtime < cutoff:
                 shutil.rmtree(entry)
                 removed += 1
-                _logger.info("[results-cleanup] removed %s (mtime=%s)", entry.name, mtime.isoformat())
+                _logger.info(
+                    "[results-cleanup] removed %s (mtime=%s)",
+                    entry.name,
+                    mtime.isoformat(),
+                )
         except Exception as exc:
-            _logger.warning("[results-cleanup] failed to remove %s: %s", entry.name, exc)
+            _logger.warning(
+                "[results-cleanup] failed to remove %s: %s", entry.name, exc
+            )
             errors += 1
 
     kept = swept - removed - errors
@@ -103,6 +107,12 @@ def cleanup_expired_results() -> int:
     _logger.info(
         "[results-cleanup-summary] swept=%d removed=%d errors=%d kept=%d "
         "session_dirs=%d %s duration_ms=%d",
-        swept, removed, errors, kept, session_dirs, disk_field, duration_ms,
+        swept,
+        removed,
+        errors,
+        kept,
+        session_dirs,
+        disk_field,
+        duration_ms,
     )
     return removed

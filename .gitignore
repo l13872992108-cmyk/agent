@@ -3,6 +3,13 @@ __pycache__/
 *.py[cod]
 .venv/
 
+# Coverage
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.pytest_cache/
+
 # Environment
 .env
 # LiteLLM gateway upstream secrets (LLM key) — keep out of VCS; .example is tracked

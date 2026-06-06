@@ -19,7 +19,6 @@ from pathlib import Path
 
 from .storage import cleanup as results_mod
 
-
 # Module-level so tests can monkeypatch ``_db.DB_FILE`` to a tmp path.
 DB_FILE: Path = results_mod.RESULTS_DIR / "_sessions.db"
 

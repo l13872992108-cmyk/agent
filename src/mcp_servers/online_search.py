@@ -21,14 +21,14 @@ from typing import Annotated, Any
 from urllib.parse import quote
 
 import httpx
+from claude_agent_sdk import create_sdk_mcp_server, tool
+
 # defusedxml, not stdlib ``xml.etree``: the parsed RSS comes from an external
 # HTTP response (untrusted input). Drop-in for ``fromstring`` that disables
 # DTD / entity expansion, closing the billion-laughs / quadratic-blowup DoS
 # vector. (Classic XXE file-read/SSRF is already impossible on stdlib etree —
 # expat doesn't resolve external entities — so this hardens the DoS class only.)
 from defusedxml.ElementTree import fromstring as xml_fromstring
-
-from claude_agent_sdk import create_sdk_mcp_server, tool
 
 import _load_metrics
 from _logging import current_session, get_logger
@@ -192,7 +192,9 @@ async def _fallback_html_search(query: str) -> str:
     duration_ms = (time.monotonic() - start) * 1000
     logger.info(
         "[online-search-fallback] provider=bing results=%d duration_ms=%.0f query=%r",
-        len(results), duration_ms, query,
+        len(results),
+        duration_ms,
+        query,
     )
 
     if not results:
@@ -233,13 +235,19 @@ async def _provider_failure(query: str, detail: str) -> str:
     else returns a user-safe error string. ``detail`` is the tail after
     "search provider " (e.g. ``HTTP 502: ...`` / ``failed (ReadTimeout): ...``).
     """
-    if os.environ.get("ONLINE_SEARCH_BING_FALLBACK", "false").lower() in ("true", "1", "yes"):
+    if os.environ.get("ONLINE_SEARCH_BING_FALLBACK", "false").lower() in (
+        "true",
+        "1",
+        "yes",
+    ):
         logger.warning(
-            "[online-search] primary provider %s, falling back to Bing HTML search", detail,
+            "[online-search] primary provider %s, falling back to Bing HTML search",
+            detail,
         )
         return await _fallback_html_search(query)
     logger.warning(
-        "[online-search] primary provider %s (Bing fallback disabled)", detail,
+        "[online-search] primary provider %s (Bing fallback disabled)",
+        detail,
     )
     return f"Error: search provider {detail}"
 
@@ -287,7 +295,11 @@ async def _call_online_search(query: str) -> str:
             if status >= 500 and attempt < _MAX_ATTEMPTS:
                 logger.warning(
                     "[online-search] HTTP %s (attempt %d/%d), retrying in %.0fs: %s",
-                    status, attempt, _MAX_ATTEMPTS, _RETRY_BACKOFF_S, err_detail,
+                    status,
+                    attempt,
+                    _MAX_ATTEMPTS,
+                    _RETRY_BACKOFF_S,
+                    err_detail,
                 )
                 await asyncio.sleep(_RETRY_BACKOFF_S)
                 continue
@@ -298,14 +310,22 @@ async def _call_online_search(query: str) -> str:
             if attempt < _MAX_ATTEMPTS:
                 logger.warning(
                     "[online-search] %s (attempt %d/%d), retrying in %.0fs: %s",
-                    type(exc).__name__, attempt, _MAX_ATTEMPTS, _RETRY_BACKOFF_S, exc,
+                    type(exc).__name__,
+                    attempt,
+                    _MAX_ATTEMPTS,
+                    _RETRY_BACKOFF_S,
+                    exc,
                 )
                 await asyncio.sleep(_RETRY_BACKOFF_S)
                 continue
-            return await _provider_failure(query, f"failed ({type(exc).__name__}): {exc}")
+            return await _provider_failure(
+                query, f"failed ({type(exc).__name__}): {exc}"
+            )
         except Exception as exc:
             # Non-transient (JSON parse, unexpected) — fail fast, no retry.
-            return await _provider_failure(query, f"failed ({type(exc).__name__}): {exc}")
+            return await _provider_failure(
+                query, f"failed ({type(exc).__name__}): {exc}"
+            )
 
     duration_ms = (time.monotonic() - start) * 1000
 

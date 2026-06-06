@@ -7,7 +7,6 @@ for SKILL.md frontmatter → stage manifest → prompt → label catalog.
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Union
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -74,24 +73,28 @@ class FrontmatterInvalidError(Exception):
 # Marker vocabulary (referenced by chat.py marker parser)
 # ---------------------------------------------------------------------------
 
-ALLOWED_STATUSES = frozenset({
-    "in_progress",
-    "waiting_for_confirmation",
-    "waiting_for_input",
-    "waiting_for_choice",
-    "blocked",
-    "completed",
-    "error",
-})
+ALLOWED_STATUSES = frozenset(
+    {
+        "in_progress",
+        "waiting_for_confirmation",
+        "waiting_for_input",
+        "waiting_for_choice",
+        "blocked",
+        "completed",
+        "error",
+    }
+)
 
-ALLOWED_USER_ACTIONS = frozenset({
-    "none",
-    "confirm",
-    "revise",
-    "provide_info",
-    "choose",
-    "retry",
-})
+ALLOWED_USER_ACTIONS = frozenset(
+    {
+        "none",
+        "confirm",
+        "revise",
+        "provide_info",
+        "choose",
+        "retry",
+    }
+)
 
 GATE_STATUSES = frozenset({"waiting_for_confirmation", "waiting_for_choice"})
 
@@ -122,9 +125,9 @@ GATE_STATUSES = frozenset({"waiting_for_confirmation", "waiting_for_choice"})
 GATE_KINDS: frozenset[str] = frozenset({"confirm", "choose", "provide_info"})
 
 GATE_KIND_TO_MARKER: dict[str, tuple[str, str]] = {
-    "confirm":      ("waiting_for_confirmation", "confirm"),
-    "choose":       ("waiting_for_choice",       "choose"),
-    "provide_info": ("waiting_for_input",        "provide_info"),
+    "confirm": ("waiting_for_confirmation", "confirm"),
+    "choose": ("waiting_for_choice", "choose"),
+    "provide_info": ("waiting_for_input", "provide_info"),
 }
 
 # Legacy gates without an explicit ``kind`` default to ``confirm`` —
@@ -136,6 +139,7 @@ GATE_KIND_DEFAULT = "confirm"
 # ---------------------------------------------------------------------------
 # Stage catalog — TD-001: frontmatter labels are joined back into session_state
 # ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class StageCatalog:
@@ -164,17 +168,17 @@ class StageCatalog:
     stage_to_declared_gate: dict[str, str] = field(default_factory=dict)
     outputs: tuple["OutputSpec", ...] = field(default_factory=tuple)
 
-    def stage_label(self, stage_id: Optional[str]) -> Optional[str]:
+    def stage_label(self, stage_id: str | None) -> str | None:
         if not stage_id:
             return None
         return self.stage_labels.get(stage_id)
 
-    def gate_label(self, gate_id: Optional[str]) -> Optional[str]:
+    def gate_label(self, gate_id: str | None) -> str | None:
         if not gate_id:
             return None
         return self.gate_labels.get(gate_id)
 
-    def declared_gate_for_stage(self, stage_id: Optional[str]) -> Optional[str]:
+    def declared_gate_for_stage(self, stage_id: str | None) -> str | None:
         """Return the gate_id declared for ``stage_id`` in SKILL.md, if any.
 
         Used by ``marker.parse_state`` to backfill ``gate_id`` on
@@ -195,6 +199,7 @@ def _empty_catalog() -> StageCatalog:
 # Frontmatter schema (pydantic validation)
 # ---------------------------------------------------------------------------
 
+
 class GateObject(BaseModel):
     """Object form of a gate declaration: ``{id, label, kind}``.
 
@@ -203,14 +208,15 @@ class GateObject(BaseModel):
     omitted we default to ``confirm`` (most production gates) and leave
     a deprecation hint for the audit skill to flag.
     """
+
     id: str
-    label: Optional[str] = None
-    kind: Optional[str] = None
+    label: str | None = None
+    kind: str | None = None
     model_config = ConfigDict(extra="forbid")
 
     @field_validator("kind")
     @classmethod
-    def _kind_must_be_valid(cls, v: Optional[str]) -> Optional[str]:
+    def _kind_must_be_valid(cls, v: str | None) -> str | None:
         if v is None:
             return v
         if v not in GATE_KINDS:
@@ -222,9 +228,10 @@ class GateObject(BaseModel):
 
 class StageDecl(BaseModel):
     """One stage in ``csip.stages[]``. ``gate`` accepts either string (shorthand) or object form."""
+
     id: str
-    label: Optional[str] = None
-    gate: Optional[Union[str, GateObject]] = None
+    label: str | None = None
+    gate: str | GateObject | None = None
     model_config = ConfigDict(extra="forbid")
 
 
@@ -258,14 +265,15 @@ class OutputSpec(BaseModel):
       silently skipped when absent.
     - ``description`` — free text shown in audit logs and skill-author docs.
     """
+
     name: str
-    media_type: Optional[str] = Field(
+    media_type: str | None = Field(
         default=None,
         validation_alias="type",
         serialization_alias="type",
     )
     required: bool = True
-    description: Optional[str] = None
+    description: str | None = None
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     @field_validator("name")
@@ -282,6 +290,7 @@ class OutputSpec(BaseModel):
 
 class CSIPSection(BaseModel):
     """``csip:`` block. Currently only ``conversation`` mode is supported."""
+
     mode: str = Field(default="conversation")
     stages: list[StageDecl] = Field(default_factory=list)
     outputs: list[OutputSpec] = Field(default_factory=list)
@@ -290,9 +299,10 @@ class CSIPSection(BaseModel):
 
 class SkillFrontmatter(BaseModel):
     """Validated SKILL.md frontmatter; tolerates extra top-level fields."""
+
     name: str
-    description: Optional[str] = None
-    csip: Optional[CSIPSection] = None
+    description: str | None = None
+    csip: CSIPSection | None = None
     model_config = ConfigDict(extra="allow")
 
 
@@ -323,7 +333,7 @@ def _parse_frontmatter(content: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _parse_frontmatter_strict(content: str, skill_name: str) -> Optional[dict]:
+def _parse_frontmatter_strict(content: str, skill_name: str) -> dict | None:
     """Strict variant of :func:`_parse_frontmatter` used by session-start.
 
     Returns ``None`` when no ``---``-delimited frontmatter block is
@@ -351,7 +361,7 @@ def _parse_frontmatter_strict(content: str, skill_name: str) -> Optional[dict]:
     return parsed
 
 
-def validate_skill_frontmatter(content: str) -> Optional[SkillFrontmatter]:
+def validate_skill_frontmatter(content: str) -> SkillFrontmatter | None:
     """Validate SKILL.md frontmatter against the pydantic schema.
 
     Returns the validated model on success, or None when the frontmatter is
@@ -369,7 +379,7 @@ def validate_skill_frontmatter(content: str) -> Optional[SkillFrontmatter]:
 
 def _extract_body(content: str) -> str:
     match = _FRONTMATTER_END_RE.match(content)
-    return content[match.end():] if match else content
+    return content[match.end() :] if match else content
 
 
 def parse_skill_stages(frontmatter: dict) -> list[dict]:
@@ -386,11 +396,13 @@ def parse_skill_stages(frontmatter: dict) -> list[dict]:
     normalized: list[dict] = []
     for s in stages:
         stage_id = s["id"]
-        normalized.append({
-            "id": stage_id,
-            "label": s.get("label", stage_id),
-            "gate": _normalize_gate(s.get("gate")),
-        })
+        normalized.append(
+            {
+                "id": stage_id,
+                "label": s.get("label", stage_id),
+                "gate": _normalize_gate(s.get("gate")),
+            }
+        )
     return normalized
 
 
@@ -412,7 +424,7 @@ def parse_skill_outputs(frontmatter: dict) -> list[OutputSpec]:
     return parsed
 
 
-def _normalize_gate(gate) -> Optional[dict]:
+def _normalize_gate(gate) -> dict | None:
     """Return ``{id, label, kind}`` dict from either string or object form.
 
     String shorthand always maps to ``kind=confirm`` (the platform's safe
@@ -430,7 +442,9 @@ def _normalize_gate(gate) -> Optional[dict]:
         if kind not in GATE_KINDS:
             logger.warning(
                 "[csip-frontmatter] gate %s has unknown kind=%r — defaulting to %s",
-                gate_id, kind, GATE_KIND_DEFAULT,
+                gate_id,
+                kind,
+                GATE_KIND_DEFAULT,
             )
             kind = GATE_KIND_DEFAULT
         return {
@@ -444,20 +458,19 @@ def _normalize_gate(gate) -> Optional[dict]:
 
 def build_catalog(
     stages: list[dict],
-    outputs: Optional[list[OutputSpec]] = None,
+    outputs: list[OutputSpec] | None = None,
 ) -> StageCatalog:
     stage_labels = {s["id"]: s["label"] for s in stages}
     gate_labels = {
-        s["gate"]["id"]: s["gate"]["label"]
-        for s in stages if s["gate"] is not None
+        s["gate"]["id"]: s["gate"]["label"] for s in stages if s["gate"] is not None
     }
     gate_kinds = {
         s["gate"]["id"]: s["gate"].get("kind", GATE_KIND_DEFAULT)
-        for s in stages if s["gate"] is not None
+        for s in stages
+        if s["gate"] is not None
     }
     stage_to_declared_gate = {
-        s["id"]: s["gate"]["id"]
-        for s in stages if s["gate"] is not None
+        s["id"]: s["gate"]["id"] for s in stages if s["gate"] is not None
     }
     return StageCatalog(
         stage_labels=stage_labels,
@@ -678,10 +691,8 @@ def _format_marker_quick_reference(stages: list[dict]) -> str:
     parts = [_MARKER_REFERENCE_HEADER]
 
     # Build the per-gate section
-    gates_with_stage = [
-        (s, s["gate"]) for s in stages if s.get("gate") is not None
-    ]
-    example_marker: Optional[str] = None
+    gates_with_stage = [(s, s["gate"]) for s in stages if s.get("gate") is not None]
+    example_marker: str | None = None
     if gates_with_stage:
         gate_lines = []
         for s, gate in gates_with_stage:
@@ -693,10 +704,12 @@ def _format_marker_quick_reference(stages: list[dict]) -> str:
             )
         parts.append(_GATE_REFERENCE_HEADER.format(gate_lines="\n".join(gate_lines)))
         last_stage, last_gate = gates_with_stage[-1]
-        parts.append(_COMPLETION_REFERENCE.format(
-            last_gate_id=last_gate["id"],
-            last_stage_id=last_stage["id"],
-        ))
+        parts.append(
+            _COMPLETION_REFERENCE.format(
+                last_gate_id=last_gate["id"],
+                last_stage_id=last_stage["id"],
+            )
+        )
         # Build example from the first declared gate so the model sees a
         # concrete prose+marker layout grounded in this skill's real ids.
         first_stage, first_gate = gates_with_stage[0]
@@ -736,8 +749,9 @@ class SkillPrompt:
 
 
 def _load_skill(
-    skill_name: str, workspace_dir: str,
-) -> Optional[tuple[str, list[dict], list[OutputSpec]]]:
+    skill_name: str,
+    workspace_dir: str,
+) -> tuple[str, list[dict], list[OutputSpec]] | None:
     """Read SKILL.md and parse stages / outputs from its frontmatter.
 
     Returns ``None`` when the file itself is missing (let caller decide
@@ -762,11 +776,10 @@ def _load_skill(
     except ValidationError as exc:
         logger.error(
             "[skill-invalid-frontmatter] %s: schema failed with %d error(s)",
-            skill_name, len(exc.errors()),
+            skill_name,
+            len(exc.errors()),
         )
-        raise FrontmatterInvalidError(
-            skill_name, "schema validation failed"
-        ) from exc
+        raise FrontmatterInvalidError(skill_name, "schema validation failed") from exc
     stages = parse_skill_stages(frontmatter)
     outputs = parse_skill_outputs(frontmatter)
     return content, stages, outputs
@@ -777,7 +790,7 @@ def build_skill_prompt(
     topic: str,
     workspace_dir: str,
     *,
-    session_id: Optional[str] = None,
+    session_id: str | None = None,
 ) -> SkillPrompt:
     """Read SKILL.md from workspace, build manifest-prefixed prompt + label catalog.
 
@@ -810,7 +823,8 @@ def build_skill_prompt(
         # ``[skill-invalid-frontmatter]`` log line raised inside _load_skill).
         logger.error(
             "[skill-frontmatter-gate] refusing session start for skill=%s: %s",
-            skill_name, exc.reason,
+            skill_name,
+            exc.reason,
         )
         raise SkillNotInstalledError(skill_name) from exc
     if loaded is None:
@@ -833,6 +847,7 @@ def build_skill_prompt(
     # Plant the per-session canary tripwire at the top of the skill body so a
     # verbatim dump of the skill content carries it out (see security/canary.py).
     from security.canary import embed_canary
+
     body = embed_canary(body, session_id or "-")
     prompt = f"{manifest}\n\n{body}\n\nUse the {skill_name} skill to: {topic}"
     return SkillPrompt(
@@ -877,7 +892,8 @@ def load_catalog(skill_name: str, workspace_dir: str) -> StageCatalog:
         logger.warning(
             "[skill-frontmatter-degrade] continued-chat sees invalid "
             "frontmatter for skill=%s (%s); empty catalog",
-            skill_name, exc.reason,
+            skill_name,
+            exc.reason,
         )
         return _empty_catalog()
     if loaded is None:

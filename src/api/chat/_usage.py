@@ -16,9 +16,15 @@ import os
 from typing import Any
 
 _PRICE_INPUT_PER_MTOK = float(os.environ.get("TOKEN_PRICE_INPUT_USD_PER_MTOK", "3.0"))
-_PRICE_OUTPUT_PER_MTOK = float(os.environ.get("TOKEN_PRICE_OUTPUT_USD_PER_MTOK", "15.0"))
-_PRICE_CACHE_WRITE_PER_MTOK = float(os.environ.get("TOKEN_PRICE_CACHE_WRITE_USD_PER_MTOK", "3.75"))
-_PRICE_CACHE_READ_PER_MTOK = float(os.environ.get("TOKEN_PRICE_CACHE_READ_USD_PER_MTOK", "0.30"))
+_PRICE_OUTPUT_PER_MTOK = float(
+    os.environ.get("TOKEN_PRICE_OUTPUT_USD_PER_MTOK", "15.0")
+)
+_PRICE_CACHE_WRITE_PER_MTOK = float(
+    os.environ.get("TOKEN_PRICE_CACHE_WRITE_USD_PER_MTOK", "3.75")
+)
+_PRICE_CACHE_READ_PER_MTOK = float(
+    os.environ.get("TOKEN_PRICE_CACHE_READ_USD_PER_MTOK", "0.30")
+)
 
 
 def total_tokens(usage: dict) -> int:
@@ -71,6 +77,8 @@ def log_turn_usage(
         cost_usd,
         estimate_cost_usd(usage),
         json.dumps(usage, ensure_ascii=False, default=str),
-        json.dumps(model_usage, ensure_ascii=False, default=str) if model_usage else "null",
+        json.dumps(model_usage, ensure_ascii=False, default=str)
+        if model_usage
+        else "null",
     )
     return total

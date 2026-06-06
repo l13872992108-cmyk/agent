@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from slowapi import Limiter
 
+from _logging import get_logger
 from config import ProjectNotFoundError, get_topic_max_chars
 from security import PromptInjectionError
 
@@ -17,7 +18,6 @@ from ..models import (
 )
 from ._responses import http_error, to_skill_response
 
-from _logging import get_logger
 log = get_logger("api.routes.skills")
 
 
@@ -33,18 +33,24 @@ def _check_topic_limit(request_id: str, project: str, topic: str) -> None:
     limit = get_topic_max_chars(project)
     if len(topic) > limit:
         raise http_error(
-            request_id, 400,
+            request_id,
+            400,
             f"topic too long: {len(topic)} chars exceeds this project's limit of {limit}.",
         )
 
 
-async def _execute_sync(request: Request, project: str, skill: str, req: SkillRunRequest) -> SkillRunResponse:
+async def _execute_sync(
+    request: Request, project: str, skill: str, req: SkillRunRequest
+) -> SkillRunResponse:
     from _logging import set_session
+
     request_id = request.state.request_id
     _check_topic_limit(request_id, project, req.topic)
     session_id = sessions.new_session_id()
     set_session(session_id)
-    log.info("[recv-skill] project=%s skill=%s topic_len=%d", project, skill, len(req.topic))
+    log.info(
+        "[recv-skill] project=%s skill=%s topic_len=%d", project, skill, len(req.topic)
+    )
     try:
         result = await runner.run_skill(
             session_id=session_id,
@@ -63,7 +69,9 @@ async def _execute_sync(request: Request, project: str, skill: str, req: SkillRu
     return to_skill_response(result)
 
 
-async def _execute_async(request: Request, project: str, skill: str, req: AsyncStartRequest) -> AsyncStartResponse:
+async def _execute_async(
+    request: Request, project: str, skill: str, req: AsyncStartRequest
+) -> AsyncStartResponse:
     _check_topic_limit(request.state.request_id, project, req.topic)
     log.info("[recv-skill-async] project=%s skill=%s", project, skill)
     session_id = await runner.start_async(
@@ -72,18 +80,29 @@ async def _execute_async(request: Request, project: str, skill: str, req: AsyncS
         project_name=project,
         upstream=req.upstream,
     )
-    return AsyncStartResponse(session_id=session_id, status=sessions.TurnStatus.QUEUED.value)
+    return AsyncStartResponse(
+        session_id=session_id, status=sessions.TurnStatus.QUEUED.value
+    )
 
 
 def register(app: FastAPI, limiter: Limiter) -> None:
-    @app.post("/api/v1/projects/{project}/conversations/{skill}/start", response_model=SkillRunResponse)
+    @app.post(
+        "/api/v1/projects/{project}/conversations/{skill}/start",
+        response_model=SkillRunResponse,
+    )
     @limiter.limit("20/minute")
-    async def start_conversation(request: Request, project: str, skill: str, req: SkillRunRequest):
+    async def start_conversation(
+        request: Request, project: str, skill: str, req: SkillRunRequest
+    ):
         return await _execute_sync(request, project, skill, req)
 
-    @app.post("/api/v1/projects/{project}/tasks/{skill}/run", response_model=SkillRunResponse)
+    @app.post(
+        "/api/v1/projects/{project}/tasks/{skill}/run", response_model=SkillRunResponse
+    )
     @limiter.limit("20/minute")
-    async def run_task(request: Request, project: str, skill: str, req: SkillRunRequest):
+    async def run_task(
+        request: Request, project: str, skill: str, req: SkillRunRequest
+    ):
         return await _execute_sync(request, project, skill, req)
 
     @app.post(
@@ -92,7 +111,9 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         status_code=202,
     )
     @limiter.limit("20/minute")
-    async def execute_conversation(request: Request, project: str, skill: str, req: AsyncStartRequest):
+    async def execute_conversation(
+        request: Request, project: str, skill: str, req: AsyncStartRequest
+    ):
         return await _execute_async(request, project, skill, req)
 
     @app.post(
@@ -101,5 +122,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         status_code=202,
     )
     @limiter.limit("20/minute")
-    async def execute_task(request: Request, project: str, skill: str, req: AsyncStartRequest):
+    async def execute_task(
+        request: Request, project: str, skill: str, req: AsyncStartRequest
+    ):
         return await _execute_async(request, project, skill, req)

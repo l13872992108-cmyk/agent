@@ -55,9 +55,13 @@ API_QUEUE_RETRY_AFTER = int(os.getenv("API_QUEUE_RETRY_AFTER", "30"))
 # bypass the cap entirely.
 _inflight: int = 0
 
-_BYPASS_CONCURRENCY_PATHS: frozenset[str] = frozenset({
-    "/health", "/healthz", "/api/v1/health",
-})
+_BYPASS_CONCURRENCY_PATHS: frozenset[str] = frozenset(
+    {
+        "/health",
+        "/healthz",
+        "/api/v1/health",
+    }
+)
 
 
 def inflight_count() -> int:
@@ -69,6 +73,7 @@ def inflight_count() -> int:
 # Middleware
 # ---------------------------------------------------------------------------
 
+
 class RequestIDMiddleware(BaseHTTPMiddleware):
     """Stamp every response with an X-Request-ID and bind it as a logging context.
 
@@ -77,7 +82,11 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):
-        from _logging import _client_ip, _request_id  # local import: avoid module-load cycle
+        from _logging import (  # local import: avoid module-load cycle
+            _client_ip,
+            _request_id,
+        )
+
         request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
         request.state.request_id = request_id
         token = _request_id.set(request_id)
@@ -126,7 +135,10 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
                     # server bug, but worth tracking.
                     log.warning(
                         "[body-too-large] %s %s content_length=%s cap=%d",
-                        request.method, request.url.path, cl, self.max_bytes,
+                        request.method,
+                        request.url.path,
+                        cl,
+                        self.max_bytes,
                     )
                     return PlainTextResponse(
                         f"Request body exceeds {self.max_bytes} bytes.",
@@ -160,7 +172,10 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
             # produced a 422; prefer 413 so the client knows the real cause.
             log.warning(
                 "[body-too-large] %s %s observed=%d cap=%d (header missing/lied)",
-                request.method, request.url.path, seen, self.max_bytes,
+                request.method,
+                request.url.path,
+                seen,
+                self.max_bytes,
             )
             return PlainTextResponse(
                 f"Request body exceeds {self.max_bytes} bytes.",
@@ -190,7 +205,9 @@ class GlobalConcurrencyMiddleware(BaseHTTPMiddleware):
         if _inflight >= API_GLOBAL_CONCURRENCY:
             log.warning(
                 "[concurrency] queue full (cap=%d) — refusing %s %s",
-                API_GLOBAL_CONCURRENCY, request.method, request.url.path,
+                API_GLOBAL_CONCURRENCY,
+                request.method,
+                request.url.path,
             )
             _load_metrics.note_rej429()
             return PlainTextResponse(

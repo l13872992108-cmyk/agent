@@ -44,9 +44,13 @@ def _scope_client_ip(scope: Scope) -> str:
 
 # Paths that bypass auth — health checks must answer the load balancer
 # even when the token rotation is mid-flight.
-_BYPASS_PATHS: frozenset[str] = frozenset({
-    "/health", "/healthz", "/api/v1/health",
-})
+_BYPASS_PATHS: frozenset[str] = frozenset(
+    {
+        "/health",
+        "/healthz",
+        "/api/v1/health",
+    }
+)
 
 
 class BearerTokenMiddleware:
@@ -84,7 +88,9 @@ class BearerTokenMiddleware:
             reason = "missing" if not auth_header else "bad_scheme"
             logger.warning(
                 "[auth-reject] reason=%s path=%s client_ip=%s",
-                reason, scope["path"], client_ip,
+                reason,
+                scope["path"],
+                client_ip,
             )
             # Audit sink: AUTH_REJECT is security-relevant (credential probing
             # / dictionary attacks show up here). Persisted with longer
@@ -92,7 +98,9 @@ class BearerTokenMiddleware:
             # weeks later.
             _audit.warning(
                 "AUTH_REJECT reason=%s path=%s client_ip=%s",
-                reason, scope["path"], client_ip,
+                reason,
+                scope["path"],
+                client_ip,
             )
             await self._send_error(send, 401, "Authorization header missing or invalid")
             return
@@ -100,15 +108,17 @@ class BearerTokenMiddleware:
         # ``compare_digest`` is the standard constant-time string compare;
         # a normal ``==`` would short-circuit on the first mismatching byte
         # and let a remote attacker recover the secret one byte per request.
-        token = auth_header[len("bearer "):].strip()
+        token = auth_header[len("bearer ") :].strip()
         if not secrets.compare_digest(token, self._token):
             logger.warning(
                 "[auth-reject] reason=invalid_token path=%s client_ip=%s",
-                scope["path"], client_ip,
+                scope["path"],
+                client_ip,
             )
             _audit.warning(
                 "AUTH_REJECT reason=invalid_token path=%s client_ip=%s",
-                scope["path"], client_ip,
+                scope["path"],
+                client_ip,
             )
             await self._send_error(send, 401, "Invalid token")
             return
@@ -117,12 +127,14 @@ class BearerTokenMiddleware:
 
     async def _send_error(self, send: Send, status_code: int, message: str) -> None:
         body = json.dumps({"error": message}).encode()
-        await send({
-            "type": "http.response.start",
-            "status": status_code,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(body)).encode()),
-            ],
-        })
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status_code,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            }
+        )
         await send({"type": "http.response.body", "body": body})

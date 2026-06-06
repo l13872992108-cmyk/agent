@@ -28,7 +28,9 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
+    "pytest-cov>=5.0",
     "pip-audit>=2.7",
+    "ruff>=0.9",
     # Hermetic type-checker for CI (`uv run pyright`). The PyPI package
     # bundles its own node runtime, so CI doesn't need a separate npm install.
     "pyright>=1.1.400",
@@ -60,4 +62,33 @@ extraPaths = ["src", "."]
 # to src/config.py.
 venvPath = "."
 venv = ".venv"
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+# 首次采纳 ruff：高价值低噪声规则集 + 安全(S，bandit)。S 的 24 条已逐条核查，
+# 误报/有意者以下方 per-file-ignores 或行内 noqa 标注，真问题(sha1 指纹)已就地修复。
+select = ["E", "F", "I", "B", "UP", "C4", "S"]
+ignore = [
+    "E501",   # 行长交给 formatter
+    "S110",   # try-except-pass：均在 async 清理/取消路径，吞异常为有意
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*" = ["S101"]            # 测试里允许 assert
+"src/config.py" = ["E402"]        # load_dotenv 后再 import 的有意加载顺序
+"src/api/app.py" = ["E402"]       # 同上：sys.path 注入 + load_dotenv 后再 import
+"src/api/main.py" = ["S104"]      # 服务有意绑 0.0.0.0（容器部署）
+"src/api/routes/**/*" = ["S101"]  # 路由内部不变量断言（前置检查已保证）
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+# 记录仓库相对路径，CI 上覆盖率行号才能正确映射
+relative_files = true
+
+[tool.coverage.report]
+show_missing = true
 

@@ -28,8 +28,9 @@ without a grandfathered allow-list.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from functools import wraps
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from .audit import get_audit_logger
 
@@ -64,25 +65,33 @@ def _deny(input_data: dict, system_message: str | None, reason: str) -> dict:
 
 def _safe_blocking(name: str) -> Callable[[HookFn], HookFn]:
     """Wrap a PreToolUse hook so any exception fails closed (deny + audit)."""
+
     def decorator(impl: HookFn) -> HookFn:
         @wraps(impl)
         async def wrapper(input_data, tool_use_id, context):
             try:
                 return await impl(input_data, tool_use_id, context)
             except Exception as exc:
-                _audit.error("HOOK_FAILED hook=%s tool=%s error=%s",
-                             name, input_data.get("tool_name", ""), exc)
+                _audit.error(
+                    "HOOK_FAILED hook=%s tool=%s error=%s",
+                    name,
+                    input_data.get("tool_name", ""),
+                    exc,
+                )
                 return _deny(
                     input_data,
                     "安全 hook 异常，按 fail-closed 拒绝。",
                     f"hook {name} 发生异常: {type(exc).__name__}",
                 )
+
         return wrapper
+
     return decorator
 
 
 def _safe_observation(name: str) -> Callable[[HookFn], HookFn]:
     """Wrap an observation hook so exceptions fail soft (log + return {})."""
+
     def decorator(impl: HookFn) -> HookFn:
         @wraps(impl)
         async def wrapper(input_data, tool_use_id, context):
@@ -91,5 +100,7 @@ def _safe_observation(name: str) -> Callable[[HookFn], HookFn]:
             except Exception as exc:
                 _audit.error("HOOK_OBS_FAILED hook=%s error=%s", name, exc)
                 return {}
+
         return wrapper
+
     return decorator

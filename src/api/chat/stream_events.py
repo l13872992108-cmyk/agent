@@ -33,7 +33,7 @@ import asyncio
 import datetime
 import os
 import uuid
-from typing import AsyncIterator, Awaitable, Callable, Optional
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -49,6 +49,16 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
+from _load_metrics import bump_boundary_violation, bump_turn
+from _logging import (
+    current_project,
+    current_session,
+    current_skill,
+    current_upstream,
+    get_logger,
+    set_model,
+)
+from _request_usage import record_llm_turn
 from security import (
     StreamingSanitizer,
     get_audit_logger,
@@ -58,22 +68,12 @@ from security import (
     scrub_csip_marker_for_thinking,
 )
 
-from _logging import (
-    current_project,
-    current_session,
-    current_skill,
-    current_upstream,
-    get_logger,
-    set_model,
-)
-from _load_metrics import bump_boundary_violation, bump_turn
-
-from _request_usage import record_llm_turn
-
 from ..csip import StageCatalog
 from ._usage import log_turn_usage
 from .marker import (
     count_tools_after_last_report_state as _count_tools_after_last_report_state,
+)
+from .marker import (
     default_state,
     parse_state_from_tool_use,
     parse_state_with_reason,
@@ -114,13 +114,13 @@ _TOOL_RUNTIME_CEILING_SECONDS = int(
 
 
 def _now_iso() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return datetime.datetime.now(datetime.UTC).isoformat()
 
 
 def _chunks(text: str, n: int) -> list[str]:
     if not text:
         return []
-    return [text[i:i + n] for i in range(0, len(text), n)]
+    return [text[i : i + n] for i in range(0, len(text), n)]
 
 
 def _sanitize(raw: str, *, source: str) -> str:
@@ -147,7 +147,7 @@ async def stream_turn(
     timeout: float,
     lang: str = "zh",
     raw_text_sink: list[str] | None = None,
-    on_sdk_session_id: Optional[Callable[[str], Awaitable[None]]] = None,
+    on_sdk_session_id: Callable[[str], Awaitable[None]] | None = None,
 ) -> AsyncIterator[tuple[str, dict]]:
     """Drain one ``client.receive_response()`` cycle as SSE event tuples.
 
@@ -164,10 +164,13 @@ async def stream_turn(
     """
 
     turn_id = uuid.uuid4().hex
-    yield _MAIN, {
-        "event": "turn_start",
-        "data": {"turn_id": turn_id, "started_at": _now_iso()},
-    }
+    yield (
+        _MAIN,
+        {
+            "event": "turn_start",
+            "data": {"turn_id": turn_id, "started_at": _now_iso()},
+        },
+    )
 
     pending_text: str | None = None
     duration_ms: int | None = None
@@ -181,7 +184,8 @@ async def stream_turn(
     model_name: str = "-"
     text_flush = int(os.environ.get("STREAM_TEXT_BLOCK_FLUSH_CHARS", "512"))
     text_sanitizer = StreamingSanitizer(
-        window=_TEXT_SANITIZER_WINDOW, source="stream-text",
+        window=_TEXT_SANITIZER_WINDOW,
+        source="stream-text",
     )
 
     def _phase_evt(new_phase: str):
@@ -219,7 +223,7 @@ async def stream_turn(
         )
         try:
             msg = await asyncio.wait_for(drain.__anext__(), timeout=wait_timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             # Annotate the exception with the in-flight context so the
             # outer ``_publish_terminal_error`` log line distinguishes
             # "SDK truly hung" (in_flight=0) from "tool exceeded the
@@ -229,7 +233,8 @@ async def stream_turn(
             # ``[turn-failed]`` with the exc repr.
             logger.warning(
                 "[stream-timeout] no SDK message for %ds in_flight_tools=%d",
-                wait_timeout, in_flight_tools,
+                wait_timeout,
+                in_flight_tools,
             )
             raise
         except StopAsyncIteration:
@@ -261,10 +266,13 @@ async def stream_turn(
                             raw_text_sink.append(pending_text)
                         emitted = text_sanitizer.feed(pending_text)
                         for chunk in _chunks(emitted, text_flush):
-                            yield _MAIN, {
-                                "event": "text_chunk",
-                                "data": {"text": chunk},
-                            }
+                            yield (
+                                _MAIN,
+                                {
+                                    "event": "text_chunk",
+                                    "data": {"text": chunk},
+                                },
+                            )
                     pending_text = block.text
                     pe = _phase_evt("text")
                     if pe:
@@ -278,10 +286,13 @@ async def stream_turn(
                     if text:
                         cleaned = _sanitize(text, source="stream-thinking")
                         logger.info("[thinking] len=%d text=%r", len(cleaned), cleaned)
-                        yield _THINKING, {
-                            "event": "thinking_delta",
-                            "data": {"delta": cleaned},
-                        }
+                        yield (
+                            _THINKING,
+                            {
+                                "event": "thinking_delta",
+                                "data": {"delta": cleaned},
+                            },
+                        )
                     pe = _phase_evt("thinking")
                     if pe:
                         yield pe
@@ -314,13 +325,16 @@ async def stream_turn(
                         # and emits ``elapsed_ms`` (a same-clock delta) to
                         # the SPA, so the elapsed counter is immune to the
                         # platform↔backend↔browser clock alignment.
-                        yield _MAIN, {
-                            "event": "tool_progress",
-                            "data": {
-                                **summary,
-                                "tool_use_id": block.id,
+                        yield (
+                            _MAIN,
+                            {
+                                "event": "tool_progress",
+                                "data": {
+                                    **summary,
+                                    "tool_use_id": block.id,
+                                },
                             },
-                        }
+                        )
                 elif isinstance(block, ToolResultBlock):
                     # Tool results carry the same leakage risk as inputs,
                     # but the wire benefits from a "this tool finished"
@@ -333,13 +347,16 @@ async def stream_turn(
                     # drive ``in_flight_tools`` negative and accidentally
                     # disable the long-tool ceiling on the next wait.
                     in_flight_tools = max(0, in_flight_tools - 1)
-                    yield _MAIN, {
-                        "event": "tool_progress_done",
-                        "data": {
-                            "tool_use_id": block.tool_use_id,
-                            "ok": not bool(block.is_error),
+                    yield (
+                        _MAIN,
+                        {
+                            "event": "tool_progress_done",
+                            "data": {
+                                "tool_use_id": block.tool_use_id,
+                                "ok": not bool(block.is_error),
+                            },
                         },
-                    }
+                    )
                 elif isinstance(block, ServerToolUseBlock):
                     # Server-executed tool calls (advisor / web_search /
                     # code_execution etc.) — claude-agent-sdk 0.1.65 stopped
@@ -351,26 +368,32 @@ async def stream_turn(
                     pe = _phase_evt("tool_use")
                     if pe:
                         yield pe
-                    yield _MAIN, {
-                        "event": "tool_progress",
-                        "data": {
-                            "tool": f"server:{block.name}",
-                            "tool_use_id": block.id,
+                    yield (
+                        _MAIN,
+                        {
+                            "event": "tool_progress",
+                            "data": {
+                                "tool": f"server:{block.name}",
+                                "tool_use_id": block.id,
+                            },
                         },
-                    }
+                    )
                 elif isinstance(block, ServerToolResultBlock):
                     in_flight_tools = max(0, in_flight_tools - 1)
-                    yield _MAIN, {
-                        "event": "tool_progress_done",
-                        "data": {
-                            "tool_use_id": block.tool_use_id,
-                            # Server tool results don't carry an explicit
-                            # is_error flag in the SDK shape; assume ok and
-                            # let the model's subsequent text reflect any
-                            # failure.
-                            "ok": True,
+                    yield (
+                        _MAIN,
+                        {
+                            "event": "tool_progress_done",
+                            "data": {
+                                "tool_use_id": block.tool_use_id,
+                                # Server tool results don't carry an explicit
+                                # is_error flag in the SDK shape; assume ok and
+                                # let the model's subsequent text reflect any
+                                # failure.
+                                "ok": True,
+                            },
                         },
-                    }
+                    )
         elif isinstance(msg, RateLimitEvent):
             # See chat/turn.py::_consume_stream for rationale. We do NOT
             # emit a wire event here — the model's prose already reflects
@@ -379,8 +402,10 @@ async def stream_turn(
             info = msg.rate_limit_info
             logger.warning(
                 "[stream-rate-limit] status=%s type=%s utilization=%s resets_at=%s",
-                info.status, info.rate_limit_type,
-                info.utilization, info.resets_at,
+                info.status,
+                info.rate_limit_type,
+                info.utilization,
+                info.resets_at,
             )
         elif isinstance(msg, StreamEvent):
             # Token-level partials. The streaming UX path here aggregates on
@@ -410,7 +435,10 @@ async def stream_turn(
                 # ``num_turns`` via getattr — observability must never crash a
                 # turn if a message shape / SDK version lacks the field.
                 getattr(msg, "num_turns", None),
-                msg.stop_reason, msg.subtype, msg.is_error, duration_ms,
+                msg.stop_reason,
+                msg.subtype,
+                msg.is_error,
+                duration_ms,
             )
             # Surface token usage incl. cache_*_input_tokens so audits can
             # actually verify ``exclude_dynamic_sections=True`` is hitting
@@ -432,7 +460,9 @@ async def stream_turn(
                 api_error_status = msg.api_error_status  # pyright: ignore[reportAttributeAccessIssue]
                 logger.warning(
                     "[stream-result-error] subtype=%s api_status=%s stop_reason=%s",
-                    msg.subtype, api_error_status, msg.stop_reason,
+                    msg.subtype,
+                    api_error_status,
+                    msg.stop_reason,
                 )
             if msg.result and pending_text is None:
                 pending_text = msg.result
@@ -446,14 +476,17 @@ async def stream_turn(
             # the guard and flushed raw at end-of-stream. Mirror of turn.py.
             if msg.is_error and pending_text:
                 classified = safe_result_message(
-                    pending_text, api_status=api_error_status,
+                    pending_text,
+                    api_status=api_error_status,
                 )
                 if classified is not None:
                     safe_msg, category = classified
                     get_audit_logger().warning(
                         "UPSTREAM_ERROR_CLASSIFIED category=%s api_status=%s "
                         "subtype=%s original_len=%d source=stream",
-                        category, api_error_status, msg.subtype,
+                        category,
+                        api_error_status,
+                        msg.subtype,
                         len(pending_text),
                     )
                     pending_text = safe_msg
@@ -481,8 +514,11 @@ async def stream_turn(
         get_audit_logger().warning(
             "STATE_TURN_BOUNDARY_VIOLATION session=%s skill=%s stage=%s "
             "final_status=%s post_state_tools=%d stream=1",
-            current_session() or "-", current_skill(),
-            _final_stage, _final_status, post_state_tools,
+            current_session() or "-",
+            current_skill(),
+            _final_stage,
+            _final_status,
+            post_state_tools,
         )
 
     # End of stream — resolve marker. Phase 1 priority: tool_use first
@@ -495,14 +531,14 @@ async def stream_turn(
     # ``turn_end`` event to decide whether to emit a hard
     # ``csip_invalid_marker`` error (malformed) vs the soft
     # ``terminal_reason=ambiguous`` path (truly absent marker).
-    parse_reason: Optional[str] = "no_marker"
+    parse_reason: str | None = "no_marker"
     state_source: str = "none"
 
     # CSIP state-channel architecture — LOCKED DECISION (see
     # docs/91.design-rationale.md §15): prose ``[STATE: ...]`` marker is
     # the PRIMARY channel; tool_use is AUXILIARY (audit telemetry only).
     # Mirrors chat/turn.py:collect_turn parse priority.
-    parsed_prose: Optional[dict] = None
+    parsed_prose: dict | None = None
     if pending_text is not None:
         parsed_prose, parse_reason = parse_state_with_reason(pending_text, catalog)
     parsed_tool, tool_reason = parse_state_from_tool_use(tool_use_blocks, catalog)
@@ -510,6 +546,7 @@ async def stream_turn(
         state = parsed_prose
         state_source = "prose"
         from security import observe_stage
+
         observe_stage(current_session(), state["stage_id"])
     elif parsed_tool is not None:
         # Prose missing — accept tool rescue. Audit row shows source=tool_use
@@ -518,6 +555,7 @@ async def stream_turn(
         parse_reason = None
         state_source = "tool_use"
         from security import observe_stage
+
         observe_stage(current_session(), state["stage_id"])
     elif tool_reason is not None and tool_reason != "no_marker":
         # tool_use args malformed AND no prose — surface as parse_reason so
@@ -544,25 +582,33 @@ async def stream_turn(
         # bytes in the buffer (defensive; should be empty here).
         tail = text_sanitizer.flush()
     for chunk in _chunks(tail, text_flush):
-        yield _MAIN, {
-            "event": "text_chunk",
-            "data": {"text": chunk},
-        }
+        yield (
+            _MAIN,
+            {
+                "event": "text_chunk",
+                "data": {"text": chunk},
+            },
+        )
 
     # Detect dual emission — model wrote prose [STATE: ...] AND called the
     # tool. See chat/turn.py for the analytic motivation.
     prose_also_stream = (
-        pending_text is not None and parse_state_with_reason(pending_text, catalog)[0] is not None
+        pending_text is not None
+        and parse_state_with_reason(pending_text, catalog)[0] is not None
     )
     # Tool-call spam detector — see chat/turn.py for the kimi observation.
     tool_call_count = sum(
-        1 for _b in tool_use_blocks
+        1
+        for _b in tool_use_blocks
         if getattr(_b, "name", None) == "mcp__platform__report_state"
     )
 
     sid_for_aggr = current_session() or "-"
     turn_num = bump_turn(
-        sid_for_aggr, source=state_source, retry=False, prose_also=prose_also_stream,
+        sid_for_aggr,
+        source=state_source,
+        retry=False,
+        prose_also=prose_also_stream,
     )
     # Carry the model into the ContextVar for any downstream emission in
     # this request scope (same as batch path).
@@ -580,7 +626,9 @@ async def stream_turn(
         tool_reason or "-",
         str(bool(prose_also_stream)).lower(),
         tool_call_count,
-        sid_for_aggr, current_skill(), current_project(),
+        sid_for_aggr,
+        current_skill(),
+        current_project(),
         current_upstream(),
         state.get("stage_id") or "-",
         state.get("gate_id") or "-",
@@ -593,36 +641,42 @@ async def stream_turn(
         yield pe
 
     if state["status"] != "unstructured":
-        yield _MAIN, {
-            "event": "state",
-            "data": {
-                "stage_id": state.get("stage_id"),
-                "stage_label": state.get("stage_label"),
-                "gate_id": state.get("gate_id"),
-                "gate_label": state.get("gate_label"),
-                "status": state.get("status"),
-                "user_action_required": state.get("user_action_required"),
-                "is_final": state.get("is_final"),
+        yield (
+            _MAIN,
+            {
+                "event": "state",
+                "data": {
+                    "stage_id": state.get("stage_id"),
+                    "stage_label": state.get("stage_label"),
+                    "gate_id": state.get("gate_id"),
+                    "gate_label": state.get("gate_label"),
+                    "status": state.get("status"),
+                    "user_action_required": state.get("user_action_required"),
+                    "is_final": state.get("is_final"),
+                },
             },
-        }
+        )
 
-    yield _MAIN, {
-        "event": "turn_end",
-        "data": {
-            "turn_id": turn_id,
-            "done": state["status"] == "completed",
-            "duration_ms": duration_ms,
-            "sdk_session_id": sdk_session_id,
-            "skill_loaded": skill_loaded,
-            "api_error_status": api_error_status,
-            # ``parse_reason`` is the platform-internal classification of how
-            # the marker resolved this turn: ``None`` on success,
-            # ``"no_marker"`` when none was emitted, or one of the malformed
-            # tags. Consumed by ``_drive_stream_turn`` to decide whether the
-            # turn ends as a hard ``csip_invalid_marker`` error vs the soft
-            # ``terminal_reason=ambiguous`` done. Field is internal to the
-            # platform↔producer hop; the public ``done`` event carries the
-            # client-facing ``terminal_reason`` instead.
-            "parse_reason": parse_reason,
+    yield (
+        _MAIN,
+        {
+            "event": "turn_end",
+            "data": {
+                "turn_id": turn_id,
+                "done": state["status"] == "completed",
+                "duration_ms": duration_ms,
+                "sdk_session_id": sdk_session_id,
+                "skill_loaded": skill_loaded,
+                "api_error_status": api_error_status,
+                # ``parse_reason`` is the platform-internal classification of how
+                # the marker resolved this turn: ``None`` on success,
+                # ``"no_marker"`` when none was emitted, or one of the malformed
+                # tags. Consumed by ``_drive_stream_turn`` to decide whether the
+                # turn ends as a hard ``csip_invalid_marker`` error vs the soft
+                # ``terminal_reason=ambiguous`` done. Field is internal to the
+                # platform↔producer hop; the public ``done`` event carries the
+                # client-facing ``terminal_reason`` instead.
+                "parse_reason": parse_reason,
+            },
         },
-    }
+    )

@@ -29,6 +29,12 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-extras
 
+      - name: Lint (ruff)
+        run: uv run ruff check src
+
+      - name: Format check (ruff)
+        run: uv run ruff format --check src
+
       - name: Type check (src)
         # Gate source type-correctness. Scoped to src/ via pyproject
         # `[tool.pyright] include` — tests are excluded (mocks/stubs are
@@ -40,4 +46,4 @@ jobs:
         # Integration tests under tests/integration/ require live LLM /
         # KB / search credentials and 17+ minutes per run; CI skips them.
         # Trigger them manually when needed.
-        run: uv run pytest tests/ -v -m "not integration"
+        run: uv run pytest tests/ -v -m "not integration" --cov=src --cov-report=term-missing

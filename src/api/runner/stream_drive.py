@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Optional
 
 from claude_agent_sdk import ClaudeSDKClient
 from claude_agent_sdk._errors import ProcessError
@@ -69,8 +68,10 @@ def _is_orphan_resume_error(session_id: str, exc: BaseException) -> bool:
 # Client acquisition (shared between both producers)
 # ---------------------------------------------------------------------------
 
+
 async def _acquire_stream_client(
-    session_id: str, options,
+    session_id: str,
+    options,
 ) -> tuple[ClaudeSDKClient, bool]:
     """Return (client, came_from_pool). Cold path on miss.
 
@@ -91,6 +92,7 @@ async def _acquire_stream_client(
 # Per-turn drain
 # ---------------------------------------------------------------------------
 
+
 async def _drive_stream_turn(
     *,
     session_id: str,
@@ -102,7 +104,7 @@ async def _drive_stream_turn(
     thinking_channel,
     phase_state: dict,
     raw_text_sink: list[str],
-) -> tuple[bool, list[str], Optional[dict], Optional[int], Optional[float], Optional[str], str]:
+) -> tuple[bool, list[str], dict | None, int | None, float | None, str | None, str]:
     """Drain ``stream_events.stream_turn`` into channels, return summary state.
 
     Returns: ``(done_flag, accumulated_text, session_state, duration_ms,
@@ -128,15 +130,16 @@ async def _drive_stream_turn(
       Retry-only frames are logged via ``[csip-stream-retry]`` and
       ``[csip-stream-retry-result]`` for ops greppability.
     """
-    from ..chat import stream_events
     from _request_timing import record_stage as _record_stage
+
+    from ..chat import stream_events
 
     accumulated_text: list[str] = []
     done_flag = False
-    session_state: Optional[dict] = None
-    duration_ms: Optional[int] = None
-    cost_usd: Optional[float] = None
-    sdk_returned: Optional[str] = None
+    session_state: dict | None = None
+    duration_ms: int | None = None
+    cost_usd: float | None = None
+    sdk_returned: str | None = None
     csip_logged = False
     # Track whether *any* turn (initial or retry) produced a malformed-but-
     # recognisable marker. Distinguishes "no marker emitted" (model didn't
@@ -147,10 +150,11 @@ async def _drive_stream_turn(
 
     turn_started_at = time.monotonic()
     logger.info("[turn] start")
-    first_msg_at: Optional[float] = None
-    first_thinking_at: Optional[float] = None
-    first_text_at: Optional[float] = None
-    first_tool_at: Optional[float] = None
+    first_msg_at: float | None = None
+    first_thinking_at: float | None = None
+    first_text_at: float | None = None
+    first_tool_at: float | None = None
+
     # Early-bind durability hook: persist sdk_session_id the moment the SDK
     # emits it (first message), not at turn_end — so a FIRST streaming turn
     # (``/start/stream``) interrupted by a restart is resumable instead of
@@ -158,11 +162,15 @@ async def _drive_stream_turn(
     # import below (avoids a module-load cycle through the runner package).
     async def _early_bind(sdk_sid: str) -> None:
         from .. import sessions
+
         await sessions.bind_sdk_session(session_id, sdk_sid)
 
     try:
         async for ch, evt in stream_events.stream_turn(
-            client, catalog, timeout=timeout, lang=lang,
+            client,
+            catalog,
+            timeout=timeout,
+            lang=lang,
             raw_text_sink=raw_text_sink,
             on_sdk_session_id=_early_bind,
         ):
@@ -178,7 +186,8 @@ async def _drive_stream_turn(
                     first_msg_at = time.monotonic()
                     logger.info(
                         "[sdk-latency] first_msg after %.0fms (event=%s)",
-                        (first_msg_at - turn_started_at) * 1000, event,
+                        (first_msg_at - turn_started_at) * 1000,
+                        event,
                     )
                 if event == "phase":
                     phase_state["current"] = data.get("phase") or phase_state["current"]
@@ -204,7 +213,9 @@ async def _drive_stream_turn(
                     # joining stream + batch sessions don't need two greps.
                     logger.info(
                         "[csip-structured] status=%s stage_id=%s gate_id=%s",
-                        data.get("status"), data.get("stage_id"), data.get("gate_id"),
+                        data.get("status"),
+                        data.get("stage_id"),
+                        data.get("gate_id"),
                     )
                     csip_logged = True
                 elif event == "turn_end":
@@ -242,12 +253,16 @@ async def _drive_stream_turn(
         # when model forgets the marker.
         if not csip_logged:
             from ..chat.turn import _RETRY_NUDGE
+
             logger.info("[csip-stream-retry] no marker — nudging LLM")
             retry_started_at = time.monotonic()
             try:
                 await client.query(_RETRY_NUDGE)
                 async for ch, evt in stream_events.stream_turn(
-                    client, catalog, timeout=timeout, lang=lang,
+                    client,
+                    catalog,
+                    timeout=timeout,
+                    lang=lang,
                     raw_text_sink=None,  # retry should emit only the marker; don't pollute outer sink
                 ):
                     if ch != "main":
@@ -271,7 +286,9 @@ async def _drive_stream_turn(
                         await main_channel.publish(evt)
                         logger.info(
                             "[csip-structured] status=%s stage_id=%s gate_id=%s (after retry)",
-                            data.get("status"), data.get("stage_id"), data.get("gate_id"),
+                            data.get("status"),
+                            data.get("stage_id"),
+                            data.get("gate_id"),
                         )
                         csip_logged = True
                     elif event == "turn_end":
@@ -298,7 +315,8 @@ async def _drive_stream_turn(
             retry_duration_ms = (time.monotonic() - retry_started_at) * 1000
             logger.info(
                 "[csip-stream-retry-result] outcome=%s retry_duration_ms=%.0f",
-                "success" if csip_logged else "still_no_marker", retry_duration_ms,
+                "success" if csip_logged else "still_no_marker",
+                retry_duration_ms,
             )
     finally:
         # Emit even on cancellation / exception so partial-turn audits
@@ -312,7 +330,9 @@ async def _drive_stream_turn(
         # the line now fires only when the model truly refuses to emit a
         # marker despite the nudge.
         if not csip_logged:
-            logger.info("[csip-no-marker] turn ended without CSIP marker (retry attempted, still missing)")
+            logger.info(
+                "[csip-no-marker] turn ended without CSIP marker (retry attempted, still missing)"
+            )
         # Wall-clock turn duration measured at the platform — distinct from
         # the SDK-self-reported ``duration_ms`` captured around line 518 from
         # the result message. Both end up under the spec-mandated output field
@@ -320,13 +340,16 @@ async def _drive_stream_turn(
         # explicitly here to avoid the shadow.
         turn_wall_ms = (time.monotonic() - turn_started_at) * 1000
 
-        def _fmt(t: Optional[float]) -> str:
+        def _fmt(t: float | None) -> str:
             return f"{(t - turn_started_at) * 1000:.0f}" if t is not None else "n/a"
 
         logger.info(
             "[sdk-latency] summary first_msg=%sms first_thinking=%sms first_text=%sms first_tool=%sms total=%.0fms",
-            _fmt(first_msg_at), _fmt(first_thinking_at),
-            _fmt(first_text_at), _fmt(first_tool_at), turn_wall_ms,
+            _fmt(first_msg_at),
+            _fmt(first_thinking_at),
+            _fmt(first_text_at),
+            _fmt(first_tool_at),
+            turn_wall_ms,
         )
         logger.info("[turn] end duration_ms=%.0f", turn_wall_ms)
         # Feed the request-timing accumulator so the SSE path's
@@ -351,21 +374,28 @@ async def _drive_stream_turn(
             "publishing csip_invalid_marker error event"
         )
         try:
-            await main_channel.publish({
-                "event": "error",
-                "data": {
-                    "code": "csip_invalid_marker",
-                    "message": (
-                        "Model emitted a CSIP marker with invalid syntax "
-                        "(missing or malformed required field); workflow "
-                        "state is ambiguous for this turn. Try again."
-                    ),
-                },
-            })
+            await main_channel.publish(
+                {
+                    "event": "error",
+                    "data": {
+                        "code": "csip_invalid_marker",
+                        "message": (
+                            "Model emitted a CSIP marker with invalid syntax "
+                            "(missing or malformed required field); workflow "
+                            "state is ambiguous for this turn. Try again."
+                        ),
+                    },
+                }
+            )
         except Exception:  # nosec — channel may be closed mid-publish
             pass
 
     return (
-        done_flag, accumulated_text, session_state,
-        duration_ms, cost_usd, sdk_returned, terminal_reason,
+        done_flag,
+        accumulated_text,
+        session_state,
+        duration_ms,
+        cost_usd,
+        sdk_returned,
+        terminal_reason,
     )

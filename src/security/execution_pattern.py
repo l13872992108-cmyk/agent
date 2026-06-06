@@ -25,10 +25,9 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from threading import Lock
-from typing import Optional
 
-from .audit import get_audit_logger
 from ._hook_wrappers import _safe_observation
+from .audit import get_audit_logger
 
 # Tool name classification. ``Agent`` is Claude Code's subagent dispatch tool
 # (renamed from ``Task`` in 2025); both are matched so a future tool-name flip
@@ -39,15 +38,16 @@ _AGENT_TOOLS = frozenset({"Agent", "Task"})
 _WEB_TOOLS = frozenset({"WebFetch", "WebSearch"})
 _KB_TOOLS_PREFIX = "mcp__knowledge_qa__"
 
-_current_stage_id: ContextVar[Optional[str]] = ContextVar(
-    "csip_current_stage_id", default=None,
+_current_stage_id: ContextVar[str | None] = ContextVar(
+    "csip_current_stage_id",
+    default=None,
 )
 
 _lock = Lock()
 _session_counters: dict[str, dict[str, dict[str, int]]] = {}
 
 
-def _classify(tool_name: str) -> Optional[str]:
+def _classify(tool_name: str) -> str | None:
     """Map raw tool_name to a tracking category, or None to skip."""
     if tool_name in _AGENT_TOOLS:
         return "agent_spawn"
@@ -62,7 +62,9 @@ def _emit_pattern(session_id: str, stage_id: str, stats: dict[str, int]) -> None
     parts = " ".join(f"{k}={v}" for k, v in sorted(stats.items()))
     get_audit_logger().info(
         "STAGE_EXECUTION_PATTERN session=%s stage=%s %s",
-        session_id, stage_id, parts,
+        session_id,
+        stage_id,
+        parts,
     )
 
 
@@ -84,17 +86,20 @@ async def hook_track_execution(input_data, tool_use_id, context):
     # ``_logging`` is independent but the lazy form mirrors the pattern
     # already used in ``audit.py`` so the import graph stays uniform.
     from _logging import current_session
+
     session_id = current_session()
     stage_id = _current_stage_id.get()
     if session_id in ("", "-") or not stage_id:
         return {"async_": True}
     with _lock:
-        stage_bucket = _session_counters.setdefault(session_id, {}).setdefault(stage_id, {})
+        stage_bucket = _session_counters.setdefault(session_id, {}).setdefault(
+            stage_id, {}
+        )
         stage_bucket[category] = stage_bucket.get(category, 0) + 1
     return {"async_": True}
 
 
-def observe_stage(session_id: str, stage_id: Optional[str]) -> None:
+def observe_stage(session_id: str, stage_id: str | None) -> None:
     """Called by the chat turn after ``parse_state`` resolved a stage_id.
 
     Updates the ContextVar so the next turn's tool calls get tagged with the

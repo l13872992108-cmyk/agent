@@ -12,21 +12,19 @@ still works), but new code should import from here directly.
 
 from __future__ import annotations
 
-from typing import Optional
-
 from claude_agent_sdk import ClaudeAgentOptions
 
 from config import build_agent_options
 
 
 def build_options(
-    project_name: Optional[str],
+    project_name: str | None,
     *,
-    model: Optional[str] = None,
-    upstream_label: Optional[str] = None,
-    resume: Optional[str] = None,
-    cwd_override: Optional[str] = None,
-    session_id: Optional[str] = None,
+    model: str | None = None,
+    upstream_label: str | None = None,
+    resume: str | None = None,
+    cwd_override: str | None = None,
+    session_id: str | None = None,
 ) -> ClaudeAgentOptions:
     """Wrap ``config.build_agent_options`` for the runner.
 

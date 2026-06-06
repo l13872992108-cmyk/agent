@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import math
 import os
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 from claude_agent_sdk import create_sdk_mcp_server, tool
@@ -82,7 +82,10 @@ _TOOL_DESCRIPTION = (
 # Provider-agnostic geometry + banding (pure, no network)
 # ---------------------------------------------------------------------------
 
-def _destination_point(lng: float, lat: float, distance_km: float, bearing_deg: float) -> dict[str, float]:
+
+def _destination_point(
+    lng: float, lat: float, distance_km: float, bearing_deg: float
+) -> dict[str, float]:
     """Great-circle projection: origin + distance + bearing → destination coord."""
     radius_km = 6371.0
     bearing = math.radians(bearing_deg)
@@ -101,7 +104,9 @@ def _destination_point(lng: float, lat: float, distance_km: float, bearing_deg: 
     return {"lng": round(math.degrees(lng2), 6), "lat": round(math.degrees(lat2), 6)}
 
 
-def _build_sample_points(origin: dict[str, Any], bearing_step: int, distance_km: float) -> list[dict[str, Any]]:
+def _build_sample_points(
+    origin: dict[str, Any], bearing_step: int, distance_km: float
+) -> list[dict[str, Any]]:
     """Fan sample points out around the origin every ``bearing_step`` degrees."""
     points = []
     for bearing in range(0, 360, max(1, bearing_step)):
@@ -110,7 +115,7 @@ def _build_sample_points(origin: dict[str, Any], bearing_step: int, distance_km:
     return points
 
 
-def _band_minutes(duration_seconds: int, thresholds: list[int]) -> Optional[int]:
+def _band_minutes(duration_seconds: int, thresholds: list[int]) -> int | None:
     """Bin a travel duration into the smallest threshold band it satisfies."""
     minutes = duration_seconds / 60
     for threshold in sorted(thresholds):
@@ -152,12 +157,13 @@ def _extract_route_metrics(mode: str, payload: dict[str, Any]) -> tuple[int, int
 # Network execution (Amap-specific)
 # ---------------------------------------------------------------------------
 
+
 async def _fetch_route(
     client: httpx.AsyncClient,
     endpoint: str,
     origin: str,
     destination: str,
-    extra: Optional[dict[str, str]] = None,
+    extra: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Single Amap routing request. Raises on HTTP / API error.
 
@@ -211,7 +217,9 @@ async def _compute_reachability(
     origin_str = f"{origin['lng']},{origin['lat']}"
 
     anchor_results: dict[str, dict[str, Any]] = {mode: {} for mode in travel_modes}
-    sample_results: dict[str, list[dict[str, Any]]] = {mode: [] for mode in travel_modes}
+    sample_results: dict[str, list[dict[str, Any]]] = {
+        mode: [] for mode in travel_modes
+    }
     errors: list[dict[str, str]] = []
 
     async with httpx.AsyncClient() as client:
@@ -219,13 +227,18 @@ async def _compute_reachability(
         # once and reuse it for both city1/city2 — a commute circle is intra-city.
         # If resolution fails, transit degrades to unavailable (one recorded
         # error) rather than erroring on every target.
-        transit_city: Optional[str] = None
+        transit_city: str | None = None
         if "transit" in travel_modes:
             try:
-                transit_city = await _resolve_citycode(client, origin["lng"], origin["lat"])
+                transit_city = await _resolve_citycode(
+                    client, origin["lng"], origin["lat"]
+                )
             except (httpx.HTTPError, ValueError, KeyError) as exc:
                 errors.append(
-                    {"mode": "transit", "error": f"city resolution failed: {type(exc).__name__}: {exc}"}
+                    {
+                        "mode": "transit",
+                        "error": f"city resolution failed: {type(exc).__name__}: {exc}",
+                    }
                 )
 
         for mode in travel_modes:
@@ -236,19 +249,29 @@ async def _compute_reachability(
             if mode == "transit":
                 if transit_city is None:
                     continue  # city-resolution error already recorded above
-                extra = {"show_fields": "cost", "city1": transit_city, "city2": transit_city}
+                extra = {
+                    "show_fields": "cost",
+                    "city1": transit_city,
+                    "city2": transit_city,
+                }
             else:
                 extra = {"show_fields": "cost"}
             for target in targets:
                 destination = f"{target['lng']},{target['lat']}"
                 try:
-                    payload = await _fetch_route(client, endpoint, origin_str, destination, extra)
+                    payload = await _fetch_route(
+                        client, endpoint, origin_str, destination, extra
+                    )
                     duration_s, distance_m = _extract_route_metrics(mode, payload)
                 except (httpx.HTTPError, ValueError, KeyError) as exc:
                     # A failed lookup degrades that target to unreachable rather
                     # than aborting the whole table.
                     errors.append(
-                        {"mode": mode, "target": target["name"], "error": f"{type(exc).__name__}: {exc}"}
+                        {
+                            "mode": mode,
+                            "target": target["name"],
+                            "error": f"{type(exc).__name__}: {exc}",
+                        }
                     )
                     continue
                 band = _band_minutes(duration_s, thresholds)
@@ -271,7 +294,9 @@ async def _compute_reachability(
     for mode in travel_modes:
         anchors_for_mode = anchor_results.get(mode, {})
         summary[mode] = {
-            "reachable_anchor_count": sum(1 for r in anchors_for_mode.values() if r["reachable"]),
+            "reachable_anchor_count": sum(
+                1 for r in anchors_for_mode.values() if r["reachable"]
+            ),
             "total_anchor_count": len(anchors_for_mode),
         }
 
@@ -332,7 +357,9 @@ async def commute_reachability(args: dict[str, Any]) -> dict[str, Any]:
     """Measure commute-circle reachability for one origin against anchor nodes."""
     if not _AMAP_KEY:
         return {
-            "content": [{"type": "text", "text": "Error: AMAP_WEBSERVICE_KEY not configured."}],
+            "content": [
+                {"type": "text", "text": "Error: AMAP_WEBSERVICE_KEY not configured."}
+            ],
             "is_error": True,
         }
 
@@ -340,7 +367,9 @@ async def commute_reachability(args: dict[str, Any]) -> dict[str, Any]:
     anchors = args.get("anchors") or []
     if not isinstance(origin, dict) or "lng" not in origin or "lat" not in origin:
         return {
-            "content": [{"type": "text", "text": "Error: origin must be {lng, lat, name?}."}],
+            "content": [
+                {"type": "text", "text": "Error: origin must be {lng, lat, name?}."}
+            ],
             "is_error": True,
         }
 
@@ -358,7 +387,11 @@ async def commute_reachability(args: dict[str, Any]) -> dict[str, Any]:
         ",".join(travel_modes),
         len(result["errors"]),
     )
-    return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}]}
+    return {
+        "content": [
+            {"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}
+        ]
+    }
 
 
 def build_amap_server() -> Any:

@@ -33,9 +33,9 @@ Conventions:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional
 
 # ``OutputSpec`` lives in ``api.csip``; importing it here would create a
 # cycle (csip.py is at the api package root and is imported widely). The
@@ -87,10 +87,10 @@ class CollectedOutput:
     name: str
     source_path: Path
     exists: bool
-    media_type: Optional[str]
+    media_type: str | None
     required: bool
-    description: Optional[str] = None
-    format_issue: Optional[str] = None
+    description: str | None = None
+    format_issue: str | None = None
 
     @property
     def is_valid(self) -> bool:
@@ -123,18 +123,20 @@ def _is_eligible_file(path: Path) -> bool:
 # UTF-8 decode for the cheap format check. Binary types (image/*, pdf,
 # octet-stream, etc.) only get the empty-file check.
 _TEXT_MEDIA_PREFIXES: tuple[str, ...] = ("text/",)
-_TEXT_MEDIA_VALUES: frozenset[str] = frozenset({
-    "application/json",
-    "application/xml",
-    "application/yaml",
-    "application/x-yaml",
-    "application/javascript",
-    "application/x-www-form-urlencoded",
-    "image/svg+xml",        # technically image/* but it's text
-})
+_TEXT_MEDIA_VALUES: frozenset[str] = frozenset(
+    {
+        "application/json",
+        "application/xml",
+        "application/yaml",
+        "application/x-yaml",
+        "application/javascript",
+        "application/x-www-form-urlencoded",
+        "image/svg+xml",  # technically image/* but it's text
+    }
+)
 
 
-def _is_text_media(media_type: Optional[str]) -> bool:
+def _is_text_media(media_type: str | None) -> bool:
     if not media_type:
         return False
     mt = media_type.split(";", 1)[0].strip().lower()
@@ -150,7 +152,7 @@ def _is_text_media(media_type: Optional[str]) -> bool:
 _FORMAT_CHECK_HEAD_BYTES = 64 * 1024
 
 
-def _detect_format_issue(path: Path, media_type: Optional[str]) -> Optional[str]:
+def _detect_format_issue(path: Path, media_type: str | None) -> str | None:
     """Cheap format sanity check for an existing file. Returns issue id or None.
 
     Issues:
@@ -235,7 +237,7 @@ class ScannedOutput:
 
     name: str
     source_path: Path
-    media_type: Optional[str]
+    media_type: str | None
     role: str
 
 

@@ -30,20 +30,28 @@ from prometheus_client import (
 )
 
 _REQUESTS = Counter(
-    "skill_requests_total", "平台请求总数", ["entrypoint", "outcome"],
+    "skill_requests_total",
+    "平台请求总数",
+    ["entrypoint", "outcome"],
 )
 _LATENCY = Histogram(
-    "skill_request_seconds", "平台请求耗时（秒）", ["entrypoint"],
+    "skill_request_seconds",
+    "平台请求耗时（秒）",
+    ["entrypoint"],
 )
 
 # HTTP 层指标：按【路由模板 + method + 状态码】统计，覆盖所有端点（不只 skill 入口）。
 # path 用路由模板（/sessions/{session_id}/chat）而非原始 path —— 否则 session_id 把
 # 基数撑爆。未匹配路由归入 "__unmatched__"。
 _HTTP_REQUESTS = Counter(
-    "http_requests_total", "HTTP 请求数", ["method", "path", "status"],
+    "http_requests_total",
+    "HTTP 请求数",
+    ["method", "path", "status"],
 )
 _HTTP_DURATION = Histogram(
-    "http_request_duration_seconds", "HTTP 请求耗时（秒）", ["method", "path"],
+    "http_request_duration_seconds",
+    "HTTP 请求耗时（秒）",
+    ["method", "path"],
 )
 
 
@@ -96,8 +104,9 @@ class HTTPMetricsMiddleware:
         finally:
             route = scope.get("route")
             path = getattr(route, "path", None) or "__unmatched__"
-            _observe_http(scope.get("method", "?"), path, status["code"],
-                          time.monotonic() - start)
+            _observe_http(
+                scope.get("method", "?"), path, status["code"], time.monotonic() - start
+            )
 
 
 def render_metrics() -> tuple[bytes, str]:

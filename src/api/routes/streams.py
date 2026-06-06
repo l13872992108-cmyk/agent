@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from slowapi import Limiter
 
+from _logging import current_client_ip, get_logger, set_session
 from security import get_audit_logger
 
 from .. import inflight, runner
@@ -28,8 +29,6 @@ from ..chat.channel import EventChannel
 from ..chat.sse import encode_event
 from ..models import ChatRequest, SkillRunRequest
 from ._responses import http_error
-
-from _logging import current_client_ip, get_logger, set_session
 
 log = get_logger("api.routes.streams")
 _audit = get_audit_logger()
@@ -58,15 +57,19 @@ def register(app: FastAPI, limiter: Limiter) -> None:
 
         prompt_fp = inflight.fingerprint(req.feedback)
         verdict, entry = await inflight.acquire_stream(
-            session_id, prompt_fp, EventChannel,
+            session_id,
+            prompt_fp,
+            EventChannel,
         )
         if verdict == "conflict":
             _audit.warning(
                 "INFLIGHT_CONFLICT path=/chat/stream session_id=%s client_ip=%s",
-                session_id, current_client_ip(),
+                session_id,
+                current_client_ip(),
             )
             raise http_error(
-                request_id, 409,
+                request_id,
+                409,
                 "Session has an in-flight stream with a different prompt. "
                 "Wait for it to complete or query GET /api/v1/sessions/{session_id}.",
             )
@@ -90,13 +93,15 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         if verdict == "new":
             thinking_channel = EventChannel(backlog=200)
             inflight.register_thinking_channel(session_id, thinking_channel)
-            asyncio.create_task(runner._stream_producer(
-                session_id=session_id,
-                feedback=req.feedback,
-                lang=lang,
-                main_channel=entry.channel,
-                thinking_channel=thinking_channel,
-            ))
+            asyncio.create_task(
+                runner._stream_producer(
+                    session_id=session_id,
+                    feedback=req.feedback,
+                    lang=lang,
+                    main_channel=entry.channel,
+                    thinking_channel=thinking_channel,
+                )
+            )
 
         sub = await entry.channel.subscribe()
 
@@ -105,14 +110,14 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             async for evt in sub:
                 event_id += 1
                 yield encode_event(
-                    event=evt["event"], id=str(event_id), data=evt["data"],
+                    event=evt["event"],
+                    id=str(event_id),
+                    data=evt["data"],
                 ).encode("utf-8")
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
 
-    @app.post(
-        "/api/v1/projects/{project_name}/conversations/{skill_name}/start/stream"
-    )
+    @app.post("/api/v1/projects/{project_name}/conversations/{skill_name}/start/stream")
     @limiter.limit("60/minute")
     async def conversation_start_stream_endpoint(
         request: Request,
@@ -137,13 +142,16 @@ def register(app: FastAPI, limiter: Limiter) -> None:
 
         prompt_fp = inflight.fingerprint(req.topic)
         verdict, entry = await inflight.acquire_stream(
-            session_id, prompt_fp, EventChannel,
+            session_id,
+            prompt_fp,
+            EventChannel,
         )
         # A freshly-allocated session_id can never collide; treat anything
         # other than 'new' as a server-side bug rather than client conflict.
         if verdict != "new":
             raise http_error(
-                request_id, 500,
+                request_id,
+                500,
                 f"Unexpected inflight verdict for new session_id: {verdict}",
             )
         assert entry is not None  # 'new' carries a real entry
@@ -152,10 +160,12 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # listening), then publish the synthetic session_id frame so
         # it's the first event delivered to the subscriber.
         sub = await entry.channel.subscribe()
-        await entry.channel.publish({
-            "event": "session_id",
-            "data": {"session_id": session_id},
-        })
+        await entry.channel.publish(
+            {
+                "event": "session_id",
+                "data": {"session_id": session_id},
+            }
+        )
 
         # See ``conversation_continue_stream_endpoint`` above for why the
         # register happens here synchronously rather than inside the
@@ -164,23 +174,27 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # /thinking the moment it receives our ``session_id`` event).
         thinking_channel = EventChannel(backlog=200)
         inflight.register_thinking_channel(session_id, thinking_channel)
-        asyncio.create_task(runner._run_skill_stream_producer(
-            session_id=session_id,
-            skill_name=skill_name,
-            topic=req.topic,
-            project_name=project_name,
-            lang=lang,
-            main_channel=entry.channel,
-            thinking_channel=thinking_channel,
-            upstream=req.upstream,
-        ))
+        asyncio.create_task(
+            runner._run_skill_stream_producer(
+                session_id=session_id,
+                skill_name=skill_name,
+                topic=req.topic,
+                project_name=project_name,
+                lang=lang,
+                main_channel=entry.channel,
+                thinking_channel=thinking_channel,
+                upstream=req.upstream,
+            )
+        )
 
         async def _gen() -> AsyncIterator[bytes]:
             event_id = 0
             async for evt in sub:
                 event_id += 1
                 yield encode_event(
-                    event=evt["event"], id=str(event_id), data=evt["data"],
+                    event=evt["event"],
+                    id=str(event_id),
+                    data=evt["data"],
                 ).encode("utf-8")
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
@@ -188,7 +202,9 @@ def register(app: FastAPI, limiter: Limiter) -> None:
     @app.get("/api/v1/sessions/{session_id}/thinking/stream")
     @limiter.limit("60/minute")
     async def thinking_stream_endpoint(
-        request: Request, session_id: str, lang: str = "zh",
+        request: Request,
+        session_id: str,
+        lang: str = "zh",
     ):
         request_id = request.state.request_id
         set_session(session_id)
@@ -206,17 +222,22 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # before recovering. Bound the wait (default 1.5s) so a genuinely-
         # absent session still gets a clean 404 rather than hanging on the
         # connection. Override via env for slow CI.
-        wait_seconds = float(os.environ.get(
-            "THINKING_CHANNEL_WAIT_SECONDS", "1.5",
-        ))
+        wait_seconds = float(
+            os.environ.get(
+                "THINKING_CHANNEL_WAIT_SECONDS",
+                "1.5",
+            )
+        )
         channel = await inflight.await_thinking_channel(
-            session_id, timeout=wait_seconds,
+            session_id,
+            timeout=wait_seconds,
         )
         if channel is None:
             # Beyond the race window — there is genuinely no in-flight turn
             # for this session.
             raise http_error(
-                request_id, 404,
+                request_id,
+                404,
                 "No in-flight turn for this session — sidecar has nothing to "
                 "stream. Start a /chat/stream first.",
                 expected=True,
@@ -229,11 +250,15 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             async for evt in sub:
                 event_id += 1
                 yield encode_event(
-                    event=evt["event"], id=str(event_id), data=evt["data"],
+                    event=evt["event"],
+                    id=str(event_id),
+                    data=evt["data"],
                 ).encode("utf-8")
             event_id += 1
             yield encode_event(
-                event="done", id=str(event_id), data={},
+                event="done",
+                id=str(event_id),
+                data={},
             ).encode("utf-8")
 
         return StreamingResponse(_gen(), media_type="text/event-stream")

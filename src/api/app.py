@@ -31,12 +31,14 @@ if str(_SRC) not in sys.path:
 
 load_dotenv(_SRC.parent / ".env")
 
+import _load_metrics  # noqa: E402
+from _logging import configure_logging_from_env, get_logger  # noqa: E402
 from security import init_audit_logging  # noqa: E402  (after sys.path setup)
 
-import _load_metrics  # noqa: E402
-from . import inflight  # noqa: E402
-from . import sessions  # noqa: E402
-from _logging import configure_logging_from_env, get_logger  # noqa: E402
+from . import (
+    inflight,  # noqa: E402
+    sessions,  # noqa: E402
+)
 from .middleware import (  # noqa: E402
     API_GLOBAL_CONCURRENCY,
     API_MAX_BODY_BYTES,
@@ -45,8 +47,8 @@ from .middleware import (  # noqa: E402
     RequestIDMiddleware,
     inflight_count,
 )
-from .storage.cleanup import cleanup_expired_results  # noqa: E402
 from .routes import register_routes  # noqa: E402
+from .storage.cleanup import cleanup_expired_results  # noqa: E402
 
 log = get_logger("api.app")
 
@@ -68,7 +70,9 @@ def _resolve_cors_origins() -> list[str]:
         return []
     origins = [o.strip() for o in raw.split(",") if o.strip()]
     if "*" in origins:
-        raise ValueError("CORS_ALLOWED_ORIGINS must not contain '*' — list specific origins")
+        raise ValueError(
+            "CORS_ALLOWED_ORIGINS must not contain '*' — list specific origins"
+        )
     return origins
 
 
@@ -220,7 +224,9 @@ def _probe_llm_endpoint() -> None:
     if os.getenv("LLM_STARTUP_PROBE", "").strip() not in ("1", "true", "yes"):
         return
 
-    base_url = os.environ.get("ANTHROPIC_BASE_URL", "").strip() or "https://api.anthropic.com"
+    base_url = (
+        os.environ.get("ANTHROPIC_BASE_URL", "").strip() or "https://api.anthropic.com"
+    )
 
     # Local imports: keep the probe path off the cold-start critical path
     # when disabled, and avoid pulling httpx into modules that don't need
@@ -261,6 +267,7 @@ def _probe_llm_endpoint() -> None:
 # Lifespan
 # ---------------------------------------------------------------------------
 
+
 async def _periodic_cleanup() -> None:
     while True:
         await asyncio.sleep(3600)
@@ -279,6 +286,7 @@ async def _periodic_pool_evict() -> None:
     cleanup without burning CPU.
     """
     from . import runner
+
     while True:
         await asyncio.sleep(60)
         try:
@@ -305,6 +313,7 @@ async def _periodic_load_snapshot() -> None:
     snapshot is built without an ``await`` so no task interleaves mid-sample.
     """
     from .runner import pool
+
     while True:
         await asyncio.sleep(_LOAD_SNAPSHOT_INTERVAL_S)
         try:
@@ -333,6 +342,7 @@ async def lifespan(app: FastAPI):
     try:
         await asyncio.to_thread(sessions.init)
         from .storage.registry import migrate_legacy_registry
+
         await asyncio.to_thread(migrate_legacy_registry)
     except Exception as exc:
         log.error("[startup] DB init failed: %s", exc)
@@ -345,6 +355,7 @@ async def lifespan(app: FastAPI):
     # instead of hanging on a ghost. Non-fatal. The actual re-enqueue runs
     # AFTER ``regenerate_all`` so the project workspaces are warm first.
     from . import runner
+
     resumable_async: list[str] = []
     try:
         resumable_async = await sessions.reconcile_orphaned_turns(
@@ -352,7 +363,10 @@ async def lifespan(app: FastAPI):
             runner._RESUME_MAX_TOTAL,
         )
         if resumable_async:
-            log.info("[startup] %d orphaned async task(s) flagged resumable", len(resumable_async))
+            log.info(
+                "[startup] %d orphaned async task(s) flagged resumable",
+                len(resumable_async),
+            )
     except Exception as exc:
         log.warning("[startup] async reconcile failed: %s", exc)
 
@@ -361,7 +375,9 @@ async def lifespan(app: FastAPI):
     # SDK subprocess that may be reading. For a full clean rebuild during
     # development, run ``uv run src/generate_projects.py --clean`` manually.
     try:
-        await asyncio.to_thread(regenerate_all, clean=False, confirmator=LambdaConfirmator(True))
+        await asyncio.to_thread(
+            regenerate_all, clean=False, confirmator=LambdaConfirmator(True)
+        )
     except Exception as exc:
         log.warning("[startup] project regeneration failed: %s", exc)
 
@@ -373,8 +389,11 @@ async def lifespan(app: FastAPI):
     if resumable_async:
         try:
             resumed = await runner.resume_orphaned_turns(resumable_async)
-            log.info("[startup] auto-resumed %d/%d orphaned async task(s)",
-                     resumed, len(resumable_async))
+            log.info(
+                "[startup] auto-resumed %d/%d orphaned async task(s)",
+                resumed,
+                len(resumable_async),
+            )
         except Exception as exc:
             log.warning("[startup] async auto-resume failed: %s", exc)
 
@@ -388,6 +407,7 @@ async def lifespan(app: FastAPI):
     try:
         from paths import REPO_ROOT
         from security import register_reference_files, register_skill_names
+
         skills_root = REPO_ROOT / "project_sources" / "skills"
         names = [
             p.parent.name
@@ -409,11 +429,14 @@ async def lifespan(app: FastAPI):
         # escape edge cases for these known names).
         from mcp_servers import ALL_MCP_TOOL_NAMES
         from security import register_mcp_tool_names
+
         register_mcp_tool_names(ALL_MCP_TOOL_NAMES)
         log.info(
             "[startup] registered %d skill names + %d reference files + "
             "%d MCP tool names for output redaction",
-            len(names), len(ref_files), len(ALL_MCP_TOOL_NAMES),
+            len(names),
+            len(ref_files),
+            len(ALL_MCP_TOOL_NAMES),
         )
     except Exception as exc:
         log.warning("[startup] skill-name redaction registration failed: %s", exc)
@@ -457,6 +480,7 @@ async def lifespan(app: FastAPI):
         # Disconnect every cached SDK client cleanly so the claude CLI
         # subprocesses exit instead of being orphaned at process teardown.
         from . import runner
+
         try:
             await runner.shutdown_pool()
         except Exception as exc:
@@ -466,6 +490,7 @@ async def lifespan(app: FastAPI):
 # ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
+
 
 def create_app() -> FastAPI:
     """Build the FastAPI app with middleware + routes wired in."""
@@ -526,6 +551,7 @@ def create_app() -> FastAPI:
     # 最后 add = FastAPI 栈最外层：路由解析后能拿到 scope['route'] 模板，且能计入内层
     # 中间件产生的 413/429。auth 层 401 在 app 外（BearerTokenMiddleware），不计入。
     from _metrics import HTTPMetricsMiddleware
+
     app.add_middleware(HTTPMetricsMiddleware)
 
     register_routes(app, limiter)
@@ -549,6 +575,7 @@ def create_app() -> FastAPI:
     auth_token = os.getenv("API_AUTH_TOKEN", "").strip()
     if auth_token:
         from .auth import BearerTokenMiddleware
+
         wrapped = BearerTokenMiddleware(app, auth_token)
         log.info("[auth] bearer-token enabled")
         return wrapped  # type: ignore[return-value]

@@ -25,9 +25,7 @@ from pathlib import Path
 # requirement filters out directory-only references and prose tokens like
 # ``a/b``. Greedy ``+`` plus the extension anchor handle paths whose
 # directories themselves contain dots (``/a/some.dir/file.md``).
-_ABS_PATH_WITH_EXT_RE = re.compile(
-    r"/[^\s'\"<>|*?`()\[\]]+\.[A-Za-z0-9]{1,10}"
-)
+_ABS_PATH_WITH_EXT_RE = re.compile(r"/[^\s'\"<>|*?`()\[\]]+\.[A-Za-z0-9]{1,10}")
 
 
 def find_missing_kb_files(text: str, workspace: str) -> list[str]:

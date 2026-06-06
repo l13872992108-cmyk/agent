@@ -8,9 +8,11 @@ import time
 from fastapi import FastAPI, Request
 from slowapi import Limiter
 
+from _logging import current_client_ip, get_logger, set_session
 from security import PromptInjectionError, get_audit_logger
 
-from .. import inflight, runner, sessions as sessions_mod
+from .. import inflight, runner
+from .. import sessions as sessions_mod
 from ..models import (
     AsyncContinueRequest,
     AsyncContinueResponse,
@@ -21,7 +23,6 @@ from ..models import (
 )
 from ._responses import http_error, to_chat_response
 
-from _logging import current_client_ip, get_logger, set_session
 log = get_logger("api.routes.sessions")
 _audit = get_audit_logger()
 
@@ -55,13 +56,17 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # twice, why is the second one fast".
         log.info("[inflight-verdict] verdict=%s prompt_fp=%s", verdict, prompt_fp[:8])
         if verdict == "conflict":
-            log.warning("[chat] in-flight conflict — different prompt for active session")
+            log.warning(
+                "[chat] in-flight conflict — different prompt for active session"
+            )
             _audit.warning(
                 "INFLIGHT_CONFLICT path=/chat session_id=%s client_ip=%s",
-                session_id, current_client_ip(),
+                session_id,
+                current_client_ip(),
             )
             raise http_error(
-                request_id, 409,
+                request_id,
+                409,
                 "Session has an in-flight turn with a different prompt. "
                 "Wait for it to complete or query GET /api/v1/sessions/{session_id}.",
             )
@@ -80,7 +85,9 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             # Never surface upstream provider errors (429 quote msgs, 402 plan
             # limits, internal error text) to clients.  Log the real cause
             # server-side; return a generic message on the wire.
-            raise http_error(request_id, 500, "Service temporarily unavailable. Please retry.") from exc
+            raise http_error(
+                request_id, 500, "Service temporarily unavailable. Please retry."
+            ) from exc
         return to_chat_response(result)
 
     @app.post(
@@ -89,7 +96,9 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         status_code=202,
     )
     @limiter.limit("60/minute")
-    async def continue_async_endpoint(request: Request, session_id: str, req: AsyncContinueRequest):
+    async def continue_async_endpoint(
+        request: Request, session_id: str, req: AsyncContinueRequest
+    ):
         request_id = request.state.request_id
         set_session(session_id)
         log.info("[recv-chat-async] feedback_len=%d", len(req.feedback))
@@ -111,13 +120,17 @@ def register(app: FastAPI, limiter: Limiter) -> None:
 
         log.info("[inflight-verdict] verdict=%s prompt_fp=%s", verdict, prompt_fp[:8])
         if verdict == "conflict":
-            log.warning("[continue] in-flight conflict — different prompt for active session")
+            log.warning(
+                "[continue] in-flight conflict — different prompt for active session"
+            )
             _audit.warning(
                 "INFLIGHT_CONFLICT path=/continue session_id=%s client_ip=%s",
-                session_id, current_client_ip(),
+                session_id,
+                current_client_ip(),
             )
             raise http_error(
-                request_id, 409,
+                request_id,
+                409,
                 "Session has an in-flight turn with a different prompt. "
                 "Wait for it to complete or query GET /api/v1/sessions/{session_id}.",
             )
@@ -125,7 +138,8 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # 'new' = task scheduled this call; 'attach' = idempotent retry,
         # the existing task is still running. Both surface the same shape.
         return AsyncContinueResponse(
-            session_id=session_id, status=sessions_mod.TurnStatus.QUEUED.value,
+            session_id=session_id,
+            status=sessions_mod.TurnStatus.QUEUED.value,
         )
 
     @app.get("/api/v1/sessions/{session_id}", response_model=AsyncStatusResponse)
@@ -134,7 +148,9 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         set_session(session_id)
         meta = sessions_mod.get(session_id)
         if meta is None:
-            raise http_error(request.state.request_id, 404, f"Session not found: {session_id}")
+            raise http_error(
+                request.state.request_id, 404, f"Session not found: {session_id}"
+            )
         turn = sessions_mod.get_turn_status(session_id) or {}
         return AsyncStatusResponse(
             session_id=session_id,
@@ -198,14 +214,17 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         if not known and not in_flight:
             log.info(
                 "[interrupt-reject] session=%s reason=not_found duration_ms=%d",
-                session_id, int((time.monotonic() - t0) * 1000),
+                session_id,
+                int((time.monotonic() - t0) * 1000),
             )
             raise http_error(request_id, 404, f"Session not found: {session_id}")
         result = await runner.interrupt_turn(session_id)
         log.info(
             "[interrupt-reply] session=%s client_interrupted=%s task_cancelled=%s "
             "total_ms=%d",
-            session_id, result["client_interrupted"], result["task_cancelled"],
+            session_id,
+            result["client_interrupted"],
+            result["task_cancelled"],
             int((time.monotonic() - t0) * 1000),
         )
         return InterruptResponse(session_id=session_id, **result)
@@ -217,7 +236,9 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         cancelled = await sessions_mod.cancel(session_id)
         closed = await sessions_mod.close(session_id)
         if not (cancelled or closed):
-            raise http_error(request.state.request_id, 404, f"Session not found: {session_id}")
+            raise http_error(
+                request.state.request_id, 404, f"Session not found: {session_id}"
+            )
         log.info("[session-deleted]")
         return {"message": "Session deleted", "session_id": session_id}
 
@@ -238,8 +259,11 @@ def _kick_off_continue(session_id: str, feedback: str) -> asyncio.Task:
     inflight registry's done-callback fires when the wrapper resolves, which
     is the right moment to free the session for the next turn.
     """
+
     async def _outer():
-        inner_task = await runner.continue_async(session_id=session_id, feedback=feedback)
+        inner_task = await runner.continue_async(
+            session_id=session_id, feedback=feedback
+        )
         return await inner_task
 
     return asyncio.create_task(_outer())

@@ -16,12 +16,16 @@ import asyncio
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Optional
 
+import _load_metrics
 from _logging import get_logger
 from _request_timing import (
     finalize as finalize_request_timing,
+)
+from _request_timing import (
     set_extras as set_timing_extras,
+)
+from _request_timing import (
     start as start_request_timing,
 )
 from _request_usage import (
@@ -31,10 +35,8 @@ from _request_usage import (
     finalize_session_usage,
     start_request_usage,
 )
-import _load_metrics
 
-from .. import inflight
-from .. import sessions
+from .. import inflight, sessions
 
 logger = get_logger("api.runner")
 
@@ -49,6 +51,7 @@ class _StreamingLifecycle:
     accumulator started here so all start/finalize symmetry sits in
     this module.
     """
+
     heartbeat_task: asyncio.Task
     watchdog_task: asyncio.Task
     phase_state: dict
@@ -103,7 +106,7 @@ async def _finalize_streaming_lifecycle(
     done_flag: bool,
     upstream_label: str,
     model_label: str,
-    entry_tag: Optional[str] = None,
+    entry_tag: str | None = None,
 ) -> None:
     """Symmetric teardown for both SSE producers.
 
@@ -140,17 +143,21 @@ async def _finalize_streaming_lifecycle(
         logger.info(
             "[stream-close] session=%s reason=%s total_ms=%d subs_at_close=%s "
             "done=%s entry=%s",
-            session_id, close_reason,
+            session_id,
+            close_reason,
             int((time.monotonic() - lifecycle.t_started) * 1000),
-            sub_count, done_flag, entry_tag,
+            sub_count,
+            done_flag,
+            entry_tag,
         )
     else:
         logger.info(
-            "[stream-close] session=%s reason=%s total_ms=%d subs_at_close=%s "
-            "done=%s",
-            session_id, close_reason,
+            "[stream-close] session=%s reason=%s total_ms=%d subs_at_close=%s done=%s",
+            session_id,
+            close_reason,
             int((time.monotonic() - lifecycle.t_started) * 1000),
-            sub_count, done_flag,
+            sub_count,
+            done_flag,
         )
     inflight.unregister_thinking_channel(session_id)
     await main_channel.close()
@@ -171,7 +178,8 @@ async def _finalize_streaming_lifecycle(
         "errored": sessions.TurnStatus.ERROR,
     }.get(close_reason, sessions.TurnStatus.ERROR)
     await sessions.set_turn_status(
-        session_id, _terminal,
+        session_id,
+        _terminal,
         error=None if _terminal is sessions.TurnStatus.DONE else close_reason,
     )
 
@@ -206,7 +214,7 @@ async def _heartbeat_emitter(
     phase_state: dict,
     lang: str,
     *,
-    interval_ms: Optional[int] = None,
+    interval_ms: int | None = None,
     quiet_after_ms: int = 500,
 ) -> None:
     """Emit ``heartbeat`` events on ``main_channel`` during quiet stretches.
@@ -249,20 +257,24 @@ async def _heartbeat_emitter(
         label = heartbeat_labels.pick_label(phase=phase, lang=lang)
         elapsed_ms = int((now - started_at) * 1000)
         try:
-            await main_channel.publish({
-                "event": "heartbeat",
-                "data": {
-                    "elapsed_ms": elapsed_ms,
-                    "phase": phase,
-                    "label": label,
-                },
-            })
+            await main_channel.publish(
+                {
+                    "event": "heartbeat",
+                    "data": {
+                        "elapsed_ms": elapsed_ms,
+                        "phase": phase,
+                        "label": label,
+                    },
+                }
+            )
         except Exception:  # nosec — channel may have closed mid-publish
             return
 
 
 async def _no_subscriber_watchdog(
-    main_channel, session_id: str, grace_ms: int,
+    main_channel,
+    session_id: str,
+    grace_ms: int,
 ) -> None:
     """Periodically check whether ``main_channel`` still has subscribers.
 
@@ -277,7 +289,7 @@ async def _no_subscriber_watchdog(
     from . import interrupt_turn
 
     poll_ms = max(min(grace_ms // 4, 5000), 250)
-    empty_since: Optional[float] = None
+    empty_since: float | None = None
     while True:
         await asyncio.sleep(poll_ms / 1000)
         count = getattr(main_channel, "subscriber_count", 0)
@@ -291,13 +303,15 @@ async def _no_subscriber_watchdog(
         if (now - empty_since) * 1000 >= grace_ms:
             logger.warning(
                 "[stream] no subscribers for %s after %dms; interrupting",
-                session_id, grace_ms,
+                session_id,
+                grace_ms,
             )
             try:
                 await interrupt_turn(session_id)
             except Exception as exc:
                 logger.warning(
                     "[stream] watchdog interrupt failed for %s: %r",
-                    session_id, exc,
+                    session_id,
+                    exc,
                 )
             return

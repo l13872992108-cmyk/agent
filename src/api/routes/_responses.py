@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 from fastapi import HTTPException
 
 from _logging import get_logger
+
 from ..models import (
     ArtifactInfo,
     ChatResponse,
@@ -52,11 +51,11 @@ def http_error(
     return HTTPException(status_code=status_code, detail=detail)
 
 
-def build_resources(items: Optional[list]) -> list[ResourceInfo]:
+def build_resources(items: list | None) -> list[ResourceInfo]:
     return [ResourceInfo(**r) for r in (items or []) if isinstance(r, dict)]
 
 
-def build_artifacts(items: Optional[list]) -> list[ArtifactInfo]:
+def build_artifacts(items: list | None) -> list[ArtifactInfo]:
     return [
         ArtifactInfo(**a)
         for a in (items or [])
@@ -64,7 +63,7 @@ def build_artifacts(items: Optional[list]) -> list[ArtifactInfo]:
     ]
 
 
-def build_session_state(state: Optional[dict]) -> SessionState:
+def build_session_state(state: dict | None) -> SessionState:
     return SessionState() if not state else SessionState(**state)
 
 

@@ -7,8 +7,9 @@ so that CLI runner and API adapter share the same security policy.
 import os
 import tomllib
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, List, Optional, cast
+from typing import Any, cast
 
 from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 from claude_agent_sdk.types import HookCallback, HookEvent, SystemPromptPreset
@@ -27,7 +28,7 @@ _SDK_STDERR_LINE_CAP = 4096
 # captured stderr is the only signal for distinguishing e.g. an orphan
 # ``--resume`` ID from an OOM or auth failure.
 _SDK_STDERR_BUFFER_MAX_LINES = 50
-_SDK_STDERR_BUFFERS: Dict[str, Deque[str]] = {}
+_SDK_STDERR_BUFFERS: dict[str, deque[str]] = {}
 
 
 def recent_sdk_stderr(session_id: str) -> list[str]:
@@ -51,7 +52,7 @@ def clear_sdk_stderr_buffer(session_id: str) -> None:
     _SDK_STDERR_BUFFERS.pop(session_id, None)
 
 
-def _make_sdk_stderr_handler(session_id: Optional[str]) -> Optional[Callable[[str], None]]:
+def _make_sdk_stderr_handler(session_id: str | None) -> Callable[[str], None] | None:
     """Return a per-line stderr callback bound to ``session_id``.
 
     The SDK reads stderr in a ``spawn_detached`` task that does NOT inherit
@@ -87,7 +88,8 @@ def _make_sdk_stderr_handler(session_id: Optional[str]) -> Optional[Callable[[st
         if len(stripped) > _SDK_STDERR_LINE_CAP:
             stripped = stripped[:_SDK_STDERR_LINE_CAP] + "…[truncated]"
         buf = _SDK_STDERR_BUFFERS.setdefault(
-            session_id, deque(maxlen=_SDK_STDERR_BUFFER_MAX_LINES),
+            session_id,
+            deque(maxlen=_SDK_STDERR_BUFFER_MAX_LINES),
         )
         buf.append(stripped)
         sdk_logger.info("[sdk-stderr] session=%s %s", session_id, stripped)
@@ -120,13 +122,14 @@ _DEFAULT_REQUEST_TIMEOUT_SECONDS = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "180
 # docs/03.skill-execution-protocol.md §7 for the full resource-cap matrix.
 _MAX_TURNS = int(os.getenv("MAX_TURNS", "150"))
 
+
 # USD hard cap per session — claude-agent-sdk 0.1.x ``max_budget_usd``. Hits
 # return ``ResultMessage(subtype="error_max_budget_usd", is_error=True)``. Step
 # cap and dollar cap are independent: a single turn can spend $10 in one
 # extended-thinking burst even at low turn counts; without a USD cap, an
 # indirect-injection loop can chew through budget before ``_MAX_TURNS`` trips.
 # Empty / 0 / negative disables the cap (matches SDK semantics for ``None``).
-def _parse_max_budget_usd(raw: str) -> Optional[float]:
+def _parse_max_budget_usd(raw: str) -> float | None:
     raw = (raw or "").strip()
     if not raw:
         return None
@@ -135,6 +138,8 @@ def _parse_max_budget_usd(raw: str) -> Optional[float]:
     except ValueError:
         return None
     return v if v > 0 else None
+
+
 _MAX_BUDGET_USD = _parse_max_budget_usd(os.getenv("MAX_BUDGET_USD", ""))
 
 # Fallback model for primary-model failures (rate limit / unavailable). When
@@ -186,37 +191,43 @@ _INCLUDE_PARTIAL_MESSAGES = os.getenv(
 _THINKING_MODE = os.getenv("ENABLE_THINKING", "adaptive").lower().strip()
 _THINKING_BUDGET = int(os.getenv("ENABLE_THINKING_BUDGET", "10000"))
 
-from mcp_servers.amap import TOOL_NAMES as _AMAP_TOOL_NAMES, build_amap_server
+from mcp_servers.amap import TOOL_NAMES as _AMAP_TOOL_NAMES
+from mcp_servers.amap import build_amap_server
 from mcp_servers.csip_state import (
     TOOL_NAMES as _PLATFORM_TOOL_NAMES,
+)
+from mcp_servers.csip_state import (
     build_platform_server,
 )
 from mcp_servers.knowledge_qa import (
     TOOL_NAMES as _KB_TOOL_NAMES,
+)
+from mcp_servers.knowledge_qa import (
     build_knowledge_qa_server,
 )
 from mcp_servers.online_search import (
     TOOL_NAMES as _ONLINE_TOOL_NAMES,
-    build_online_search_server,
 )
-from security import (
-    hook_block_ssrf,
-    hook_detect_injection,
-    hook_audit_pre_tool,
-    hook_audit_post_tool,
-    hook_track_execution,
-    hook_log_tool_failure,
-    hook_scan_tool_response,
-    hook_session_stop,
-    make_hook_bash_policy,
-    make_hook_protect_sensitive_files,
-    make_hook_protect_writes,
+from mcp_servers.online_search import (
+    build_online_search_server,
 )
 
 # Repo root is owned by ``paths`` so security and config don't duplicate the
 # computation (they used to derive it from ``__file__`` independently).
 from paths import REPO_ROOT as _REPO_ROOT
-
+from security import (
+    hook_audit_post_tool,
+    hook_audit_pre_tool,
+    hook_block_ssrf,
+    hook_detect_injection,
+    hook_log_tool_failure,
+    hook_scan_tool_response,
+    hook_session_stop,
+    hook_track_execution,
+    make_hook_bash_policy,
+    make_hook_protect_sensitive_files,
+    make_hook_protect_writes,
+)
 
 # ---------------------------------------------------------------------------
 # Hook registry verification
@@ -234,13 +245,13 @@ from paths import REPO_ROOT as _REPO_ROOT
 # HookMatcher) — we match by position-independent membership in that list.
 # ---------------------------------------------------------------------------
 
-_EXPECTED_HOOK_REGISTRY: Dict[HookEvent, Dict[Optional[str], set[str]]] = {
+_EXPECTED_HOOK_REGISTRY: dict[HookEvent, dict[str | None, set[str]]] = {
     "PreToolUse": {
-        "Read":  {"protect_sensitive"},
-        "Bash":  {"bash_policy"},
+        "Read": {"protect_sensitive"},
+        "Bash": {"bash_policy"},
         "Write": {"protect_writes", "protect_sensitive"},
-        "Edit":  {"protect_writes", "protect_sensitive"},
-        None:    {"block_ssrf", "audit_pre_tool"},
+        "Edit": {"protect_writes", "protect_sensitive"},
+        None: {"block_ssrf", "audit_pre_tool"},
     },
     "PostToolUse": {
         None: {"scan_tool_response", "audit_post_tool", "track_execution"},
@@ -265,7 +276,8 @@ _hook_registry_verified: bool = False
 
 
 def _registered_hook_names(
-    matchers: list[HookMatcher], matcher_key: str | None,
+    matchers: list[HookMatcher],
+    matcher_key: str | None,
 ) -> set[str]:
     """Collect ``__name__`` of every hook registered under ``matcher_key``.
 
@@ -275,14 +287,14 @@ def _registered_hook_names(
     for m in matchers:
         if getattr(m, "matcher", None) != matcher_key:
             continue
-        for fn in (getattr(m, "hooks", None) or []):
+        for fn in getattr(m, "hooks", None) or []:
             n = getattr(fn, "__name__", "")
             if n:
                 names.add(n)
     return names
 
 
-def _verify_hook_registry(registry: Dict[HookEvent, List[HookMatcher]]) -> None:
+def _verify_hook_registry(registry: dict[HookEvent, list[HookMatcher]]) -> None:
     """Raise if any required hook in ``_EXPECTED_HOOK_REGISTRY`` is missing.
 
     Fails closed at session creation rather than degrading silently. Cached
@@ -310,7 +322,10 @@ def _verify_hook_registry(registry: Dict[HookEvent, List[HookMatcher]]) -> None:
         )
     _hook_registry_verified = True
 
-_ONLINE_SEARCH_TOOL_NAME = os.environ.get("ONLINE_SEARCH_TOOL_NAME", _ONLINE_TOOL_NAMES[0])
+
+_ONLINE_SEARCH_TOOL_NAME = os.environ.get(
+    "ONLINE_SEARCH_TOOL_NAME", _ONLINE_TOOL_NAMES[0]
+)
 
 # Cached at module level — invalidated by calling refresh_metadata_cache().
 # Holds the raw [project.<name>] table so per-field readers (model, fallback,
@@ -482,7 +497,7 @@ def _build_system_prompt() -> SystemPromptPreset:
     )
 
 
-def get_request_timeout(project_name: Optional[str] = None) -> int:
+def get_request_timeout(project_name: str | None = None) -> int:
     # Per-project ``request_timeout_seconds`` in metadata.toml wins — e.g. the
     # ``pptx`` project's node-driven generation legitimately runs ~20 min, which
     # leaves thin headroom under the 30-min default. Projects with consistently
@@ -503,7 +518,7 @@ def get_request_timeout(project_name: Optional[str] = None) -> int:
 _DEFAULT_TOPIC_MAX_CHARS = int(os.getenv("TOPIC_MAX_CHARS", "4000"))
 
 
-def get_topic_max_chars(project_name: Optional[str] = None) -> int:
+def get_topic_max_chars(project_name: str | None = None) -> int:
     override = _read_project_int_field(project_name, "topic_max_chars")
     if override is not None:
         return override
@@ -554,15 +569,13 @@ def refresh_metadata_cache() -> None:
         # (model, fallback, mcp_servers) resolved to None / empty set.
         projects = metadata.get("project") or {}
         _metadata_cache = {
-            name: data
-            for name, data in projects.items()
-            if isinstance(data, dict)
+            name: data for name, data in projects.items() if isinstance(data, dict)
         }
     except Exception:
         _metadata_cache = {}
 
 
-def _read_project_field(project_name: Optional[str], field: str) -> Optional[str]:
+def _read_project_field(project_name: str | None, field: str) -> str | None:
     """Read a string field from metadata.toml for the given project (cached)."""
     if not project_name:
         return None
@@ -573,7 +586,7 @@ def _read_project_field(project_name: Optional[str], field: str) -> Optional[str
     return value if isinstance(value, str) and value else None
 
 
-def _read_project_int_field(project_name: Optional[str], field: str) -> Optional[int]:
+def _read_project_int_field(project_name: str | None, field: str) -> int | None:
     """Read a positive int field from metadata.toml for the given project (cached).
 
     Returns ``None`` for missing / non-int / non-positive values (``bool`` is a
@@ -591,17 +604,17 @@ def _read_project_int_field(project_name: Optional[str], field: str) -> Optional
     return value if value > 0 else None
 
 
-def _read_project_model(project_name: Optional[str] = None) -> Optional[str]:
+def _read_project_model(project_name: str | None = None) -> str | None:
     """Read ``model`` from metadata.toml for the given project (cached)."""
     return _read_project_field(project_name, "model")
 
 
-def _read_project_fallback_model(project_name: Optional[str] = None) -> Optional[str]:
+def _read_project_fallback_model(project_name: str | None = None) -> str | None:
     """Read ``fallback`` from metadata.toml for the given project (cached)."""
     return _read_project_field(project_name, "fallback")
 
 
-def _read_project_mcp_servers(project_name: Optional[str] = None) -> set[str]:
+def _read_project_mcp_servers(project_name: str | None = None) -> set[str]:
     """Return the set of platform-provided MCP server names this project opts in to.
 
     Schema in metadata.toml::
@@ -623,7 +636,7 @@ def _read_project_mcp_servers(project_name: Optional[str] = None) -> set[str]:
     return {str(s).strip() for s in raw if isinstance(s, str) and s.strip()}
 
 
-def _read_project_upstream_options(project_name: Optional[str] = None) -> set[str]:
+def _read_project_upstream_options(project_name: str | None = None) -> set[str]:
     """Return the set of upstream labels a caller MAY request for this project
     (metadata.toml ``upstream_options``). Empty set → per-request selection
     disabled for the project."""
@@ -638,8 +651,8 @@ def _read_project_upstream_options(project_name: Optional[str] = None) -> set[st
 
 
 def _resolve_upstream_profile(
-    label: Optional[str],
-) -> Optional[tuple[Optional[str], str, str]]:
+    label: str | None,
+) -> tuple[str | None, str, str] | None:
     """Resolve a per-project upstream profile label to (base_url, auth, model).
 
     The label (e.g. ``qwen``, or a dotted/hyphenated ``vendor.fast-v2`` mapping
@@ -666,7 +679,7 @@ def _resolve_upstream_profile(
     return (base_url or None, auth, model)
 
 
-def resolve_project_cwd(project_name: Optional[str] = None) -> Path:
+def resolve_project_cwd(project_name: str | None = None) -> Path:
     """Resolve the working directory for a skill run.
 
     Raises:
@@ -684,14 +697,14 @@ def resolve_project_cwd(project_name: Optional[str] = None) -> Path:
 
 
 def build_agent_options(
-    project_name: Optional[str] = None,
-    model: Optional[str] = None,
-    upstream_label: Optional[str] = None,
-    resume: Optional[str] = None,
-    extra_mcp_servers: Optional[dict[str, Any]] = None,
-    extra_allowed_tools: Optional[list[str]] = None,
-    cwd_override: Optional[str] = None,
-    session_id: Optional[str] = None,
+    project_name: str | None = None,
+    model: str | None = None,
+    upstream_label: str | None = None,
+    resume: str | None = None,
+    extra_mcp_servers: dict[str, Any] | None = None,
+    extra_allowed_tools: list[str] | None = None,
+    cwd_override: str | None = None,
+    session_id: str | None = None,
 ) -> ClaudeAgentOptions:
     """Build ClaudeAgentOptions with the standard security policy.
 
@@ -718,7 +731,9 @@ def build_agent_options(
     - When unset, native WebSearch/WebFetch remain available (subject to API
       provider support).
     """
-    runner_cwd = cwd_override if cwd_override else str(resolve_project_cwd(project_name))
+    runner_cwd = (
+        cwd_override if cwd_override else str(resolve_project_cwd(project_name))
+    )
     resolved_model = model or _read_project_model(project_name)
 
     # Per-project upstream profile: metadata.toml ``upstream`` label → .env profile.
@@ -729,7 +744,10 @@ def build_agent_options(
     # the model resolved above: zero behaviour change.
     # Per-request upstream override (caller-supplied) must be in the project's
     # allowlist; falls back to the project's default ``upstream`` when absent.
-    if upstream_label is not None and upstream_label not in _read_project_upstream_options(project_name):
+    if (
+        upstream_label is not None
+        and upstream_label not in _read_project_upstream_options(project_name)
+    ):
         raise UpstreamOptionError(
             f"项目 '{project_name}' 不允许请求上游 '{upstream_label}'(不在 upstream_options 内)"
         )
@@ -829,10 +847,10 @@ def build_agent_options(
     # return as ``HookJSONOutput`` TypedDict (high-blast-radius edit of all
     # ~10 hooks in guard.py) or (b) sprinkle ``cast(list[HookCallback], …)``
     # at each of the 8 call sites below.
-    def _hm(*fns: Any, matcher: Optional[str] = None) -> HookMatcher:
-        return HookMatcher(matcher=matcher, hooks=cast(List[HookCallback], list(fns)))
+    def _hm(*fns: Any, matcher: str | None = None) -> HookMatcher:
+        return HookMatcher(matcher=matcher, hooks=cast(list[HookCallback], list(fns)))
 
-    hook_registry: Dict[HookEvent, List[HookMatcher]] = {
+    hook_registry: dict[HookEvent, list[HookMatcher]] = {
         "PreToolUse": [
             _hm(hook_protect_sensitive, matcher="Read"),
             _hm(hook_bash_policy, matcher="Bash"),
@@ -905,7 +923,9 @@ def build_agent_options(
         # Soft pacing signal: tells the model how many tokens it has left so
         # it can wrap up before hitting hard caps. ``None`` = unset (no beta
         # header sent). See ``_TASK_BUDGET_TOKENS``.
-        task_budget=({"total": _TASK_BUDGET_TOKENS} if _TASK_BUDGET_TOKENS > 0 else None),
+        task_budget=(
+            {"total": _TASK_BUDGET_TOKENS} if _TASK_BUDGET_TOKENS > 0 else None
+        ),
         # Token-level streaming. The downstream consumers (turn/_consume_stream
         # and stream_events.stream_turn) drop StreamEvent until the UX rework
         # lands; flipping this on without that work yields no benefit but

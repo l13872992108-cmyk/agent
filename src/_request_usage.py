@@ -28,10 +28,11 @@ tests) every ``record_*`` is a silent no-op — never raises.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Any
 
 
 @dataclass
@@ -74,9 +75,7 @@ class RequestUsage:
         }
 
 
-_current: ContextVar["RequestUsage | None"] = ContextVar(
-    "request_usage", default=None
-)
+_current: ContextVar[RequestUsage | None] = ContextVar("request_usage", default=None)
 
 
 def start_request_usage() -> RequestUsage:
@@ -86,7 +85,7 @@ def start_request_usage() -> RequestUsage:
     return acc
 
 
-def _get() -> "RequestUsage | None":
+def _get() -> RequestUsage | None:
     return _current.get()
 
 
@@ -138,9 +137,12 @@ def finalize_request_usage(logger: Any) -> None:
     logger.info(
         "[request-usage] grand_total=%d llm=%d(turns=%d) online_search=%d(calls=%d) knowledge_qa=%d(calls=%d) summary=%d",
         acc.grand_total,
-        acc.llm_tokens, acc.llm_turns,
-        acc.online_search_tokens, acc.online_search_calls,
-        acc.knowledge_qa_tokens, acc.knowledge_qa_calls,
+        acc.llm_tokens,
+        acc.llm_turns,
+        acc.online_search_tokens,
+        acc.online_search_calls,
+        acc.knowledge_qa_tokens,
+        acc.knowledge_qa_calls,
         acc.summary_tokens,
     )
     _current.set(None)
@@ -175,7 +177,7 @@ class SessionUsage:
             + self.summary_tokens
         )
 
-    def absorb(self, ru: "RequestUsage") -> None:
+    def absorb(self, ru: RequestUsage) -> None:
         self.requests += 1
         self.llm_turns += ru.llm_turns
         self.llm_tokens += ru.llm_tokens
@@ -225,10 +227,14 @@ def finalize_session_usage(session_id: str, logger: Any) -> None:
         "[session-usage] requests=%d grand_total=%d llm=%d(turns=%d) online_search=%d(calls=%d) knowledge_qa=%d(calls=%d) summary=%d(calls=%d)",
         acc.requests,
         acc.grand_total,
-        acc.llm_tokens, acc.llm_turns,
-        acc.online_search_tokens, acc.online_search_calls,
-        acc.knowledge_qa_tokens, acc.knowledge_qa_calls,
-        acc.summary_tokens, acc.summary_calls,
+        acc.llm_tokens,
+        acc.llm_turns,
+        acc.online_search_tokens,
+        acc.online_search_calls,
+        acc.knowledge_qa_tokens,
+        acc.knowledge_qa_calls,
+        acc.summary_tokens,
+        acc.summary_calls,
     )
 
 

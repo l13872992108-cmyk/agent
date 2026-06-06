@@ -13,7 +13,6 @@ import json
 import logging
 import logging.handlers
 import os
-from typing import Optional
 
 from _logging import TimedSizeRotatingFileHandler
 
@@ -170,8 +169,8 @@ def record_injection_review(
     event: str,
     source: str,
     raw: str,
-    pattern: Optional[str] = None,
-    extra: Optional[dict] = None,
+    pattern: str | None = None,
+    extra: dict | None = None,
 ) -> None:
     """Write one record to ``logs/injection_review.log``.
 
@@ -245,6 +244,7 @@ async def hook_audit_pre_tool(input_data, tool_use_id, context):
     # circular dependency. Hook fires per tool call (low frequency
     # vs file IO) so the import overhead is negligible after first call.
     from .sanitize import sanitize_text
+
     summary = {
         k: sanitize_text(str(v))[:120]
         for k, v in input_data.get("tool_input", {}).items()
@@ -255,7 +255,9 @@ async def hook_audit_pre_tool(input_data, tool_use_id, context):
 
 @_safe_observation("hook_audit_post_tool")
 async def hook_audit_post_tool(input_data, tool_use_id, context):
-    _audit.info("POST tool=%s id=%s", input_data.get("tool_name", "unknown"), tool_use_id)
+    _audit.info(
+        "POST tool=%s id=%s", input_data.get("tool_name", "unknown"), tool_use_id
+    )
     return {"async_": True}
 
 
@@ -278,6 +280,8 @@ async def hook_session_stop(input_data, tool_use_id, context):
     # Lazy import: ``execution_pattern`` imports ``get_audit_logger``
     # from this module, so a top-level import would loop.
     from _logging import current_session
+
     from .execution_pattern import finalize_session_execution
+
     finalize_session_execution(current_session())
     return {}

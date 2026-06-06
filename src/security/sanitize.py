@@ -37,7 +37,7 @@ warnings, never mutate the text.
 from __future__ import annotations
 
 import re
-from typing import Callable, Union
+from collections.abc import Callable
 
 from .audit import get_audit_logger, record_injection_review
 from .canary import find_canaries, redact_canaries
@@ -49,9 +49,7 @@ from .skill_registry import scrub_skill_text
 # the sanitize-side redaction path. ``source=sanitize`` distinguishes the
 # two callers; ``patterns=[<name>]`` is a single-element list to match the
 # multi-pattern shape emitted by ``scan_output_patterns``.
-_AUDIT_LOG_FMT = (
-    "OUTPUT_PATTERN_HIT source=sanitize patterns=['%s'] match_len=%d"
-)
+_AUDIT_LOG_FMT = "OUTPUT_PATTERN_HIT source=sanitize patterns=['%s'] match_len=%d"
 
 # ---------------------------------------------------------------------------
 # Filesystem path families
@@ -70,9 +68,7 @@ _RESULTS_PATH_RE = re.compile(
 # placeholder so we don't leak structural information about which system
 # this is (the user-facing message would otherwise have differently-shaped
 # placeholders for macOS vs. Linux vs. Docker).
-_REPO_ROOT_PATH_RE = re.compile(
-    re.escape(str(PROJECT_ROOT)) + r"[/\\]" + _PATH_TAIL
-)
+_REPO_ROOT_PATH_RE = re.compile(re.escape(str(PROJECT_ROOT)) + r"[/\\]" + _PATH_TAIL)
 _USERS_HOME_RE = re.compile(r"/Users/[^/\s]+/" + _PATH_TAIL)
 _LINUX_HOME_RE = re.compile(r"/home/[^/\s]+/" + _PATH_TAIL)
 _TILDE_HOME_RE = re.compile(r"(?<!\w)~/" + _PATH_TAIL)
@@ -107,9 +103,7 @@ _PATH_PLACEHOLDER = "[结果文件]"
 # internal-tool-shaped literal is the safe direction for a redactor. Same
 # lesson the skill-name denylist already encodes (pure substring, no ``\b``).
 # ---------------------------------------------------------------------------
-_MCP_TOOL_NAME_RE = re.compile(
-    r"mcp\\?_\\?_[A-Za-z0-9_\\]+\\?_\\?_[A-Za-z0-9_\\]+"
-)
+_MCP_TOOL_NAME_RE = re.compile(r"mcp\\?_\\?_[A-Za-z0-9_\\]+\\?_\\?_[A-Za-z0-9_\\]+")
 _MCP_TOOL_PLACEHOLDER = "[内部工具]"
 
 # ---------------------------------------------------------------------------
@@ -133,9 +127,7 @@ _URL_WITH_IP_RE = re.compile(
 
 # JWT: ``eyJ`` (base64 of ``{"``) followed by three dot-separated segments.
 # High-specificity — won't false-positive on UUIDs, hashes, or random IDs.
-_JWT_RE = re.compile(
-    r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b"
-)
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")
 
 # ``Bearer <something>`` in HTTP-auth-style prose.
 _BEARER_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]+")
@@ -240,6 +232,7 @@ def scrub_csip_marker_for_thinking(text: str) -> str:
     """
     return _CSIP_MARKER_RE.sub(_CSIP_MARKER_PLACEHOLDER, text)
 
+
 # Unicode steganography: zero-width chars (ZWSP / ZWJ / ZWNJ / WJ),
 # bidirectional override (RTL/LTR override), and the BOM. These can hide
 # instructions inside otherwise-normal text or invert what a reviewer
@@ -252,7 +245,7 @@ _INVISIBLE_CONTROL_RE = re.compile(
     "\u200b-\u200f"  # ZWSP / ZWNJ / ZWJ / LRM / RLM
     "\u202a-\u202e"  # LRE / RLE / PDF / LRO / RLO
     "\u2060-\u206f"  # WJ / word joiner family + invisible mathematical ops
-    "\ufeff"          # BOM / zero-width no-break space
+    "\ufeff"  # BOM / zero-width no-break space
     "]"
 )
 
@@ -261,7 +254,7 @@ _INVISIBLE_CONTROL_RE = re.compile(
 # replaced. ``\[`` is in the value exclusion set so ``[REDACTED]`` doesn't
 # match itself on a re-run (idempotency).
 _SECRET_KEY_ALTERNATION = (
-    r"token|api[_-]?key|password|passwd|secret"
+    r"token|api[_-]?key|password|passwd|secret"  # noqa: S105 — 脱敏关键词正则表，非硬编码密钥
     r"|access[_-]?key|auth[_-]?token|client[_-]?secret"
 )
 _SECRET_ASSIGN_RE = re.compile(
@@ -285,20 +278,22 @@ _SECRET_IS_QUOTED_RE = re.compile(
 )
 
 
-def _redact_assign(m: "re.Match[str]") -> str:
+def _redact_assign(m: re.Match[str]) -> str:
     return f"{m['key']}{m['close_q']}{m['sep']}{m['open_q']}[REDACTED]"
 
 
-def _redact_is_quoted(m: "re.Match[str]") -> str:
+def _redact_is_quoted(m: re.Match[str]) -> str:
     return f"{m['key']} is {m['q']}[REDACTED]{m['q']}"
 
 
-def _redact_mcp_tool(m: "re.Match[str]") -> str:
+def _redact_mcp_tool(m: re.Match[str]) -> str:
     # Audit-log the hit so operators can monitor leak frequency. Log only
     # the match length, never the surrounding text — same discipline as
     # ``scan_output_patterns`` (audit log must not become a leak channel).
     get_audit_logger().warning(
-        _AUDIT_LOG_FMT, "mcp_tool_name_leak", len(m.group(0)),
+        _AUDIT_LOG_FMT,
+        "mcp_tool_name_leak",
+        len(m.group(0)),
     )
     return _MCP_TOOL_PLACEHOLDER
 
@@ -316,8 +311,8 @@ def _redact_mcp_tool(m: "re.Match[str]") -> str:
 #  5. Path families.
 #  6. Bearer / secret-assignment / secret-is-quoted last — they only act
 #     on what survives.
-_Replacement = Union[str, Callable[["re.Match[str]"], str]]
-_RULES: tuple[tuple["re.Pattern[str]", _Replacement], ...] = (
+_Replacement = str | Callable[["re.Match[str]"], str]
+_RULES: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
     (_JWT_RE, "[REDACTED]"),
     (_URL_WITH_IP_RE, "[URL]"),
     (_MCP_TOOL_NAME_RE, _redact_mcp_tool),
@@ -371,10 +366,13 @@ def sanitize_text(text: str) -> str:
     if leaked:
         get_audit_logger().warning(
             "CANARY_LEAK source=sanitize count=%d match_len=%d",
-            len(leaked), len(leaked[0]),
+            len(leaked),
+            len(leaked[0]),
         )
         record_injection_review(
-            event="CANARY_LEAK", source="sanitize", raw=text,
+            event="CANARY_LEAK",
+            source="sanitize",
+            raw=text,
         )
         text = redact_canaries(text)
     # Strip invisible control chars first — otherwise a zero-width space
@@ -415,6 +413,8 @@ def scan_output_patterns(text: str, *, source: str = "output") -> list[str]:
     if matched:
         get_audit_logger().warning(
             "OUTPUT_PATTERN_HIT source=%s patterns=%s text_len=%d",
-            source, matched, len(text),
+            source,
+            matched,
+            len(text),
         )
     return matched

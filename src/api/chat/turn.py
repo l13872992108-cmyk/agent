@@ -15,8 +15,8 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Optional
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -32,14 +32,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from security import (
-    get_audit_logger,
-    observe_stage,
-    safe_result_message,
-    sanitize_text,
-    scan_output_patterns,
-)
-
+from _load_metrics import bump_boundary_violation, bump_turn
 from _logging import (
     current_project,
     current_session,
@@ -49,12 +42,21 @@ from _logging import (
     set_model,
     timed,
 )
-from _load_metrics import bump_boundary_violation, bump_turn
 from _request_usage import record_llm_turn
+from security import (
+    get_audit_logger,
+    observe_stage,
+    safe_result_message,
+    sanitize_text,
+    scan_output_patterns,
+)
+
 from ..csip import StageCatalog
 from ._usage import log_turn_usage
 from .marker import (
     count_tools_after_last_report_state as _count_tools_after_last_report_state,
+)
+from .marker import (
     default_state,
     parse_state,
     parse_state_from_tool_use,
@@ -115,6 +117,7 @@ def _compute_retry_timeout(main_timeout: int) -> int:
     """
     return max(_RETRY_TIMEOUT_FLOOR_SECONDS, main_timeout // 4)
 
+
 # Best-effort context-usage probe at end of every turn. The SDK exposes
 # ``client.get_context_usage()`` (claude-agent-sdk 0.1.52+) returning a
 # breakdown matching the CLI ``/context`` command — total / max tokens,
@@ -131,6 +134,7 @@ _CONTEXT_USAGE_PROBE_TIMEOUT = float(
     os.environ.get("CONTEXT_USAGE_PROBE_TIMEOUT_SECONDS", "1.5")
 )
 
+
 @dataclass
 class _TurnFrame:
     """Raw aggregate of a single SDK turn before marker post-processing.
@@ -144,9 +148,9 @@ class _TurnFrame:
 
     text: str
     skill_loaded: bool
-    sdk_session_id: Optional[str]
-    duration_ms: Optional[int]
-    cost_usd: Optional[float]
+    sdk_session_id: str | None
+    duration_ms: int | None
+    cost_usd: float | None
     tool_use_blocks: list = field(default_factory=list)
     # Model that actually served this turn — pulled from ResultMessage usage
     # so the audit row reflects fallback behavior (declared model vs the
@@ -168,7 +172,7 @@ def _append_chunk(chunks: list[str], text: str) -> None:
 async def _consume_stream(
     client: ClaudeSDKClient,
     *,
-    on_sdk_session_id: Optional[Callable[[str], Awaitable[None]]] = None,
+    on_sdk_session_id: Callable[[str], Awaitable[None]] | None = None,
 ) -> _TurnFrame:
     """Drain a single client.receive_response() cycle into a _TurnFrame.
 
@@ -183,9 +187,9 @@ async def _consume_stream(
     """
     chunks: list[str] = []
     skill_loaded = False
-    sdk_session_id: Optional[str] = None
-    duration_ms: Optional[int] = None
-    cost_usd: Optional[float] = None
+    sdk_session_id: str | None = None
+    duration_ms: int | None = None
+    cost_usd: float | None = None
     model_name: str = "-"
     # Per-turn capture of the model's tool_use blocks. The Phase 1 state
     # channel (mcp__platform__report_state) is extracted from this list
@@ -199,17 +203,18 @@ async def _consume_stream(
     # ``[sdk-latency]`` lines in runner/stream.py so log queries can pull
     # cold-start vs first-thinking vs first-text gaps from either path.
     started_at = time.monotonic()
-    first_msg_at: Optional[float] = None
-    first_thinking_at: Optional[float] = None
-    first_text_at: Optional[float] = None
-    first_tool_at: Optional[float] = None
+    first_msg_at: float | None = None
+    first_thinking_at: float | None = None
+    first_text_at: float | None = None
+    first_tool_at: float | None = None
 
     async for msg in client.receive_response():
         if first_msg_at is None:
             first_msg_at = time.monotonic()
             logger.info(
                 "[sdk-latency] first_msg after %.0fms (type=%s)",
-                (first_msg_at - started_at) * 1000, type(msg).__name__,
+                (first_msg_at - started_at) * 1000,
+                type(msg).__name__,
             )
         # Early-bind: persist sdk_session_id on the FIRST message that carries
         # it (init / first AssistantMessage), not at turn end — see the hook's
@@ -256,7 +261,11 @@ async def _consume_stream(
                     # before user-visible prose. Hugely useful for debugging why
                     # a turn went one way vs another. Log full text at DEBUG,
                     # snippet at INFO so default logs stay readable.
-                    text = getattr(block, "thinking", None) or getattr(block, "text", "") or ""
+                    text = (
+                        getattr(block, "thinking", None)
+                        or getattr(block, "text", "")
+                        or ""
+                    )
                     sanitized_text = sanitize_text(text)
                     snippet = sanitized_text.strip().replace("\n", " ")[:300]
                     logger.info("[turn-thinking] len=%d %s", len(text), snippet)
@@ -266,7 +275,8 @@ async def _consume_stream(
                         first_tool_at = time.monotonic()
                         logger.info(
                             "[sdk-latency] first_tool after %.0fms (tool=%s)",
-                            (first_tool_at - started_at) * 1000, block.name,
+                            (first_tool_at - started_at) * 1000,
+                            block.name,
                         )
                     if block.name == "Skill":
                         skill_loaded = True
@@ -281,9 +291,15 @@ async def _consume_stream(
                     # correlate "what did the model decide to call" against
                     # neighbouring text/thinking blocks in one timeline.
                     raw_input = getattr(block, "input", None)
-                    input_preview = repr(raw_input)[:240] if raw_input is not None else ""
-                    logger.info("[turn-tool-use] name=%s id=%s input=%s",
-                                block.name, getattr(block, "id", "?"), input_preview)
+                    input_preview = (
+                        repr(raw_input)[:240] if raw_input is not None else ""
+                    )
+                    logger.info(
+                        "[turn-tool-use] name=%s id=%s input=%s",
+                        block.name,
+                        getattr(block, "id", "?"),
+                        input_preview,
+                    )
                 elif isinstance(block, ToolResultBlock):
                     # Tool results aren't in audit; this is the only place they
                     # surface. Truncate aggressively — KB queries can return
@@ -303,7 +319,8 @@ async def _consume_stream(
                         "[turn-tool-result] tool_use_id=%s is_error=%s len=%d %s",
                         getattr(block, "tool_use_id", "?"),
                         getattr(block, "is_error", False),
-                        len(text), snippet,
+                        len(text),
+                        snippet,
                     )
                 elif isinstance(block, ServerToolUseBlock):
                     # Server-executed tool calls (advisor / web_search /
@@ -313,10 +330,14 @@ async def _consume_stream(
                     # provider config exposes them they'll flow through;
                     # logging keeps them auditable instead of invisible.
                     raw_input = getattr(block, "input", None)
-                    input_preview = repr(raw_input)[:240] if raw_input is not None else ""
+                    input_preview = (
+                        repr(raw_input)[:240] if raw_input is not None else ""
+                    )
                     logger.info(
                         "[turn-server-tool-use] name=%s id=%s input=%s",
-                        block.name, getattr(block, "id", "?"), input_preview,
+                        block.name,
+                        getattr(block, "id", "?"),
+                        input_preview,
                     )
                 elif isinstance(block, ServerToolResultBlock):
                     content = getattr(block, "content", None)
@@ -324,7 +345,9 @@ async def _consume_stream(
                     snippet = sanitize_text(text).strip().replace("\n", " ")[:200]
                     logger.info(
                         "[turn-server-tool-result] tool_use_id=%s len=%d %s",
-                        getattr(block, "tool_use_id", "?"), len(text), snippet,
+                        getattr(block, "tool_use_id", "?"),
+                        len(text),
+                        snippet,
                     )
         elif isinstance(msg, ResultMessage):
             result_text = msg.result or ""
@@ -348,7 +371,9 @@ async def _consume_stream(
                     get_audit_logger().warning(
                         "UPSTREAM_ERROR_CLASSIFIED category=%s api_status=%s "
                         "subtype=%s original_len=%d",
-                        category, api_status, msg.subtype,
+                        category,
+                        api_status,
+                        msg.subtype,
                         len(result_text),
                     )
                     # The same upstream error usually ALSO surfaced as an
@@ -391,7 +416,10 @@ async def _consume_stream(
                 # ``num_turns`` via getattr — observability must never crash a
                 # turn if a message shape / SDK version lacks the field.
                 getattr(msg, "num_turns", None),
-                msg.stop_reason, msg.subtype, msg.is_error, duration_ms,
+                msg.stop_reason,
+                msg.subtype,
+                msg.is_error,
+                duration_ms,
             )
             # Per-turn token usage. Third-party gateways may diverge from
             # the Anthropic field names, so we log the well-known counts
@@ -411,7 +439,9 @@ async def _consume_stream(
             if msg.is_error:
                 logger.warning(
                     "[turn-result-error] subtype=%s api_status=%s stop_reason=%s",
-                    msg.subtype, api_status, msg.stop_reason,
+                    msg.subtype,
+                    api_status,
+                    msg.stop_reason,
                 )
         elif isinstance(msg, RateLimitEvent):
             # SDK rate-limit notifications interleaved with the response
@@ -423,8 +453,10 @@ async def _consume_stream(
             info = msg.rate_limit_info
             logger.warning(
                 "[turn-rate-limit] status=%s type=%s utilization=%s resets_at=%s",
-                info.status, info.rate_limit_type,
-                info.utilization, info.resets_at,
+                info.status,
+                info.rate_limit_type,
+                info.utilization,
+                info.resets_at,
             )
         elif isinstance(msg, StreamEvent):
             # Token-level partial-message events — only emitted when
@@ -435,13 +467,15 @@ async def _consume_stream(
             # env knob is flipped before the streaming UX rework lands.
             pass
 
-    def _fmt(t: Optional[float]) -> str:
+    def _fmt(t: float | None) -> str:
         return f"{(t - started_at) * 1000:.0f}" if t is not None else "n/a"
 
     logger.info(
         "[sdk-latency] summary first_msg=%sms first_thinking=%sms first_text=%sms first_tool=%sms total=%.0fms",
-        _fmt(first_msg_at), _fmt(first_thinking_at),
-        _fmt(first_text_at), _fmt(first_tool_at),
+        _fmt(first_msg_at),
+        _fmt(first_thinking_at),
+        _fmt(first_text_at),
+        _fmt(first_tool_at),
         (time.monotonic() - started_at) * 1000,
     )
 
@@ -517,7 +551,7 @@ async def _log_context_usage(client: ClaudeSDKClient) -> None:
             client.get_context_usage(),
             timeout=_CONTEXT_USAGE_PROBE_TIMEOUT,
         )
-    except (AttributeError, asyncio.TimeoutError, asyncio.CancelledError):
+    except (TimeoutError, AttributeError, asyncio.CancelledError):
         return
     except Exception as exc:
         logger.debug("[context-usage] probe failed: %r", exc)
@@ -530,7 +564,9 @@ async def _log_context_usage(client: ClaudeSDKClient) -> None:
     model = usage.get("model")
     logger.info(
         "[context-usage] model=%s total=%s/%s pct=%.2f%% auto_compact=%s",
-        model, total, max_tokens,
+        model,
+        total,
+        max_tokens,
         (pct * 100.0) if isinstance(pct, float) and pct <= 1.0 else (pct or 0.0),
         auto_compact,
     )
@@ -543,7 +579,7 @@ async def collect_turn(
     *,
     timeout: int,
     allow_retry: bool = True,
-    on_sdk_session_id: Optional[Callable[[str], Awaitable[None]]] = None,
+    on_sdk_session_id: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict:
     """Run one collect cycle; on missing marker send a single nudge (TD-006).
 
@@ -591,8 +627,11 @@ async def collect_turn(
         get_audit_logger().warning(
             "STATE_TURN_BOUNDARY_VIOLATION session=%s skill=%s stage=%s "
             "final_status=%s post_state_tools=%d",
-            current_session() or "-", current_skill(),
-            _final_stage, _final_status, post_state_tools,
+            current_session() or "-",
+            current_skill(),
+            _final_stage,
+            _final_status,
+            post_state_tools,
         )
     # CSIP state-channel architecture — LOCKED DECISION (see
     # docs/91.design-rationale.md §15 + CLAUDE.md "CSIP architecture"):
@@ -628,8 +667,8 @@ async def collect_turn(
         state_source = "none"
 
     retry_triggered = False
-    retry_duration_ms: Optional[int] = None
-    retry_outcome: Optional[str] = None  # "success" | "fallback_unstructured"
+    retry_duration_ms: int | None = None
+    retry_outcome: str | None = None  # "success" | "fallback_unstructured"
 
     if state is None and allow_retry:
         retry_triggered = True
@@ -641,7 +680,8 @@ async def collect_turn(
         # Same channel priority on retry: prose first, tool_use fallback.
         retry_prose_state = parse_state(retry.text, catalog)
         retry_tool_state, retry_tool_reason = parse_state_from_tool_use(
-            retry.tool_use_blocks, catalog,
+            retry.tool_use_blocks,
+            catalog,
         )
         if retry_prose_state is not None:
             retry_state = retry_prose_state
@@ -674,7 +714,8 @@ async def collect_turn(
     # tool_call_count maps to STATE_TOOL_INVOKED row count for the session,
     # so SESSION_SUMMARY can later expose total spam load if useful.
     tool_call_count = sum(
-        1 for _b in first.tool_use_blocks
+        1
+        for _b in first.tool_use_blocks
         if getattr(_b, "name", None) == "mcp__platform__report_state"
     )
 
@@ -682,7 +723,10 @@ async def collect_turn(
     # reflects this turn (1-indexed). Returns the counter value.
     sid_for_aggr = current_session() or "-"
     turn_num = bump_turn(
-        sid_for_aggr, source=state_source, retry=retry_triggered, prose_also=prose_also,
+        sid_for_aggr,
+        source=state_source,
+        retry=retry_triggered,
+        prose_also=prose_also,
     )
 
     # One audit row per turn — keyed off the final decision (post-retry).
@@ -718,7 +762,9 @@ async def collect_turn(
         tool_reason or "-",
         str(bool(prose_also)).lower(),
         tool_call_count,
-        sid_for_aggr, current_skill(), current_project(),
+        sid_for_aggr,
+        current_skill(),
+        current_project(),
         # upstream label is the reliable slice dimension for marker health —
         # ``model`` can read as the declared (Anthropic) name even when a
         # LiteLLM-proxied third party served the turn. See _logging.set_upstream.
@@ -735,7 +781,9 @@ async def collect_turn(
     else:
         logger.info(
             "[csip-structured] status=%s stage_id=%s gate_id=%s",
-            state["status"], state["stage_id"], state["gate_id"],
+            state["status"],
+            state["stage_id"],
+            state["gate_id"],
         )
         # Tag subsequent tool calls with this stage_id and, on transition,
         # emit the prior stage's STAGE_EXECUTION_PATTERN audit row. Pure
@@ -754,7 +802,9 @@ async def collect_turn(
             "[csip-retry-result] outcome=%s stage_after=%s gate_after=%s "
             "status_after=%s retry_duration_ms=%s",
             retry_outcome,
-            state.get("stage_id"), state.get("gate_id"), state.get("status"),
+            state.get("stage_id"),
+            state.get("gate_id"),
+            state.get("status"),
             retry_duration_ms,
         )
 

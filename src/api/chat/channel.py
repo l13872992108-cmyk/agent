@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
 
 class ChannelClosed(Exception):
@@ -55,10 +56,12 @@ class EventChannel:
             for evt in non_thinking_events:
                 await q.put(evt)
             if last_thinking_text is not None:
-                await q.put({
-                    "event": "thinking_full",
-                    "data": {"text": last_thinking_text},
-                })
+                await q.put(
+                    {
+                        "event": "thinking_full",
+                        "data": {"text": last_thinking_text},
+                    }
+                )
         return self._iterate(q)
 
     async def publish(self, event: dict[str, Any]) -> None:

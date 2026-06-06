@@ -46,12 +46,11 @@ import logging.handlers
 import os
 import sys
 import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
-from typing import Callable, Iterator, Optional
-
 
 # ---------------------------------------------------------------------------
 # Context variables (auto-propagate through asyncio)
@@ -149,6 +148,7 @@ def session_context(session_id: str) -> Iterator[None]:
 # Context-aware logger adapter
 # ---------------------------------------------------------------------------
 
+
 class _ContextAdapter(logging.LoggerAdapter):
     def process(self, msg, kwargs):  # type: ignore[override]
         sid = _session_id.get()
@@ -169,6 +169,7 @@ def get_logger(name: str) -> _ContextAdapter:
 # Timing helpers
 # ---------------------------------------------------------------------------
 
+
 def timed(label: str) -> Callable:
     """Decorator: log start + duration of a function (sync or async).
 
@@ -182,6 +183,7 @@ def timed(label: str) -> Callable:
         log = get_logger(fn.__module__)
 
         if inspect.iscoroutinefunction(fn):
+
             @wraps(fn)
             async def async_wrapper(*args, **kwargs):
                 start = time.monotonic()
@@ -192,6 +194,7 @@ def timed(label: str) -> Callable:
                     dur_ms = (time.monotonic() - start) * 1000
                     log.info("[%s] end duration_ms=%.0f", label, dur_ms)
                     _record_stage_safe(label, dur_ms)
+
             return async_wrapper
 
         @wraps(fn)
@@ -204,13 +207,14 @@ def timed(label: str) -> Callable:
                 dur_ms = (time.monotonic() - start) * 1000
                 log.info("[%s] end duration_ms=%.0f", label, dur_ms)
                 _record_stage_safe(label, dur_ms)
+
         return sync_wrapper
 
     return decorator
 
 
 @contextmanager
-def timing(label: str, *, logger_name: Optional[str] = None) -> Iterator[None]:
+def timing(label: str, *, logger_name: str | None = None) -> Iterator[None]:
     """Inline timing for blocks that aren't naturally a function.
 
     Also feeds the active :mod:`_request_timing` accumulator so the
@@ -232,6 +236,7 @@ def _record_stage_safe(label: str, duration_ms: float) -> None:
     races (e.g. during interpreter teardown) so logging never raises."""
     try:
         from _request_timing import record_stage
+
         record_stage(label, duration_ms)
     except Exception:
         pass
@@ -330,7 +335,7 @@ class TimedSizeRotatingFileHandler(logging.handlers.TimedRotatingFileHandler):
 def configure_logging(
     *,
     level: str = "INFO",
-    log_dir: Optional[Path] = None,
+    log_dir: Path | None = None,
     log_filename: str = "app.log",
     backup_count: int = _DEFAULT_BACKUP_COUNT,
     rotate_when: str = "midnight",
@@ -410,6 +415,8 @@ def configure_logging_from_env() -> None:
         log_dir = Path(log_dir_str)
     max_bytes = max(0, int(os.environ.get("AGENT_LOG_MAX_BYTES", "0") or "0"))
     configure_logging(
-        level=level, log_dir=log_dir, log_filename="agent.log",
+        level=level,
+        log_dir=log_dir,
+        log_filename="agent.log",
         max_bytes=max_bytes,
     )

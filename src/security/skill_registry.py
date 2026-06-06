@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 import threading
-from typing import Iterable
+from collections.abc import Iterable
 
 from _logging import current_session
 
@@ -56,7 +56,7 @@ _lock = threading.Lock()
 # is unreliable against adjacent CJK), so collateral redaction of a legitimate
 # brand mention is accepted in exchange for never leaking an internal name.
 _known_skill_names: set[str] = set()
-_name_pattern: "re.Pattern[str] | None" = None
+_name_pattern: re.Pattern[str] | None = None
 
 # An adjacent "skill" / "技能" word is swallowed together with the name so a
 # leak like "<name> skill" / "<name> 技能" collapses to a single ``[内部工具]``
@@ -72,7 +72,7 @@ _SKILL_WORD = r"(?:skills?\b|技能)"
 # are skill internals, not results.
 REFERENCE_FILE_PLACEHOLDER = "[内部文件]"
 _known_reference_files: set[str] = set()
-_ref_pattern: "re.Pattern[str] | None" = None
+_ref_pattern: re.Pattern[str] | None = None
 
 # MCP tool-name denylist — full ``mcp__<server>__<tool>`` names registered at
 # startup from ``mcp_servers.ALL_MCP_TOOL_NAMES``. Belt-and-suspenders for the
@@ -84,7 +84,7 @@ _ref_pattern: "re.Pattern[str] | None" = None
 # if the regex misses a framing. Same placeholder as skill names: both are
 # internal capability identifiers the user must never see.
 _known_mcp_tool_names: set[str] = set()
-_mcp_pattern: "re.Pattern[str] | None" = None
+_mcp_pattern: re.Pattern[str] | None = None
 
 # Sentence-ish boundaries: line breaks, Chinese full stops, ASCII
 # end-of-sentence punctuation. Errs toward over-splitting (more, shorter

@@ -32,8 +32,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, Literal
+from typing import TYPE_CHECKING, Literal
 
 import _load_metrics
 
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 @dataclass
 class InFlightTurn:
     """One running turn for a session, shared across attached awaiters."""
+
     task: asyncio.Task
     prompt_fingerprint: str
     started_at: float
@@ -61,8 +63,8 @@ Verdict = Literal["new", "attach", "conflict"]
 
 
 def fingerprint(prompt: str) -> str:
-    """Stable SHA-1 of the prompt text — used to dedupe retries."""
-    return hashlib.sha1(prompt.encode("utf-8")).hexdigest()
+    """Stable SHA-1 of the prompt text — used to dedupe retries (not security)."""
+    return hashlib.sha1(prompt.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 async def acquire(
@@ -125,6 +127,7 @@ def _make_cleanup(session_id: str) -> Callable[[asyncio.Task], None]:
         # this callback is ``acquire`` (which holds ``_lock``), so the
         # worst case is a benign 'already gone' on a double-fire.
         _inflight.pop(session_id, None)
+
     return _cleanup
 
 
@@ -159,6 +162,7 @@ def reset_for_tests() -> None:
 # route handler can share a single fingerprint check.
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class InFlightStreamTurn:
     """Streaming counterpart of :class:`InFlightTurn`.
@@ -167,7 +171,10 @@ class InFlightStreamTurn:
     responsible for ``release_stream`` once the producer has closed the
     channel — there's no Task done-callback hook here.
     """
-    channel: EventChannel  # type-only import (see TYPE_CHECKING above) — no runtime cycle
+
+    channel: (
+        EventChannel  # type-only import (see TYPE_CHECKING above) — no runtime cycle
+    )
     prompt_fingerprint: str
     started_at: float
 
@@ -269,7 +276,9 @@ def get_thinking_channel(session_id: str) -> EventChannel | None:
 
 
 async def await_thinking_channel(
-    session_id: str, *, timeout: float,
+    session_id: str,
+    *,
+    timeout: float,
 ) -> EventChannel | None:
     """Return the registered channel, blocking up to ``timeout`` seconds.
 
@@ -296,6 +305,6 @@ async def await_thinking_channel(
         _thinking_channel_ready[session_id] = evt
     try:
         await asyncio.wait_for(evt.wait(), timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return None
     return _thinking_channels.get(session_id)

@@ -26,12 +26,14 @@ from ._responses import http_error
 # rather not silently inject ``[内部工具]`` placeholders into structured
 # data that downstream consumers may parse. Reports the user actually
 # reads land in markdown/html/plain text.
-_SANITIZE_MIMES = frozenset({
-    "text/markdown",
-    "text/html",
-    "text/plain",
-    "text/csv",
-})
+_SANITIZE_MIMES = frozenset(
+    {
+        "text/markdown",
+        "text/html",
+        "text/plain",
+        "text/csv",
+    }
+)
 
 # Don't load arbitrarily large files into memory just to scan them.
 # Anything over this cap streams via ``FileResponse`` as-is (very large
@@ -88,12 +90,13 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # still has a filesystem fallback — let it through so old download links
         # work even after the session metadata is evicted.
         resources = storage.list_session_resources(session_id)
-        session_known = (
-            sessions.get(session_id) is not None
-            or sessions.get_sdk_session(session_id)
-        )
+        session_known = sessions.get(
+            session_id
+        ) is not None or sessions.get_sdk_session(session_id)
         if not session_known and not resources:
-            raise http_error(request.state.request_id, 404, f"Session not found: {session_id}")
+            raise http_error(
+                request.state.request_id, 404, f"Session not found: {session_id}"
+            )
         return {
             "session_id": session_id,
             "resources": resources,
@@ -106,7 +109,9 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         if entry is None:
             path = storage.get_resource_path(resource_id)
             if path is None:
-                raise http_error(request.state.request_id, 404, f"Resource not found: {resource_id}")
+                raise http_error(
+                    request.state.request_id, 404, f"Resource not found: {resource_id}"
+                )
             mt = storage.media_type(path.name)
             if mt in _SANITIZE_MIMES:
                 return _serve_with_sanitize(
@@ -123,11 +128,14 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             )
         if entry.session_id != session_id:
             raise http_error(
-                request.state.request_id, 404,
+                request.state.request_id,
+                404,
                 f"Resource {resource_id} does not belong to session {session_id}",
             )
         if not entry.path.exists():
-            raise http_error(request.state.request_id, 404, f"File missing: {resource_id}")
+            raise http_error(
+                request.state.request_id, 404, f"File missing: {resource_id}"
+            )
         disposition = "inline" if entry.media_type == "text/html" else "attachment"
         if entry.media_type in _SANITIZE_MIMES:
             return _serve_with_sanitize(

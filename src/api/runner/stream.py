@@ -18,23 +18,31 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 from claude_agent_sdk import ClaudeSDKClient
 from claude_agent_sdk._errors import ProcessError
 
+import _load_metrics
 import config
+from _logging import get_logger, set_session
 from config import get_request_timeout
 from security import (
     check_prompt_injection,
     register_skill_content,
 )
 
-from .. import csip
-from .. import sessions
+from .. import csip, sessions
 from . import pool as pool
 from . import workspace as ws
+
+# Facade re-export: ``test_runner_stream.test_classify_terminal_reason_unit_cases``
+# accesses this symbol via ``api.runner.stream._classify_terminal_reason``. The
+# producers themselves don't call it (it's invoked inside _drive_stream_turn),
+# so this import has no other purpose than keeping the public access path stable.
+from .stream_classify import (
+    _classify_terminal_reason as _classify_terminal_reason,  # noqa: F401
+)
 from .stream_drive import (
     _acquire_stream_client,
     _drive_stream_turn,
@@ -44,21 +52,17 @@ from .stream_lifecycle import (
     _finalize_streaming_lifecycle,
     _setup_streaming_lifecycle,
 )
+
+# Facade re-export: ``test_runner_stream`` accesses this via
+# ``runner.stream._publish_resources_mid_turn`` for the mid-turn resources
+# unit tests; producers themselves now route through ``_publish_turn_completion``.
+from .stream_publish import (
+    _publish_resources_mid_turn as _publish_resources_mid_turn,  # noqa: F401
+)
 from .stream_publish import (
     _publish_terminal_error,
     _publish_turn_completion,
 )
-# Facade re-export: ``test_runner_stream`` accesses this via
-# ``runner.stream._publish_resources_mid_turn`` for the mid-turn resources
-# unit tests; producers themselves now route through ``_publish_turn_completion``.
-from .stream_publish import _publish_resources_mid_turn as _publish_resources_mid_turn  # noqa: F401
-# Facade re-export: ``test_runner_stream.test_classify_terminal_reason_unit_cases``
-# accesses this symbol via ``api.runner.stream._classify_terminal_reason``. The
-# producers themselves don't call it (it's invoked inside _drive_stream_turn),
-# so this import has no other purpose than keeping the public access path stable.
-from .stream_classify import _classify_terminal_reason as _classify_terminal_reason  # noqa: F401
-import _load_metrics
-from _logging import get_logger, set_session
 
 logger = get_logger("api.runner")
 
@@ -66,6 +70,7 @@ logger = get_logger("api.runner")
 # ---------------------------------------------------------------------------
 # Producer entry points
 # ---------------------------------------------------------------------------
+
 
 async def _stream_producer(
     *,
@@ -95,7 +100,7 @@ async def _stream_producer(
     # terminal state is written in ``_finalize_streaming_lifecycle``.
     await sessions.set_turn_status(session_id, sessions.TurnStatus.RUNNING)
     used_pool = False
-    client: Optional[ClaudeSDKClient] = None
+    client: ClaudeSDKClient | None = None
     done_flag = False  # captured in outer finally for session-level emit
     # ``[stream-close]`` reason — answers "did the frontend's thinking
     # state turn off because the turn completed, the user interrupted,
@@ -133,17 +138,22 @@ async def _stream_producer(
         model_for_summary = meta.get("model") or "-"
         logger.info(
             "[upstream-resolved] upstream=%s model=%s",
-            upstream_for_summary, model_for_summary,
+            upstream_for_summary,
+            model_for_summary,
         )
         skill_name = meta.get("skill_name") or ""
-        _load_metrics.bind_session(session_id, skill_name, project_name=project_name or "-")
+        _load_metrics.bind_session(
+            session_id, skill_name, project_name=project_name or "-"
+        )
         from _logging import set_project, set_skill, set_upstream
+
         set_skill(skill_name)
         set_project(project_name or "-")
         set_upstream(upstream_for_summary)
         catalog = csip.load_catalog(skill_name, workspace)
         register_skill_content(
-            session_id, csip.read_skill_raw(skill_name, workspace),
+            session_id,
+            csip.read_skill_raw(skill_name, workspace),
         )
         timeout = get_request_timeout(project_name)
 
@@ -185,7 +195,8 @@ async def _stream_producer(
             logger.warning(
                 "[stream-fallback] session=%s orphan sdk_session_id=%s — "
                 "retrying without resume",
-                session_id, sdk_session_id,
+                session_id,
+                sdk_session_id,
             )
             # Pooled client (if any) is also bound to the dead conversation —
             # evict + disconnect so the retry starts cold. Fresh clients from
@@ -208,8 +219,13 @@ async def _stream_producer(
             client, used_pool, drive_result = await _attempt(options)
 
         (
-            done_flag, accumulated_text, _state,
-            _duration_ms, _cost_usd, sdk_returned, terminal_reason,
+            done_flag,
+            accumulated_text,
+            _state,
+            _duration_ms,
+            _cost_usd,
+            sdk_returned,
+            terminal_reason,
         ) = drive_result
 
         # Rebind sdk_session_id if it changed. Under normal resume this is
@@ -219,10 +235,13 @@ async def _stream_producer(
         if sdk_returned and sdk_returned != sdk_session_id:
             await sessions.bind_sdk_session(session_id, sdk_returned)
 
-        await sessions.update(session_id, {
-            "last_active_at": datetime.now(timezone.utc),
-            "status": "completed" if done_flag else "active",
-        })
+        await sessions.update(
+            session_id,
+            {
+                "last_active_at": datetime.now(UTC),
+                "status": "completed" if done_flag else "active",
+            },
+        )
 
         await _publish_turn_completion(
             session_id=session_id,
@@ -246,8 +265,11 @@ async def _stream_producer(
             pool.touch(session_id)
     except (Exception, asyncio.CancelledError) as exc:
         is_cancel, _code, _msg = await _publish_terminal_error(
-            exc=exc, session_id=session_id, log_tag="stream-chat-start",
-            main_channel=main_channel, thinking_channel=thinking_channel,
+            exc=exc,
+            session_id=session_id,
+            log_tag="stream-chat-start",
+            main_channel=main_channel,
+            thinking_channel=thinking_channel,
         )
         close_reason = "interrupted" if is_cancel else "errored"
         # If a fresh (non-pooled) client was created, disconnect it; pooled
@@ -282,18 +304,21 @@ async def _run_skill_stream_producer(
     lang: str,
     main_channel,
     thinking_channel,
-    upstream: Optional[str] = None,
+    upstream: str | None = None,
 ) -> None:
     """Streaming counterpart of :func:`runner_batch.run_skill`."""
     set_session(session_id)
     _load_metrics.bind_session(session_id, skill_name, project_name=project_name or "-")
     from _logging import set_project, set_skill, set_upstream
+
     set_skill(skill_name)
     set_project(project_name or "-")
     set_upstream(upstream or "-")
     logger.info(
         "[stream-skill-start] skill=%s project=%s topic_len=%d",
-        skill_name, project_name, len(topic),
+        skill_name,
+        project_name,
+        len(topic),
     )
     # Shared lifecycle: thinking-channel registration + heartbeat/watchdog
     # tasks + request usage/timing accumulators. See ``_stream_producer``
@@ -312,7 +337,7 @@ async def _run_skill_stream_producer(
     # resume anyway, so reconcile correctly errors it rather than resuming.
     await sessions.set_turn_status(session_id, sessions.TurnStatus.RUNNING)
     used_pool = False
-    client: Optional[ClaudeSDKClient] = None
+    client: ClaudeSDKClient | None = None
     done_flag = False
     # See ``_stream_producer`` for the [stream-close] reason contract.
     close_reason: str = "unknown"
@@ -324,17 +349,23 @@ async def _run_skill_stream_producer(
 
         workspace = ws.provision_workspace(session_id, project_name)
         options = csip.build_options(
-            project_name, cwd_override=str(workspace), session_id=session_id,
+            project_name,
+            cwd_override=str(workspace),
+            session_id=session_id,
             upstream_label=upstream,
         )
         # See ``runner.batch.run_skill`` for the start-time announce rationale.
         model_for_summary = getattr(options, "model", None) or "-"
         logger.info(
             "[upstream-resolved] upstream=%s model=%s",
-            upstream or "-", model_for_summary,
+            upstream or "-",
+            model_for_summary,
         )
         skill_prompt = csip.build_skill_prompt(
-            skill_name, topic, str(workspace), session_id=session_id,
+            skill_name,
+            topic,
+            str(workspace),
+            session_id=session_id,
         )
         catalog = skill_prompt.catalog
         register_skill_content(session_id, skill_prompt.raw_content)
@@ -345,8 +376,13 @@ async def _run_skill_stream_producer(
         try:
             await client.query(skill_prompt.prompt)
             (
-                done_flag, accumulated_text, session_state,
-                _duration_ms, _cost_usd, sdk_returned, terminal_reason,
+                done_flag,
+                accumulated_text,
+                session_state,
+                _duration_ms,
+                _cost_usd,
+                sdk_returned,
+                terminal_reason,
             ) = await _drive_stream_turn(
                 session_id=session_id,
                 client=client,
@@ -368,18 +404,21 @@ async def _run_skill_stream_producer(
                     "[no-sdk-session] returned — chat() will not be resumable"
                 )
 
-            now = datetime.now(timezone.utc)
-            await sessions.upsert(session_id, {
-                "skill_name": skill_name,
-                "project_name": project_name,
-                "model": getattr(options, "model", None),
-                "upstream_label": upstream,
-                "created_at": now,
-                "last_active_at": now,
-                "status": "completed" if done_flag else "active",
-                "session_state": session_state,
-                "workspace_dir": str(workspace),
-            })
+            now = datetime.now(UTC)
+            await sessions.upsert(
+                session_id,
+                {
+                    "skill_name": skill_name,
+                    "project_name": project_name,
+                    "model": getattr(options, "model", None),
+                    "upstream_label": upstream,
+                    "created_at": now,
+                    "last_active_at": now,
+                    "status": "completed" if done_flag else "active",
+                    "session_state": session_state,
+                    "workspace_dir": str(workspace),
+                },
+            )
 
             await _publish_turn_completion(
                 session_id=session_id,
@@ -403,8 +442,11 @@ async def _run_skill_stream_producer(
             pool.unmark_in_use(session_id)
     except (Exception, asyncio.CancelledError) as exc:
         is_cancel, _code, _msg = await _publish_terminal_error(
-            exc=exc, session_id=session_id, log_tag="stream-skill-start",
-            main_channel=main_channel, thinking_channel=thinking_channel,
+            exc=exc,
+            session_id=session_id,
+            log_tag="stream-skill-start",
+            main_channel=main_channel,
+            thinking_channel=thinking_channel,
         )
         close_reason = "interrupted" if is_cancel else "errored"
         if client is not None and not used_pool:

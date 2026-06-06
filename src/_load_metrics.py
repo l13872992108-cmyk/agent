@@ -36,8 +36,8 @@ no-op-safe dict/int bump, callable from any module without try/except.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from typing import Iterable, Iterator
 
 UNKNOWN_SKILL = "unknown"
 
@@ -97,15 +97,20 @@ def project_for(session_id: str) -> str:
 #   prose_also   — turns where tool_use won AND a prose marker was also emitted
 
 _AGGREGATOR_KEYS: tuple[str, ...] = (
-    "turns", "source_tool_use", "source_prose", "source_none",
-    "retries", "bvio", "prose_also",
+    "turns",
+    "source_tool_use",
+    "source_prose",
+    "source_none",
+    "retries",
+    "bvio",
+    "prose_also",
 )
 
 _session_aggregator: dict[str, dict[str, int]] = {}
 
 
 def _zero_aggregator() -> dict[str, int]:
-    return {k: 0 for k in _AGGREGATOR_KEYS}
+    return dict.fromkeys(_AGGREGATOR_KEYS, 0)
 
 
 def bump_turn(session_id: str, *, source: str, retry: bool, prose_also: bool) -> int:
@@ -117,7 +122,9 @@ def bump_turn(session_id: str, *, source: str, retry: bool, prose_also: bool) ->
         return 0
     agg = _session_aggregator.setdefault(session_id, _zero_aggregator())
     agg["turns"] += 1
-    key = "source_" + source if source in ("tool_use", "prose", "none") else "source_none"
+    key = (
+        "source_" + source if source in ("tool_use", "prose", "none") else "source_none"
+    )
     agg[key] += 1
     if retry:
         agg["retries"] += 1
@@ -273,6 +280,7 @@ def record_request_done(skill_name: str) -> None:
 # Snapshot
 # ---------------------------------------------------------------------------
 
+
 def _tally_by_skill(session_ids: Iterable[str]) -> dict[str, int]:
     out: dict[str, int] = {}
     for sid in session_ids:
@@ -311,10 +319,23 @@ def build_and_log_snapshot(
         "kb=%d kb_peak=%d search=%d search_peak=%d "
         "req_done=%d kb_done=%d search_done=%d",
         window_s,
-        http_current, http_cap, _http_peak, _rej429, _rej409,
-        pool_size, pool_in_use, _cli_peak, len(turn_sessions), len(stream_sessions),
-        kb_global, _kb_peak, search_global, _search_peak,
-        sum(_req_done.values()), sum(_kb_done.values()), sum(_search_done.values()),
+        http_current,
+        http_cap,
+        _http_peak,
+        _rej429,
+        _rej409,
+        pool_size,
+        pool_in_use,
+        _cli_peak,
+        len(turn_sessions),
+        len(stream_sessions),
+        kb_global,
+        _kb_peak,
+        search_global,
+        _search_peak,
+        sum(_req_done.values()),
+        sum(_kb_done.values()),
+        sum(_search_done.values()),
     )
 
     # Per-skill breakdown. Union every skill that shows any activity this
@@ -324,18 +345,28 @@ def build_and_log_snapshot(
     turns_by = _tally_by_skill(turn_sessions)
     streams_by = _tally_by_skill(stream_sessions)
     skills = (
-        set(cli_by) | set(turns_by) | set(streams_by)
-        | set(_kb_current) | set(_search_current)
-        | set(_req_done) | set(_kb_done) | set(_search_done)
+        set(cli_by)
+        | set(turns_by)
+        | set(streams_by)
+        | set(_kb_current)
+        | set(_search_current)
+        | set(_req_done)
+        | set(_kb_done)
+        | set(_search_done)
     )
     for skill in sorted(skills):
         logger.info(
             "[load-snapshot-skill] skill=%s turns=%d streams=%d cli=%d kb=%d search=%d "
             "req_done=%d kb_done=%d search_done=%d",
             skill,
-            turns_by.get(skill, 0), streams_by.get(skill, 0), cli_by.get(skill, 0),
-            _kb_current.get(skill, 0), _search_current.get(skill, 0),
-            _req_done.get(skill, 0), _kb_done.get(skill, 0), _search_done.get(skill, 0),
+            turns_by.get(skill, 0),
+            streams_by.get(skill, 0),
+            cli_by.get(skill, 0),
+            _kb_current.get(skill, 0),
+            _search_current.get(skill, 0),
+            _req_done.get(skill, 0),
+            _kb_done.get(skill, 0),
+            _search_done.get(skill, 0),
         )
 
     _reset_window(http_current=http_current, pool_size=pool_size)

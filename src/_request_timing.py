@@ -27,10 +27,11 @@ Outside an explicit scope (ad-hoc scripts, unit tests) every
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from typing import Any
 
 
 @dataclass
@@ -86,8 +87,9 @@ def _fmt_extra(v: Any) -> str:
     return str(v)
 
 
-_current: ContextVar["RequestTiming | None"] = ContextVar(
-    "request_timing", default=None,
+_current: ContextVar[RequestTiming | None] = ContextVar(
+    "request_timing",
+    default=None,
 )
 
 
@@ -98,7 +100,7 @@ def start(entrypoint: str) -> RequestTiming:
     return rt
 
 
-def current() -> "RequestTiming | None":
+def current() -> RequestTiming | None:
     return _current.get()
 
 
@@ -152,7 +154,8 @@ def finalize(logger: Any) -> None:
 
 @contextmanager
 def request_timing_scope(
-    entrypoint: str, logger: Any,
+    entrypoint: str,
+    logger: Any,
 ) -> Iterator[RequestTiming]:
     """Scope start/finalize as one ``with`` block.
 

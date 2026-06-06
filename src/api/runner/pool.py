@@ -25,13 +25,12 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Optional
 
 from claude_agent_sdk import ClaudeSDKClient
 
 import _load_metrics
-from security import unregister_skill_content
 from _logging import get_logger
+from security import unregister_skill_content
 
 logger = get_logger(__name__)
 
@@ -52,20 +51,18 @@ _POOL_TTL_SECONDS = int(os.getenv("CLIENT_POOL_TTL_SECONDS", "300"))
 _POOL_MAX_SIZE = int(os.getenv("CLIENT_POOL_MAX_SIZE", "100"))
 
 
-def get_cached(session_id: str) -> Optional[ClaudeSDKClient]:
+def get_cached(session_id: str) -> ClaudeSDKClient | None:
     return _pool.get(session_id)
 
 
-def _lru_idle_session() -> Optional[str]:
+def _lru_idle_session() -> str | None:
     """Return the oldest cached session that is NOT mid-turn (``_in_use``).
 
     Returns ``None`` when every cached client is in_use — caller decides
     whether to skip caching (preferred: pool is best-effort) rather than
     kill someone else's live turn.
     """
-    candidates = [
-        (t, sid) for sid, t in _pool_last_use.items() if sid not in _in_use
-    ]
+    candidates = [(t, sid) for sid, t in _pool_last_use.items() if sid not in _in_use]
     if not candidates:
         return None
     candidates.sort()
@@ -103,11 +100,13 @@ async def cache_client(session_id: str, client: ClaudeSDKClient) -> bool:
             except Exception as exc:
                 logger.warning(
                     "[pool-cap] disconnect failed for session=%s: %s",
-                    victim_sid, exc,
+                    victim_sid,
+                    exc,
                 )
         logger.info(
             "[pool-cap] LRU evict session=%s to admit session=%s",
-            victim_sid, session_id,
+            victim_sid,
+            session_id,
         )
     _pool[session_id] = client
     _pool_last_use[session_id] = time.monotonic()
@@ -122,7 +121,7 @@ def touch(session_id: str) -> None:
     _pool_last_use[session_id] = time.monotonic()
 
 
-def evict(session_id: str) -> Optional[ClaudeSDKClient]:
+def evict(session_id: str) -> ClaudeSDKClient | None:
     """Remove ``session_id`` from the pool and return the client (caller
     decides whether to disconnect)."""
     client = _pool.pop(session_id, None)
@@ -155,8 +154,7 @@ async def evict_idle_clients() -> int:
     """
     cutoff = time.monotonic() - _POOL_TTL_SECONDS
     stale = [
-        sid for sid, t in _pool_last_use.items()
-        if t < cutoff and sid not in _in_use
+        sid for sid, t in _pool_last_use.items() if t < cutoff and sid not in _in_use
     ]
     for sid in stale:
         client = _pool.pop(sid, None)
@@ -197,7 +195,9 @@ async def shutdown_pool() -> None:
         try:
             await client.disconnect()
         except Exception as exc:
-            logger.warning("[pool] shutdown disconnect failed for session=%s: %s", sid, exc)
+            logger.warning(
+                "[pool] shutdown disconnect failed for session=%s: %s", sid, exc
+            )
     if sessions_to_close:
         logger.info("[pool] shutdown: closed %d client(s)", len(sessions_to_close))
 
