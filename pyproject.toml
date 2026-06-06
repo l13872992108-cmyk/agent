@@ -91,4 +91,6 @@ relative_files = true
 
 [tool.coverage.report]
 show_missing = true
+# 覆盖率门槛：低于此值 pre-commit/CI 失败，防止覆盖率回退。实测 ~84%，锁 80 留余量。
+fail_under = 80
 
