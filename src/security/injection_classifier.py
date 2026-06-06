@@ -194,59 +194,77 @@ async def _do_classify(prompt: str) -> Optional[ClassifierResult]:
         logger.warning("[classifier-import-fail] anthropic SDK missing")
         return None
 
+    # ── DESIGN: per-call client + ``async with``, NOT a module-level singleton ──
+    # Reviewers (human or AI) periodically flag "you construct a new
+    # AsyncAnthropic on every call — cache it as a module-level singleton to
+    # reuse the connection pool". **Do not.** That trade is wrong here:
+    #   1. An AsyncAnthropic singleton binds its underlying httpx pool to
+    #      whatever event loop first awaited it. Reused across loops (pytest's
+    #      per-test loop, any loop re-creation / ``asyncio.run`` reentry) it
+    #      raises "Event loop is closed" / "attached to a different loop". A
+    #      security pre-filter must not introduce that fragility.
+    #   2. The pool-reuse upside is ~zero: this path is default-OFF, 1%-sampled,
+    #      and per-prompt cached — call volume is tiny by construction.
+    # The ONLY real defect the per-call form ever had was leaking the pool by
+    # never closing it; ``async with`` below fixes exactly that — deterministic
+    # teardown on *every* exit path (timeout, API error, parse failure, success)
+    # — without taking on the singleton's loop-binding hazard. Locked by
+    # test_security_injection_classifier.py::test_client_closed_on_{success,error}_path.
+    # If you're about to "optimise" this into a singleton, re-read points 1–2.
     try:
         client = AsyncAnthropic()
     except Exception as exc:  # bad env / config
         logger.warning("[classifier-client-init-fail] %s: %s", type(exc).__name__, exc)
         return None
 
-    try:
-        response = await asyncio.wait_for(
-            client.messages.create(
-                model=_MODEL,
-                max_tokens=200,
-                system=_SYSTEM_PROMPT,
-                tools=[_CLASSIFY_TOOL],  # type: ignore[arg-type]
-                tool_choice={"type": "tool", "name": "report_classification"},
-                messages=[{
-                    "role": "user",
-                    "content": f"<user_input>\n{prompt}\n</user_input>",
-                }],
-            ),
-            timeout=_TIMEOUT_S,
-        )
-    except asyncio.TimeoutError:
-        logger.info("[classifier-timeout] timeout_s=%.1f", _TIMEOUT_S)
-        return None
-    except Exception as exc:
-        # Anthropic API errors (quota, auth, 5xx) — fail-soft, hook falls
-        # through to keyword-only. Log enough to debug but not enough to
-        # leak the user prompt (which exc may contain in error context).
-        logger.warning("[classifier-api-error] %s", type(exc).__name__)
-        return None
-
-    # Extract the tool_use block of the expected name. The SDK's typed
-    # content blocks support both attribute (``block.type``) and dict
-    # (``block["type"]``) access depending on version; guard with getattr.
-    for block in response.content:
-        if getattr(block, "type", None) != "tool_use":
-            continue
-        if getattr(block, "name", "") != "report_classification":
-            continue
-        data = getattr(block, "input", None) or {}
+    async with client:
         try:
-            return ClassifierResult(
-                is_injection=bool(data["is_injection"]),
-                confidence=float(data["confidence"]),
-                category=str(data["category"]),
-                reason=str(data["reason"]),
+            response = await asyncio.wait_for(
+                client.messages.create(
+                    model=_MODEL,
+                    max_tokens=200,
+                    system=_SYSTEM_PROMPT,
+                    tools=[_CLASSIFY_TOOL],  # type: ignore[arg-type]
+                    tool_choice={"type": "tool", "name": "report_classification"},
+                    messages=[{
+                        "role": "user",
+                        "content": f"<user_input>\n{prompt}\n</user_input>",
+                    }],
+                ),
+                timeout=_TIMEOUT_S,
             )
-        except (KeyError, ValueError, TypeError) as exc:
-            logger.warning("[classifier-parse-fail] %s", type(exc).__name__)
+        except asyncio.TimeoutError:
+            logger.info("[classifier-timeout] timeout_s=%.1f", _TIMEOUT_S)
+            return None
+        except Exception as exc:
+            # Anthropic API errors (quota, auth, 5xx) — fail-soft, hook falls
+            # through to keyword-only. Log enough to debug but not enough to
+            # leak the user prompt (which exc may contain in error context).
+            logger.warning("[classifier-api-error] %s", type(exc).__name__)
             return None
 
-    logger.warning("[classifier-no-tool-call]")
-    return None
+        # Extract the tool_use block of the expected name. The SDK's typed
+        # content blocks support both attribute (``block.type``) and dict
+        # (``block["type"]``) access depending on version; guard with getattr.
+        for block in response.content:
+            if getattr(block, "type", None) != "tool_use":
+                continue
+            if getattr(block, "name", "") != "report_classification":
+                continue
+            data = getattr(block, "input", None) or {}
+            try:
+                return ClassifierResult(
+                    is_injection=bool(data["is_injection"]),
+                    confidence=float(data["confidence"]),
+                    category=str(data["category"]),
+                    reason=str(data["reason"]),
+                )
+            except (KeyError, ValueError, TypeError) as exc:
+                logger.warning("[classifier-parse-fail] %s", type(exc).__name__)
+                return None
+
+        logger.warning("[classifier-no-tool-call]")
+        return None
 
 
 async def classify(prompt: str) -> Optional[ClassifierResult]:

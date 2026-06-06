@@ -118,6 +118,20 @@ def test_sanitize_redacts_internal_relative_paths(text, leak):
     assert "[结果文件]" in out
 
 
+@pytest.mark.parametrize("text,leak", [
+    # CJK flush against both ends — the dominant leak shape on a Chinese-
+    # replying platform. Regression for the ``\w`` lookbehind / trailing
+    # ``\b`` CJK blind spot (same Unicode-aware lesson as _MCP_TOOL_NAME_RE).
+    ("详见src/api/app.py的实现", "src/api/app.py"),
+    ("参考docs/92.security.md就够了", "docs/92.security.md"),
+    ("代码在src/security/sanitize.py里", "src/security/sanitize.py"),
+])
+def test_sanitize_redacts_relpath_flush_against_cjk(text, leak):
+    out = sanitize_text(text)
+    assert leak not in out
+    assert "[结果文件]" in out
+
+
 def test_sanitize_redacts_bare_skill_md_reference():
     """Bare ``SKILL.md`` (no directory) is the canonical manifest filename —
     any mention betrays internal structure."""

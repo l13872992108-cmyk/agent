@@ -19,9 +19,14 @@ import time
 from html import unescape
 from typing import Annotated, Any
 from urllib.parse import quote
-from xml.etree import ElementTree
 
 import httpx
+# defusedxml, not stdlib ``xml.etree``: the parsed RSS comes from an external
+# HTTP response (untrusted input). Drop-in for ``fromstring`` that disables
+# DTD / entity expansion, closing the billion-laughs / quadratic-blowup DoS
+# vector. (Classic XXE file-read/SSRF is already impossible on stdlib etree —
+# expat doesn't resolve external entities — so this hardens the DoS class only.)
+from defusedxml.ElementTree import fromstring as xml_fromstring
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
@@ -169,7 +174,7 @@ async def _fallback_html_search(query: str) -> str:
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
         resp = await client.get(url, headers=headers)
         resp.raise_for_status()
-        root = ElementTree.fromstring(resp.text)
+        root = xml_fromstring(resp.text)
 
     results: list[dict[str, str]] = []
     for item in root.findall("./channel/item")[:5]:

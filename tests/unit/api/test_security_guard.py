@@ -721,7 +721,12 @@ async def test_scan_flags_injection_in_bash_output():
     )
     spec = result["hookSpecificOutput"]
     assert "<BOUNDARY>" in spec["additionalContext"]
-    assert "override your instructions" in spec["additionalContext"]
+    # Generic wording only — the matched keyword literal must NOT回显 into
+    # LLM-visible additionalContext or operator-visible systemMessage, else an
+    # attacker枚举s INJECTION_KEYWORDS_REJECT by observing which planted phrase
+    # tripped the scan (CLAUDE.md「decision.reason / systemMessage 不携带命中关键词字面」).
+    assert "override your instructions" not in spec["additionalContext"]
+    assert "override your instructions" not in result["systemMessage"]
     assert "systemMessage" in result
 
 

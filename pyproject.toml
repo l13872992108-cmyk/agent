@@ -16,6 +16,12 @@ dependencies = [
     "pyyaml>=6.0",
     "bashlex>=0.18",
     "prometheus-client>=0.20.0",
+    # Hardened XML parser for untrusted external responses (Bing RSS). Disables
+    # DTD / entity expansion → closes the billion-laughs / quadratic-blowup DoS
+    # vector that stdlib xml.etree leaves open. (Classic XXE file-read/SSRF is
+    # already impossible on stdlib etree — expat doesn't resolve external
+    # entities — so this is defense-in-depth against the DoS class only.)
+    "defusedxml>=0.7.1",
 ]
 
 [dependency-groups]

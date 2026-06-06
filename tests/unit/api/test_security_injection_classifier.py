@@ -57,6 +57,16 @@ class _StubMessages:
 class _StubAnthropic:
     def __init__(self, messages: _StubMessages):
         self.messages = messages
+        self.closed = False
+
+    # Mirror the real AsyncAnthropic's async-context-manager protocol so
+    # ``async with client:`` in _do_classify exercises deterministic teardown.
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        self.closed = True
+        return False
 
 
 def _make_response(input_dict: dict) -> _StubResponse:
@@ -120,6 +130,45 @@ async def test_empty_prompt_returns_none(enable_classifier, monkeypatch):
 # ---------------------------------------------------------------------------
 # Successful parse
 # ---------------------------------------------------------------------------
+
+
+def _install_capturing_stub(monkeypatch, messages: _StubMessages) -> list:
+    """Like _install_stub but records every client instance constructed, so a
+    test can assert each one was closed (httpx pool teardown)."""
+    import anthropic
+
+    created: list = []
+
+    def _factory(*args, **kwargs):
+        stub = _StubAnthropic(messages)
+        created.append(stub)
+        return stub
+
+    monkeypatch.setattr(anthropic, "AsyncAnthropic", _factory)
+    return created
+
+
+@pytest.mark.asyncio
+async def test_client_closed_on_success_path(enable_classifier, monkeypatch):
+    """Regression: the per-call client must be torn down via ``async with`` —
+    no leaked httpx connection pool. Locks the deterministic-teardown invariant."""
+    msgs = _StubMessages(_make_response({
+        "is_injection": False, "confidence": 0.1, "category": "none", "reason": "x",
+    }))
+    created = _install_capturing_stub(monkeypatch, msgs)
+    await ic.classify("some prompt to classify")
+    assert len(created) == 1
+    assert created[0].closed is True
+
+
+@pytest.mark.asyncio
+async def test_client_closed_on_error_path(enable_classifier, monkeypatch):
+    """Teardown must fire even when the API call raises (fail-soft path)."""
+    msgs = _StubMessages(None, raise_exc=RuntimeError("boom"))
+    created = _install_capturing_stub(monkeypatch, msgs)
+    assert (await ic.classify("another prompt entirely")) is None
+    assert len(created) == 1
+    assert created[0].closed is True
 
 
 @pytest.mark.asyncio

@@ -167,12 +167,19 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # external citations like ``papers/2024-xx.md`` in a chat about academic
 # references.
 _INTERNAL_RELPATH_RE = re.compile(
-    # ``(?<![/\w])`` rejects matches preceded by another path char — keeps
-    # URL paths like ``github.com/owner/repo/blob/main/src/api/x.py`` from
-    # being scrubbed. Real internal-path leaks appear at word boundaries
-    # in prose / parentheses / list items, not nested in URLs.
-    r"(?<![/\w])(?:src|docs|tests|scripts|project_sources|skills|datavibe-backend/src"
-    r"|datavibe-frontend/src)/[\w./\-]+\.(?:py|md|ts|tsx|js|jsx|yaml|yml|json|sh|toml)\b"
+    # ``(?<!/)`` rejects matches preceded by a path separator — keeps URL
+    # paths like ``github.com/owner/repo/blob/main/src/api/x.py`` from being
+    # scrubbed. **No ``\w`` in the lookbehind and no trailing ``\b``** — same
+    # lesson as ``_MCP_TOOL_NAME_RE`` above: Python ``re`` is Unicode-aware,
+    # so CJK counts as a word char; a ``\w`` lookbehind or ``\b`` flush against
+    # Chinese prose (``详见src/api/app.py的实现``) finds no boundary and the
+    # whole match is silently skipped. This platform replies in Chinese, so
+    # prose-hugging a path is the *dominant* leak shape, not an edge case. The
+    # first segment is still anchored to known top-level dirs, so dropping the
+    # word-char guards only ever over-redacts a word-prefixed lookalike
+    # (``mysrc/api/app.py``) — the safe direction for a redactor.
+    r"(?<!/)(?:src|docs|tests|scripts|project_sources|skills|datavibe-backend/src"
+    r"|datavibe-frontend/src)/[\w./\-]+\.(?:py|md|ts|tsx|js|jsx|yaml|yml|json|sh|toml)"
 )
 # ``SKILL.md`` as a bare filename (no preceding path) — singled out because
 # it's the manifest, not just any source file. ``_INTERNAL_RELPATH_RE``
