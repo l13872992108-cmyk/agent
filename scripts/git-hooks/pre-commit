@@ -21,6 +21,9 @@ uv run ruff check src
 echo "[pre-commit] Format check (ruff)..."
 uv run ruff format --check src
 
+echo "[pre-commit] Dependency vulnerability scan (pip-audit)..."
+uv run pip-audit
+
 echo "[pre-commit] Type-checking src/..."
 uv run pyright src/
 

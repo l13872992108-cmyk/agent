@@ -35,6 +35,9 @@ jobs:
       - name: Format check (ruff)
         run: uv run ruff format --check src
 
+      - name: Dependency vulnerability scan (pip-audit)
+        run: uv run pip-audit
+
       - name: Type check (src)
         # Gate source type-correctness. Scoped to src/ via pyproject
         # `[tool.pyright] include` — tests are excluded (mocks/stubs are

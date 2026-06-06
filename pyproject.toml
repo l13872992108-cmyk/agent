@@ -22,6 +22,9 @@ dependencies = [
     # already impossible on stdlib etree — expat doesn't resolve external
     # entities — so this is defense-in-depth against the DoS class only.)
     "defusedxml>=0.7.1",
+    # 安全下限：以下为传递依赖，pip-audit 报出漏洞后钉到修复版本。
+    "pyjwt>=2.13.0",     # 修 PYSEC-2026-175/177/178/179（2.12.1 有漏洞）
+    "starlette>=1.0.1",  # 修 PYSEC-2026-161（1.0.0 有漏洞）
 ]
 
 [dependency-groups]
@@ -30,6 +33,7 @@ dev = [
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
     "pip-audit>=2.7",
+    "pip>=26.1.2",   # 钉安全版 pip：让 pip-audit 审 venv 时环境自带的 pip 也无漏洞（PYSEC-2026-196）
     "ruff>=0.9",
     # Hermetic type-checker for CI (`uv run pyright`). The PyPI package
     # bundles its own node runtime, so CI doesn't need a separate npm install.
