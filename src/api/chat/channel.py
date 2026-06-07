@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 
-class ChannelClosed(Exception):
+class ChannelClosedError(Exception):
     """Raised when ``subscribe()`` is called after ``close()``."""
 
 
@@ -34,7 +34,7 @@ class EventChannel:
 
     async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
         if self._closed:
-            raise ChannelClosed()
+            raise ChannelClosedError()
         q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self._subscribers.append(q)
         # Drain backlog into the new subscriber's queue first.

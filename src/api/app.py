@@ -31,15 +31,15 @@ if str(_SRC) not in sys.path:
 
 load_dotenv(_SRC.parent / ".env")
 
-import _load_metrics  # noqa: E402
-from _logging import configure_logging_from_env, get_logger  # noqa: E402
-from security import init_audit_logging  # noqa: E402  (after sys.path setup)
+import _load_metrics
+from _logging import configure_logging_from_env, get_logger
+from security import init_audit_logging
 
 from . import (
-    inflight,  # noqa: E402
-    sessions,  # noqa: E402
+    inflight,
+    sessions,
 )
-from .middleware import (  # noqa: E402
+from .middleware import (
     API_GLOBAL_CONCURRENCY,
     API_MAX_BODY_BYTES,
     BodySizeLimitMiddleware,
@@ -47,8 +47,8 @@ from .middleware import (  # noqa: E402
     RequestIDMiddleware,
     inflight_count,
 )
-from .routes import register_routes  # noqa: E402
-from .storage.cleanup import cleanup_expired_results  # noqa: E402
+from .routes import register_routes
+from .storage.cleanup import cleanup_expired_results
 
 log = get_logger("api.app")
 

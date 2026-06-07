@@ -41,7 +41,7 @@ from . import workspace as ws
 # producers themselves don't call it (it's invoked inside _drive_stream_turn),
 # so this import has no other purpose than keeping the public access path stable.
 from .stream_classify import (
-    _classify_terminal_reason as _classify_terminal_reason,  # noqa: F401
+    _classify_terminal_reason as _classify_terminal_reason,
 )
 from .stream_drive import (
     _acquire_stream_client,
@@ -57,7 +57,7 @@ from .stream_lifecycle import (
 # ``runner.stream._publish_resources_mid_turn`` for the mid-turn resources
 # unit tests; producers themselves now route through ``_publish_turn_completion``.
 from .stream_publish import (
-    _publish_resources_mid_turn as _publish_resources_mid_turn,  # noqa: F401
+    _publish_resources_mid_turn as _publish_resources_mid_turn,
 )
 from .stream_publish import (
     _publish_terminal_error,

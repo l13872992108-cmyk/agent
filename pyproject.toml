@@ -66,18 +66,54 @@ extraPaths = ["src", "."]
 # to src/config.py.
 venvPath = "."
 venv = ".venv"
+# 全库基线为 standard（CI 当前 0 错）。strict 棘轮：下列模块已能干净通过
+# typeCheckingMode=strict，单独列入 strict 受 CI 强制——对这些文件的任何改动
+# （及理想情况下新模块）必须保持 strict-clean。全量 strict 实测 1598 错，大头
+# 是无类型标注的 claude-agent-sdk 边界 + 合法处理 untrusted JSON 的 Any，不做
+# 一次性切换（溯源见 docs/91 §16.6）；棘轮只前进：清干净一个模块就加进下表。
+typeCheckingMode = "standard"
+strict = [
+    "src/api/__init__.py",
+    "src/api/_db.py",
+    "src/api/chat/channel.py",
+    "src/api/chat/heartbeat_labels.py",
+    "src/api/chat/sse.py",
+    "src/api/main.py",
+    "src/api/routes/__init__.py",
+    "src/api/sdk_options.py",
+    "src/api/storage/cleanup.py",
+    "src/api/storage/media.py",
+    "src/api/storage/scanner.py",
+    "src/mcp_servers/__init__.py",
+    "src/mcp_servers/csip_state.py",
+    "src/paths.py",
+    "src/security/canary.py",
+    "src/security/constants.py",
+    "src/security/grounding.py",
+    "src/security/streaming_sanitizer.py",
+    "src/security/upstream_errors.py",
+]
 
 [tool.ruff]
 line-length = 88
 target-version = "py312"
 
 [tool.ruff.lint]
-# 首次采纳 ruff：高价值低噪声规则集 + 安全(S，bandit)。S 的 24 条已逐条核查，
-# 误报/有意者以下方 per-file-ignores 或行内 noqa 标注，真问题(sha1 指纹)已就地修复。
-select = ["E", "F", "I", "B", "UP", "C4", "S"]
+# 高价值低噪声规则集 + 安全(S，bandit)。S 的 24 条已逐条核查，误报/有意者以
+# 下方 per-file-ignores 或行内 noqa 标注，真问题(sha1 指纹)已就地修复。
+# N(pep8-naming) / SIM(simplify) / RUF(ruff 专属) 是强类型工程化收紧的一部分。
+select = ["E", "F", "I", "B", "UP", "C4", "S", "N", "SIM", "RUF"]
 ignore = [
-    "E501",   # 行长交给 formatter
-    "S110",   # try-except-pass：均在 async 清理/取消路径，吞异常为有意
+    "E501",    # 行长交给 formatter
+    "S110",    # try-except-pass：均在 async 清理/取消路径，吞异常为有意
+    "SIM105",  # 与 S110 同源：try-except-pass 是有意的 fail-soft 清理写法；且
+               # contextlib.suppress(asyncio.CancelledError, ...) 会吞掉取消信号
+               # （应 re-raise），SIM105 的建议在本项目 async 清理路径上不安全
+    # RUF001/002/003 全角字符歧义：本项目是中文重度代码库，注释/文档串里的全角
+    # 标点（：。，）合法，这三条对中文项目纯噪声。
+    "RUF001",
+    "RUF002",
+    "RUF003",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -86,6 +122,8 @@ ignore = [
 "src/api/app.py" = ["E402"]       # 同上：sys.path 注入 + load_dotenv 后再 import
 "src/api/main.py" = ["S104"]      # 服务有意绑 0.0.0.0（容器部署）
 "src/api/routes/**/*" = ["S101"]  # 路由内部不变量断言（前置检查已保证）
+"src/_logging.py" = ["N802"]      # shouldRollover/doRollover 是 stdlib 日志
+                                  # handler 的 override 方法名，必须保持驼峰
 
 [tool.coverage.run]
 source = ["src"]

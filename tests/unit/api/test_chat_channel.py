@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from api.chat.channel import ChannelClosed, EventChannel
+from api.chat.channel import ChannelClosedError, EventChannel
 
 
 async def test_subscriber_receives_published_event():
@@ -42,7 +42,7 @@ async def test_two_subscribers_both_receive_event():
 async def test_subscribe_after_close_raises():
     ch = EventChannel()
     await ch.close()
-    with pytest.raises(ChannelClosed):
+    with pytest.raises(ChannelClosedError):
         await ch.subscribe()
 
 

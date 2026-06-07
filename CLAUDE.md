@@ -83,4 +83,5 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 | 改 `src/` 后同步文档 | [`.claude/code-to-doc-map.md`](.claude/code-to-doc-map.md) — 代码文件 → 文档映射表 + 新增文档归属 + 更新优先级 |
 | 架构分析 / 误判 `_upstream/` 为维护债 | [`docs/91.design-rationale.md §14`](docs/91.design-rationale.md) — 外部 skill 双树 vendoring 设计哲学 |
 | 全项目评估 / 想标"单进程 / 配置在 repo / denylist 脱敏 是缺陷" | [`docs/91.design-rationale.md §16`](docs/91.design-rationale.md) — 2026-05-30 评估纠偏记录（防复读：这些是刻意取舍）；真要做的项见 [`docs/99.future-optimizations.md`](docs/99.future-optimizations.md) |
+| 想标"pyright 不 strict / 该禁 `Any`·`dict[str,Any]` / 该上 Semgrep 是缺陷" | [`docs/91.design-rationale.md §16.6`](docs/91.design-rationale.md) — 强类型工程化：strict 棘轮(19/69) + ruff `N/SIM/RUF`；全量 strict(1598 错)/no-Any 对 untrusted-JSON 边界是错的，刻意不采纳；待排项见 [`docs/99`](docs/99.future-optimizations.md) |
 | Issue 管理 / triage label / 多 context 阅读 | `docs/agents/issue-tracker.md` / `docs/agents/triage-labels.md` / `docs/agents/domain.md`；多 context 仓库导航见仓库根 `CONTEXT-MAP.md` |

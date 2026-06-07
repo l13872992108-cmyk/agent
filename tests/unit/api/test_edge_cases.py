@@ -690,10 +690,10 @@ def test_bash_policy_unknown_executable_denied(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_event_channel_subscribe_after_close_raises():
-    from api.chat.channel import EventChannel, ChannelClosed
+    from api.chat.channel import EventChannel, ChannelClosedError
     ch = EventChannel()
     await ch.close()
-    with pytest.raises(ChannelClosed):
+    with pytest.raises(ChannelClosedError):
         await ch.subscribe()
 
 

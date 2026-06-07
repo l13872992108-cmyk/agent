@@ -33,6 +33,18 @@ from ._responses import http_error
 log = get_logger("api.routes.streams")
 _audit = get_audit_logger()
 
+# Strong references to fire-and-forget SSE producer tasks. CPython's event loop
+# only holds a *weak* reference to tasks created via ``create_task``, so without
+# this set the producer could be garbage-collected mid-stream (RUF006). Tasks
+# self-remove on completion via the done-callback below.
+_producer_tasks: set[asyncio.Task[None]] = set()
+
+
+def _spawn_producer(coro) -> None:
+    task = asyncio.create_task(coro)
+    _producer_tasks.add(task)
+    task.add_done_callback(_producer_tasks.discard)
+
 
 def _flag(name: str) -> bool:
     return os.environ.get(name, "false").lower() in ("true", "1", "yes")
@@ -93,7 +105,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         if verdict == "new":
             thinking_channel = EventChannel(backlog=200)
             inflight.register_thinking_channel(session_id, thinking_channel)
-            asyncio.create_task(
+            _spawn_producer(
                 runner._stream_producer(
                     session_id=session_id,
                     feedback=req.feedback,
@@ -174,7 +186,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # /thinking the moment it receives our ``session_id`` event).
         thinking_channel = EventChannel(backlog=200)
         inflight.register_thinking_channel(session_id, thinking_channel)
-        asyncio.create_task(
+        _spawn_producer(
             runner._run_skill_stream_producer(
                 session_id=session_id,
                 skill_name=skill_name,
