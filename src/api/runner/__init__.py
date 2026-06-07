@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from typing import Optional
 
 from _logging import get_logger, set_session
 
@@ -488,8 +487,3 @@ async def continue_async(*, session_id: str, feedback: str) -> asyncio.Task:
     await sessions.register_task(session_id, task)
     logger.info("[async-chat-queued] feedback_len=%d", len(feedback))
     return task
-
-
-# Silence the "imported but not directly used" warning for ``Optional``;
-# kept around because re-exporting symbols may evolve to need it.
-_ = Optional

@@ -65,7 +65,13 @@ async def _execute_sync(
         raise http_error(request_id, 400, str(exc)) from exc
     except Exception as exc:
         log.exception("[unhandled-exception] sync skill run")
-        raise http_error(request_id, 500, str(exc)) from exc
+        # Never surface raw exception text (SDK ProcessError, upstream provider
+        # quota/billing messages, fs paths, internal module names) to clients.
+        # Log the real cause server-side; return a generic message on the wire
+        # — mirrors the chat endpoint in routes/sessions.py.
+        raise http_error(
+            request_id, 500, "Service temporarily unavailable. Please retry."
+        ) from exc
     return to_skill_response(result)
 
 

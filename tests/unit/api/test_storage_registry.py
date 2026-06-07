@@ -115,6 +115,36 @@ def test_get_resource_path_returns_none_for_unknown_id(tmp_results_dir):
     assert registry.get_resource_path("deadbeef" * 2) is None
 
 
+def test_session_scoped_lookup_rejects_other_session_via_db(tmp_results_dir, tmp_path):
+    """A victim's resource must not resolve when scoped to another session.
+
+    DB-warm path: entry exists, but ``session_id`` mismatch → None.
+    """
+    src = _write(tmp_path / "secret.md")
+    rid = registry.register_file_resource("victim", src)
+    assert rid is not None
+    assert registry.get_resource_path(rid, session_id="victim") is not None
+    assert registry.get_resource_path(rid, session_id="attacker") is None
+
+
+def test_session_scoped_fallback_rejects_other_session(tmp_results_dir, tmp_path):
+    """Filesystem-fallback path: even after a DB wipe, scoping to the wrong
+    session must not scan the victim's dir and re-register the file."""
+    src = _write(tmp_path / "secret.md")
+    rid = registry.register_file_resource("victim", src)
+    assert rid is not None
+
+    from api import _db
+    with _db.connect() as conn:
+        conn.execute("DELETE FROM resources")
+
+    assert registry.get_resource_path(rid, session_id="attacker") is None
+    # And the file was not silently re-registered under the attacker's id.
+    assert registry.get_resource_entry(rid) is None
+    # Scoped to the real owner it still resolves (and re-warms the DB).
+    assert registry.get_resource_path(rid, session_id="victim") is not None
+
+
 # ---------------------------------------------------------------------------
 # Persistence — SQLite-backed
 # ---------------------------------------------------------------------------

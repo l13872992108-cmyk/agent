@@ -107,7 +107,10 @@ def register(app: FastAPI, limiter: Limiter) -> None:
     async def download_resource(request: Request, session_id: str, resource_id: str):
         entry = storage.get_resource_entry(resource_id)
         if entry is None:
-            path = storage.get_resource_path(resource_id)
+            # Scope the filesystem fallback to the URL's session so it can
+            # never resolve another session's deliverable. The DB path below
+            # enforces the same ownership check (entry.session_id mismatch).
+            path = storage.get_resource_path(resource_id, session_id=session_id)
             if path is None:
                 raise http_error(
                     request.state.request_id, 404, f"Resource not found: {resource_id}"

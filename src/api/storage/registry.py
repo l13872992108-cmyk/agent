@@ -258,26 +258,38 @@ def get_resource_entry(resource_id: str) -> ResourceEntry | None:
     return _row_to_entry(row) if row else None
 
 
-def get_resource_path(resource_id: str) -> Path | None:
+def get_resource_path(resource_id: str, session_id: str | None = None) -> Path | None:
     """Resolve ``resource_id`` to a file path.
 
     Two paths tried, in order:
     1. SQLite registry lookup.
-    2. Filesystem fallback: scan each session's deliverables subdir for a
+    2. Filesystem fallback: scan a session's deliverables subdir for a
        file whose hash matches (used after fresh deploy / manual file
        recovery). On hit the entry is rebuilt in the DB so subsequent
        lookups are warm.
+
+    ``session_id`` scopes resolution to a single session — the download
+    route passes it so a caller can never reach another session's file via
+    the fallback (the DB path already enforces ownership; without this the
+    fallback would resolve any session's resource regardless of the URL).
+    Because ``resource_id`` is ``sha256(session_id:filename)``, scoping the
+    scan to ``session_id`` also means a mismatched id simply never matches.
+    When ``None`` (no caller currently), the fallback scans every session.
     """
     entry = get_resource_entry(resource_id)
     if entry is not None and entry.path.exists():
+        if session_id is not None and entry.session_id != session_id:
+            return None
         return entry.path
 
     results = _results_dir()
     if not results.exists():
         return None
-    for session_dir in results.iterdir():
-        if not session_dir.is_dir():
-            continue
+    if session_id is not None:
+        session_dirs = [results / session_id]
+    else:
+        session_dirs = [d for d in results.iterdir() if d.is_dir()]
+    for session_dir in session_dirs:
         deliverables_dir = session_dir / SESSION_RESULTS_SUBDIR
         if not deliverables_dir.is_dir():
             continue
