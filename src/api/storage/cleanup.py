@@ -54,6 +54,24 @@ def _measure_disk_mb(path: Path, timeout_s: float) -> tuple[int, bool]:
     return total // (1024 * 1024), True
 
 
+def touch_session(session_id: str) -> None:
+    """Refresh ``results/<session_id>`` mtime so the TTL janitor measures
+    idle time from last activity, not session creation.
+
+    ``cleanup_expired_results`` stats ``results/<sid>`` (the entry yielded by
+    ``RESULTS_DIR.iterdir()``). Writes deep under ``workspace/`` update that
+    subdir's mtime but not the parent the sweep checks, so an actively-resumed
+    long-lived session would otherwise be reaped on its creation-time clock.
+    Resume paths call this (via ``runner.workspace.ensure_workspace``) to keep
+    the disk TTL aligned with the DB's ``last_active_at``. Best-effort: a
+    missing dir (already reaped, about to be re-provisioned) is a no-op.
+    """
+    try:
+        os.utime(RESULTS_DIR / session_id)
+    except OSError:
+        pass
+
+
 def cleanup_expired_results() -> int:
     """Remove results directories older than RESULTS_TTL_HOURS.
 

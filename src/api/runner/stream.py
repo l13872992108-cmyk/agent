@@ -21,7 +21,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 
 from claude_agent_sdk import ClaudeSDKClient
-from claude_agent_sdk._errors import ProcessError
+from claude_agent_sdk._errors import CLIConnectionError, ProcessError
 
 import _load_metrics
 import config
@@ -122,8 +122,18 @@ async def _stream_producer(
             raise ValueError(
                 f"Session has no SDK resume id (run never produced one): {session_id}"
             )
-        workspace = meta.get("workspace_dir") or str(ws.workspace_for(session_id))
         project_name = meta.get("project_name")
+        # Resume-path guard: re-provision if the TTL janitor reaped the
+        # workspace while the (TTL-less) DB row stayed resumable, and refresh
+        # its mtime so an actively-used session isn't reaped next sweep. Must
+        # run before load_catalog / read_skill_raw below, which read from it.
+        workspace = str(
+            ws.ensure_workspace(
+                session_id,
+                project_name,
+                meta.get("workspace_dir") or str(ws.workspace_for(session_id)),
+            )
+        )
         options = csip.build_options(
             project_name,
             model=meta.get("model"),
@@ -182,6 +192,27 @@ async def _stream_producer(
                 pool.unmark_in_use(session_id)
 
         try:
+            client, used_pool, drive_result = await _attempt(options)
+        except CLIConnectionError as exc:
+            if "Working directory does not exist" not in str(exc):
+                raise
+            # TOCTOU backstop for ``ensure_workspace`` above: the janitor
+            # reaped the workspace in the gap before the SDK ``connect()``.
+            # Re-provision and retry once with ``resume`` intact — the cwd is
+            # restored but the SDK conversation jsonl is separate, so a
+            # concurrently-reaped jsonl would still surface as the orphan
+            # ProcessError below (not double-healed here; that's the rarer
+            # both-reaped case). Evict any pooled client bound to the dead cwd.
+            logger.warning(
+                "[stream-workspace-heal] session=%s cwd vanished mid-connect — "
+                "re-provisioning + retrying",
+                session_id,
+            )
+            evicted = pool.evict(session_id)
+            if evicted is not None:
+                with suppress(Exception):
+                    await evicted.disconnect()
+            ws.ensure_workspace(session_id, project_name, workspace)
             client, used_pool, drive_result = await _attempt(options)
         except ProcessError as exc:
             if not _is_orphan_resume_error(session_id, exc):

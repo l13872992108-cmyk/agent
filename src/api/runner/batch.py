@@ -16,10 +16,12 @@ retry. Bounded to one retry; surviving misses propagate as
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
 from claude_agent_sdk import ClaudeSDKClient
+from claude_agent_sdk._errors import CLIConnectionError
 
 import _load_metrics
 from _logging import get_logger, set_session, timed
@@ -634,8 +636,18 @@ async def chat(*, session_id: str, feedback: str) -> dict:
                 f"Session has no SDK resume id (run never produced one): {session_id}"
             )
 
-        workspace = meta.get("workspace_dir") or str(ws.workspace_for(session_id))
         project_name = meta.get("project_name")
+        # Resume-path guard: re-provision if the TTL janitor reaped the
+        # workspace while the (TTL-less) DB row stayed resumable, and refresh
+        # its mtime so an actively-used session isn't reaped next sweep. Must
+        # run before load_catalog / read_skill_raw below, which read from it.
+        workspace = str(
+            ws.ensure_workspace(
+                session_id,
+                project_name,
+                meta.get("workspace_dir") or str(ws.workspace_for(session_id)),
+            )
+        )
         options = csip.build_options(
             project_name,
             model=meta.get("model"),
@@ -666,13 +678,38 @@ async def chat(*, session_id: str, feedback: str) -> dict:
         # (registry is in-memory). Idempotent for the warm path.
         register_skill_content(session_id, csip.read_skill_raw(skill_name, workspace))
 
-        turn = await _run_turn(
-            options=options,
-            prompt=feedback,
-            catalog=catalog,
-            project_name=project_name,
-            session_id=session_id,
-        )
+        try:
+            turn = await _run_turn(
+                options=options,
+                prompt=feedback,
+                catalog=catalog,
+                project_name=project_name,
+                session_id=session_id,
+            )
+        except CLIConnectionError as exc:
+            if "Working directory does not exist" not in str(exc):
+                raise
+            # TOCTOU backstop for ``ensure_workspace`` above: the janitor
+            # reaped the workspace in the gap before the SDK ``connect()``.
+            # Re-provision, evict any pooled client bound to the dead cwd,
+            # and retry once cold.
+            logger.warning(
+                "[chat-workspace-heal] session=%s cwd vanished mid-connect — "
+                "re-provisioning + retrying",
+                session_id,
+            )
+            evicted = pool.evict(session_id)
+            if evicted is not None:
+                with suppress(Exception):
+                    await evicted.disconnect()
+            ws.ensure_workspace(session_id, project_name, workspace)
+            turn = await _run_turn(
+                options=options,
+                prompt=feedback,
+                catalog=catalog,
+                project_name=project_name,
+                session_id=session_id,
+            )
 
         await sessions.update(
             session_id,

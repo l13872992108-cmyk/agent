@@ -1190,6 +1190,90 @@ def test_provision_workspace_raises_typed_error_for_missing_project(tmp_path, mo
 
 
 # ---------------------------------------------------------------------------
+# ensure_workspace — resume-path guard: re-provision a TTL-reaped workspace
+# + refresh mtime so an active session isn't reaped on its creation clock
+# (CLIConnectionError 'Working directory does not exist', 2026-06-07 incident)
+# ---------------------------------------------------------------------------
+
+
+def test_ensure_workspace_reprovisions_when_reaped(tmp_path, monkeypatch):
+    """When the per-session workspace was reaped by the TTL janitor but the
+    DB row stayed resumable, ``ensure_workspace`` must rebuild it via
+    ``provision_workspace`` rather than hand a non-existent cwd to the SDK."""
+    calls = []
+
+    def _stub_provision(sid, project):
+        calls.append((sid, project))
+        return stub_skill_md(tmp_path / "rebuilt")
+
+    monkeypatch.setattr(runner_workspace, "provision_workspace", _stub_provision)
+
+    gone = tmp_path / "results" / "sid1" / "workspace"  # never created
+    result = runner_workspace.ensure_workspace("sid1", "datavibe", str(gone))
+
+    assert calls == [("sid1", "datavibe")]
+    assert result == tmp_path / "rebuilt"
+
+
+def test_ensure_workspace_touches_mtime_when_present(tmp_path, monkeypatch):
+    """When the workspace still exists, ``ensure_workspace`` must NOT
+    re-provision; it refreshes ``results/<sid>`` mtime so the next janitor
+    sweep measures idle time from this activity, not session creation."""
+
+    def _boom(sid, project):  # pragma: no cover - must not be called
+        raise AssertionError("provision_workspace called for an extant workspace")
+
+    monkeypatch.setattr(runner_workspace, "provision_workspace", _boom)
+
+    touched = []
+    from api.storage import cleanup as results_mod
+
+    monkeypatch.setattr(results_mod, "touch_session", lambda sid: touched.append(sid))
+
+    present = tmp_path / "workspace"
+    present.mkdir()
+    result = runner_workspace.ensure_workspace("sid1", "datavibe", str(present))
+
+    assert result == present
+    assert touched == ["sid1"]
+
+
+def test_ensure_workspace_raises_when_reaped_without_project(tmp_path):
+    """A resumable session with no ``project_name`` can't be rebuilt (unknown
+    copytree source) — fail loud with a named cause rather than connecting
+    the SDK to a missing cwd."""
+    gone = tmp_path / "gone"
+    with pytest.raises(ValueError, match="no project_name"):
+        runner_workspace.ensure_workspace("sid1", None, str(gone))
+
+
+def test_touch_session_updates_mtime(tmp_path, monkeypatch):
+    """``touch_session`` bumps ``results/<sid>`` mtime; deep writes under
+    ``workspace/`` don't bubble up to the parent the sweep stats."""
+    import os
+
+    from api.storage import cleanup as results_mod
+
+    monkeypatch.setattr(results_mod, "RESULTS_DIR", tmp_path)
+    sid_dir = tmp_path / "sid1"
+    sid_dir.mkdir()
+    os.utime(sid_dir, (1_000_000, 1_000_000))  # force a stale mtime
+
+    results_mod.touch_session("sid1")
+
+    assert sid_dir.stat().st_mtime > 1_000_000
+
+
+def test_touch_session_noop_on_missing_dir(tmp_path, monkeypatch):
+    """Best-effort: a already-reaped session dir is a silent no-op (the
+    caller re-provisions next)."""
+    from api.storage import cleanup as results_mod
+
+    monkeypatch.setattr(results_mod, "RESULTS_DIR", tmp_path)
+    results_mod.touch_session("never-existed")  # must not raise
+
+
+# ---------------------------------------------------------------------------
 # per-request upstream threading
 # ---------------------------------------------------------------------------
 

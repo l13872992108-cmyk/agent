@@ -61,6 +61,54 @@ def provision_workspace(session_id: str, project_name: str) -> Path:
     return workspace
 
 
+def ensure_workspace(
+    session_id: str, project_name: str | None, workspace: str | Path | None = None
+) -> Path:
+    """Resume-path guard: re-provision a reaped workspace + refresh its TTL clock.
+
+    First-turn paths (``run_skill`` / ``_stream_skill``) always call
+    :func:`provision_workspace`. Resume paths (``batch.chat`` /
+    ``stream._stream_producer``) historically trusted the DB
+    ``workspace_dir`` to still exist on disk. But the TTL janitor
+    (``storage.cleanup.cleanup_expired_results``) reaps ``results/<sid>/``
+    by directory mtime, independently of DB retention which has no TTL — so
+    a session idle past ``RESULTS_TTL_HOURS`` resumes with a missing cwd and
+    the SDK aborts at ``connect()`` with ``CLIConnectionError`` *before* the
+    orphan-``--resume`` fallback can see it (and ``csip.load_catalog`` /
+    ``read_skill_raw`` fail even earlier, reading from the gone workspace).
+
+    Calling this right after computing the workspace path:
+
+    - **re-provisions** when the directory is gone, restoring SKILL.md +
+      project source so the conversation can continue (intermediate
+      artifacts from the original run are already lost with the directory);
+    - **touches** ``results/<sid>`` mtime otherwise, so the janitor measures
+      idle time from last activity rather than session creation. Deep writes
+      under ``workspace/`` don't bubble mtime up to the ``results/<sid>``
+      dir the sweep stats, so an actively-resumed session would otherwise be
+      reaped on its creation-time clock (DB ``last_active_at`` ←→ disk mtime
+      drift). This is the cheaper half of aligning the two retentions.
+    """
+    ws = Path(workspace) if workspace else workspace_for(session_id)
+    if not ws.exists():
+        if not project_name:
+            # A resumable session with no project can't be rebuilt — the
+            # copytree source is unknown. Fail loud rather than connect the
+            # SDK to a non-existent cwd (same CLIConnectionError, but with a
+            # message that names the real cause).
+            raise ValueError(
+                f"Cannot re-provision reaped workspace for {session_id}: "
+                "session has no project_name"
+            )
+        logger.warning(
+            "[workspace-reprovision] session=%s missing cwd — re-provisioning",
+            session_id,
+        )
+        return provision_workspace(session_id, project_name)
+    results_mod.touch_session(session_id)
+    return ws
+
+
 def workspace_from_options(options) -> Path | None:
     cwd = getattr(options, "cwd", None)
     return Path(cwd) if cwd else None
