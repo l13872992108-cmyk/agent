@@ -17,10 +17,10 @@
 | `src/api/middleware.py` / `src/api/auth.py` | `docs/06.api-integration-guide.md`（§2.4 错误处理、§8 部署边界）、`docs/92.security.md`（§3.1 输入侧） | BodySize / GlobalConcurrency / RequestID / Bearer 中间件变化 |
 | `src/api/models.py` | `docs/06.api-integration-guide.md`（§1.2 响应模型） | 新增/修改字段；字段语义变化 |
 | `src/api/chat/turn.py` / `chat/summary.py` / `chat/stream_events.py` / `chat/marker.py` / `chat/channel.py` | `docs/05.api-runtime-protocol.md`（§3 marker 解析、§5 clean summary、§13 流式 sanitize）、`docs/02.csip-protocol.md`（§4.2 retry 实装） | collect_turn / clean_summary / marker 解析逻辑；流式 sanitize 拓扑；channel fan-out |
-| `src/api/csip.py` | `docs/02.csip-protocol.md`、`docs/05.api-runtime-protocol.md`、`skills/ysinsight-conversation-skill-audit/SKILL.md`（A 节内联 schema + B 节注入层常量） | CSIP 工具注册；状态验证规则；status/gate 枚举；frontmatter schema（`SkillFrontmatter`）；注入层常量（`_MARKER_REFERENCE_HEADER` / `_GATE_REFERENCE_HEADER` / `_COMPLETION_REFERENCE` / `_OUTPUTS_BLOCK_HEADER` / `_NO_GATES_NOTE`）改名 → 同步 audit skill（`tests/unit/api/test_audit_skill_alignment.py` 兜底） |
+| `src/api/csip.py` | `docs/02.csip-protocol.md`、`docs/05.api-runtime-protocol.md` | CSIP 工具注册；状态验证规则；status/gate 枚举；frontmatter schema（`SkillFrontmatter`）；注入层常量（`_MARKER_REFERENCE_HEADER` / `_GATE_REFERENCE_HEADER` / `_COMPLETION_REFERENCE` / `_OUTPUTS_BLOCK_HEADER` / `_NO_GATES_NOTE`）改名 → 同步外部审计员 skill（已迁至 `ysinsight-skills` 仓库 `ysinsight-conversation-skill-audit`，由其 `scripts/check-drift.sh` 跨仓兜底；详见 `docs/04 §5`） |
 | `src/api/sessions.py` / `src/api/_db.py` | `docs/05.api-runtime-protocol.md`（§8 Session 生命周期、§12.2 清理） | session 存储逻辑；TTL 策略；SQLite schema |
 | `src/api/storage/registry.py` / `storage/scanner.py` / `storage/media.py` / `storage/cleanup.py` / `src/api/routes/resources.py` | `docs/05.api-runtime-protocol.md`（§6 资源注册、§12.2 清理策略）、`docs/03.skill-execution-protocol.md`（§7.6 manifest 采集） | manifest 采集 / 格式校验；registry 持久化；media_type 推断；RESULTS_DIR 清理 |
-| `src/config.py` | `docs/03.skill-execution-protocol.md`（§7.1 白名单 / §4.2 模型解析） | 工具白名单变化；MCP server 挂载变化；模型解析优先级变化；注入层常量（`_UNTRUSTED_DATA_ANCHOR` / `_TOOL_DISPATCH_POLICY`）改名 → 同步 `skills/ysinsight-conversation-skill-audit/SKILL.md`（`test_audit_skill_alignment.py` 兜底） |
+| `src/config.py` | `docs/03.skill-execution-protocol.md`（§7.1 白名单 / §4.2 模型解析） | 工具白名单变化；MCP server 挂载变化；模型解析优先级变化；注入层常量（`_UNTRUSTED_DATA_ANCHOR` / `_TOOL_DISPATCH_POLICY`）改名 → 同步外部审计员 skill（已迁至 `ysinsight-skills` 仓库 `ysinsight-conversation-skill-audit`，由其 `scripts/check-drift.sh` 跨仓兜底；详见 `docs/04 §5`） |
 | `src/security/constants.py` | 源码 docstring（路径安全策略不再单独成文） | 路径安全策略变化 |
 | `src/security/guard.py` / `src/security/bash_policy.py` / `src/security/constants.py` / `src/security/sanitize.py` | `docs/03.skill-execution-protocol.md`（§7.1 工具白名单 + §7.2 hook 列表 + §7.3 失败语义） | 新增 hook；可执行白名单/黑名单变化；workspace 校验逻辑变化；sanitize 前缀变化 |
 | `src/security/upstream_errors.py` | `docs/92.security.md`（§3.4 模型输出层）+ `docs/93.logging.md`（`UPSTREAM_ERROR_CLASSIFIED` 行） | squid / 网络层签名集变化；user-safe 文案变化；新增上游错误类别 |
@@ -29,8 +29,6 @@
 | `src/generate_projects.py` | `docs/03.skill-execution-protocol.md`（§3 / §4） | 项目生成逻辑变化；metadata.toml 解析变化 |
 | `project_sources/metadata.toml` | `docs/04.skill-integration-guide.md` | 项目注册变化；extra_prompt 行为变化 |
 | `project_sources/skills/workflow/` | `docs/04.skill-integration-guide.md`、`docs/02.csip-protocol.md` | 新增 skill；stage/gate 结构变化 |
-| `skills/ysinsight-conversation-skill-audit/SKILL.md` | `docs/04.skill-integration-guide.md`（§2 schema + §5 audit 闭环）、`tests/unit/api/test_audit_skill_alignment.py` | 这是 source-coupled 审计员 skill：A 节内联 frontmatter schema、B 节按"模块.常量名"点名注入层。改 `SkillFrontmatter` / 注入层常量 / docs/04 schema 时必须同步本 skill；pin 测试兜底常量改名与模块错位 |
-
 ## 新增文档归属规则
 
 | 新增类型 | 归属位置 |

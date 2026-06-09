@@ -34,8 +34,6 @@ agent-skill-platform/
 ├── projects/                     # 自动生成（不 git 管理）
 │   └── <project-name>/
 │       └── .claude/              # 软链到 project_sources/
-├── skills/                       # 内置 skills（platform 自带）
-│   └── ysinsight-conversation-skill-audit/
 ├── src/
 │   ├── api/                      # FastAPI 服务层
 │   │   ├── app.py                # FastAPI app 工厂（lifespan、中间件、路由装配）

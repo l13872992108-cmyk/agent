@@ -88,6 +88,17 @@ DOC_MAP: list[tuple[list[str], list[str], str, str]] = [
         "若 hook 列表变动，同步检查 _EXPECTED_HOOK_REGISTRY",
     ),
     (
+        # Cross-repo: the migrated audit skill (ysinsight-skills repo) keeps a
+        # local copy of THIS repo's CSIP contract. Editing the schema model,
+        # the authoring-standard doc, or the injection-layer constants must
+        # re-sync that external skill. Doc target is prose (not an in-repo
+        # path) on purpose — the file lives in another repo.
+        ["src/api/csip.py", "src/config.py", "docs/04.skill-integration-guide.md"],
+        ["外部仓库 ysinsight-skills 的 ysinsight-conversation-skill-audit（同步 SKILL.md A 节 + references/csip-contract.md）"],
+        "frontmatter schema / gate.kind 等 CSIP 作者标准；注入层常量改名（csip.py：_MARKER_REFERENCE_HEADER·_GATE_REFERENCE_HEADER·_COMPLETION_REFERENCE·_OUTPUTS_BLOCK_HEADER·_NO_GATES_NOTE；config.py：_UNTRUSTED_DATA_ANCHOR·_TOOL_DISPATCH_POLICY）",
+        "迁出的审计员 skill 复刻了本仓 CSIP 契约：同步其 A 节 + references/csip-contract.md，再在 ysinsight-skills 跑 scripts/check-drift.sh 验证常量未漂移（详见 docs/04 §5）",
+    ),
+    (
         ["src/security/upstream_errors.py"],
         ["docs/92.security.md", "docs/93.logging.md"],
         "squid / 网络层签名集变化；user-safe 文案变化；新增上游错误类别",
@@ -133,12 +144,6 @@ DOC_MAP: list[tuple[list[str], list[str], str, str]] = [
         ["docs/04.skill-integration-guide.md", "docs/02.csip-protocol.md"],
         "新增 skill；stage/gate 结构变化",
         "",
-    ),
-    (
-        ["skills/ysinsight-conversation-skill-audit/SKILL.md"],
-        ["docs/04.skill-integration-guide.md", "tests/unit/api/test_audit_skill_alignment.py"],
-        "source-coupled 审计员 skill：A 节内联 frontmatter schema / B 节按模块.常量名注入层",
-        "改 SkillFrontmatter / 注入层常量 / docs/04 schema 时必须同步本 skill（test_audit_skill_alignment.py 兜底）",
     ),
 ]
 
