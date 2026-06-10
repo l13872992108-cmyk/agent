@@ -62,15 +62,32 @@ _audit = get_audit_logger()
 # of the marker module and the cap should be specific to *this* retry.
 _OUTPUTS_RETRY_TIMEOUT_CAP = 600
 
+# After this many consecutive failed nudges for the same required outputs,
+# demote user_action_required to "manual_intervention" so callers (e.g.
+# datavibe) stop auto-retrying and surface the blockage to the human.
+_OUTPUTS_BLOCK_MAX = 3
 
-def _build_outputs_retry_prompt(issues: list[tuple[str, str]]) -> str:
+
+def _build_outputs_retry_prompt(
+    issues: list[tuple[str, str]], workspace: Path | None = None
+) -> str:
     """Compose the corrective ``[平台校验]`` user message for the retry.
 
     Listing each issue with its specific reason (missing / empty /
     invalid_utf8) lets the LLM choose the right corrective action — write
     a fresh file, replace an empty one, or re-encode a binary blob —
     without us having to spell out a generic "please fix it" instruction.
+
+    When ``workspace`` is supplied the prompt also lists the files currently
+    in ``output/`` so a model that mis-named the file can rename rather than
+    regenerate from scratch.
     """
+    found: list[str] = []
+    if workspace is not None:
+        output_dir = workspace / "output"
+        if output_dir.is_dir():
+            found = sorted(p.name for p in output_dir.iterdir() if p.is_file())
+
     bullets = []
     for name, reason in issues:
         if reason == "missing":
@@ -92,9 +109,19 @@ def _build_outputs_retry_prompt(issues: list[tuple[str, str]]) -> str:
             )
         else:
             bullets.append(f"- `{name}`：{reason}")
+
+    found_ctx = (
+        "\n\noutput/ 当前已有文件："
+        + "、".join(f"`{f}`" for f in found)
+        + "——若其中包含报告内容，直接把该文件 Read 后用 Write 写到声明的正确路径即可，无需重新生成。"
+        if found
+        else ""
+    )
+
     return (
         "[平台校验] 你声明的 csip.outputs 必填产物有以下问题：\n"
         + "\n".join(bullets)
+        + found_ctx
         + "\n\n请修正后回应一句简短确认（不需要重写 [STATE: ...] marker，"
         "也不需要解释原因，专注修正即可）。"
     )
@@ -149,6 +176,7 @@ async def _collect_with_outputs_retry(
     *,
     timeout: int,
     on_sdk_session_id=None,
+    prior_output_block_count: int = 0,
 ) -> dict:
     """Wrap ``collect_turn`` with conversational outputs retry.
 
@@ -209,7 +237,7 @@ async def _collect_with_outputs_retry(
         workspace,
         [(n, r) for n, r in issues],
     )
-    await client.query(_build_outputs_retry_prompt(issues))
+    await client.query(_build_outputs_retry_prompt(issues, workspace))
     retry = await collect_turn(
         client,
         catalog,
@@ -257,13 +285,24 @@ async def _collect_with_outputs_retry(
         # looping the nudge would spin forever when the model keeps mis-naming
         # the file.
         surviving = "、".join(n for n, _ in issues_after)
-        merged["session_state"] = demoted_state
+        block_count = prior_output_block_count + 1
+        final_demoted = dict(demoted_state or {})
+        final_demoted["output_block_count"] = block_count
+        if block_count >= _OUTPUTS_BLOCK_MAX:
+            final_demoted["user_action_required"] = "manual_intervention"
+            msg = (
+                f"⚠️ 报告已连续 {block_count} 次未按声明文件名落盘（缺：{surviving}）。"
+                "平台已停止自动重试，请人工检查 output/ 目录后重新操作。"
+            )
+        else:
+            msg = (
+                f"⚠️ 工作流未完成：声明的必填最终交付物还没写进 output/（缺：{surviving}）。"
+                "请回复「重新生成报告」，我会按声明的文件名把母版报告补齐后再交付。"
+            )
+        merged["session_state"] = final_demoted
         merged["done"] = False
         merged["warnings"] = [f"missing_required_output:{n}" for n, _ in issues_after]
-        merged["message"] = (
-            f"⚠️ 工作流未完成：声明的必填最终交付物还没写进 output/（缺：{surviving}）。"
-            "请回复「重新生成报告」，我会按声明的文件名把母版报告补齐后再交付。"
-        )
+        merged["message"] = msg
     else:
         logger.info(
             "[outputs-retry-result] outcome=resolved required=%d",
@@ -283,6 +322,7 @@ async def _try_pooled_turn(
     catalog: csip.StageCatalog,
     workspace: Path | None,
     timeout: int,
+    prior_output_block_count: int = 0,
 ) -> dict | None:
     """Best-effort cache hit. Returns the turn dict on success, ``None`` on
     miss / cached-client failure (caller falls through to the cold path)."""
@@ -304,6 +344,7 @@ async def _try_pooled_turn(
                 catalog,
                 workspace,
                 timeout=timeout,
+                prior_output_block_count=prior_output_block_count,
             )
         except Exception as exc:
             logger.warning(
@@ -331,6 +372,7 @@ async def _run_turn(
     catalog: csip.StageCatalog,
     project_name: str | None,
     session_id: str | None = None,
+    prior_output_block_count: int = 0,
 ) -> dict:
     """Run one CSIP turn against the SDK.
 
@@ -372,7 +414,9 @@ async def _run_turn(
     prompt = prompt + "\n\n" + _MARKER_REANCHOR
 
     if session_id is not None:
-        cached = await _try_pooled_turn(session_id, prompt, catalog, workspace, timeout)
+        cached = await _try_pooled_turn(
+            session_id, prompt, catalog, workspace, timeout, prior_output_block_count
+        )
         if cached is not None:
             return cached
 
@@ -392,6 +436,7 @@ async def _run_turn(
                 workspace,
                 timeout=timeout,
                 on_sdk_session_id=_early_bind,
+                prior_output_block_count=prior_output_block_count,
             )
         except Exception as exc:
             # Classify the failure so ``grep '\[turn-failed\]'`` answers
@@ -700,6 +745,9 @@ async def chat(*, session_id: str, feedback: str) -> dict:
             meta.get("upstream_label") or "-",
             meta.get("model") or "-",
         )
+        prior_output_block_count = int(
+            (meta.get("session_state") or {}).get("output_block_count", 0)
+        )
         skill_name = meta.get("skill_name") or ""
         _load_metrics.bind_session(
             session_id, skill_name, project_name=project_name or "-"
@@ -723,6 +771,7 @@ async def chat(*, session_id: str, feedback: str) -> dict:
                 catalog=catalog,
                 project_name=project_name,
                 session_id=session_id,
+                prior_output_block_count=prior_output_block_count,
             )
         except CLIConnectionError as exc:
             if "Working directory does not exist" not in str(exc):
@@ -747,6 +796,7 @@ async def chat(*, session_id: str, feedback: str) -> dict:
                 catalog=catalog,
                 project_name=project_name,
                 session_id=session_id,
+                prior_output_block_count=prior_output_block_count,
             )
 
         await sessions.update(

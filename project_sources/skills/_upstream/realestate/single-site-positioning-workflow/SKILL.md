@@ -8,49 +8,49 @@ csip:
       label: 初始化研究边界与必需输入
       gate:
         id: gate_step_0_done
-        label: Step 0 完成，请指定下一步（如 Step 1 / Run Step 5 / 停止）
+        label: Step 0 完成 —— **请重点确认：研究目标与边界、地块坐标（GCJ-02）、初始竞品候选有无遗漏、Locked Inputs 清单是否完整**（拿地价格 / 楼面价 / 容积率 / 内部货值口径 等关键输入是否都已登记，下游 Step 1-6 不再补录）。下游全流程以此为基底，确认后不再回改
         kind: provide_info
     - id: step_1
       label: 等时通勤圈与可达性分析
       gate:
         id: gate_step_1_done
-        label: Step 1 完成，请指定下一步（如 Step 2 / 重做 Step 1 / 跳至其他 Step / 停止）
+        label: Step 1 完成 —— **请重点确认：30/45/60 分钟等时通勤圈实际边界画得对不对、阈值要不要调**。Step 2 板块装箱将严格按此推进，下游不再调整
         kind: provide_info
     - id: step_2
       label: 板块装箱与客群子类装箱
       gate:
         id: gate_step_2_done
-        label: Step 2 完成，请指定下一步（如 Step 3 / 重做 Step 2 / 跳至其他 Step / 停止）
+        label: Step 2 完成 —— **请重点确认：板块切分是否漏了关键板块、子类裁剪方向是否对**。Step 3-4 容量与客群基于此板块结构展开，下游不再调整
         kind: provide_info
     - id: step_3
       label: 容量推演（地缘存量 + 业缘就业 + 去重）
       gate:
         id: gate_step_3_done
-        label: Step 3 完成，请指定下一步（如 Step 4 / 重做 Step 3 / 跳至其他 Step / 停止）
+        label: Step 3 完成 —— **请重点确认：分板块净有效容量数字是否合理、有无被明显高估或低估**。Step 4 客群占比与单价建模基于这个容量基底
         kind: provide_info
     - id: step_4
       label: 核心客群聚类、支付力与需求→产品要素映射
       gate:
         id: gate_step_4_done
-        label: Step 4 完成，请指定下一步（如 Step 5 / 重做 Step 4 / 跳至其他 Step / 停止）
+        label: Step 4 完成 —— **请重点确认：3-4 个核心客群定义与占比是否对、每个客群是否抽出了触发/否决因素和反例段**。Step 5-6 引用这些字段，下游不再生成新客群
         kind: provide_info
     - id: step_5
       label: 土地约束与竞品压力测试
       gate:
         id: gate_step_5_done
-        label: Step 5 完成，请指定下一步（如 Step 6 / 重做 Step 5 / 跳至其他 Step / 停止）
+        label: Step 5 完成 —— **请重点确认：竞品集是否需补充 / 剔除 / 修改**（一手近身、跨区平替、二手标杆三类是否齐）**、压力测试关键情景是否合理**。Step 6 产品决策与拿地判断基于此，竞品锁定后下游不再增减
         kind: provide_info
     - id: step_6
       label: 最终适配、决策与母版 MD 报告组装
       gate:
         id: gate_step_6_done
-        label: Step 6 完成（含母版 MD 报告 · 每章内嵌 figure-spec），请指定下一步（如 Step 7 / 重做某步 / 停止）
+        label: Step 6 完成（**母版 MD 已用 Write 工具落盘到 `outputs/aquria-geo-positioning-report.md`，没落盘 = 没完成**）—— **请重点确认：拿地 / 不拿地建议方向、定价是否显式基于 Locked Inputs 中的拿地价格（"按拿地 X 元/㎡ 反推"必须可追溯）、产品定位输入包是否完整**。Step 7 附录 E 与对外 PPT 将以此为唯一源
         kind: provide_info
     - id: step_7
       label: 补「附录 E 下游 agent 交付指引」并产出最终 .md + .html 双交付
       gate:
         id: gate_step_7_done
-        label: Aquria GEO 完整母版报告（.md + .html，均含附录 E）已产出，请输入"确认交付"或指定要重做的 Step
+        label: 完整母版报告（.md + .html）已用 Write 工具落盘到 `outputs/` —— **请重点确认：两份文件都真实存在（不是聊天里口述）、.html 双击能打开且图表都渲染了、全文说人话无技术术语**，再输入"确认交付"或指定要重做的 Step
         kind: provide_info
   outputs:
     - name: aquria-geo-positioning-report.md
@@ -79,6 +79,23 @@ csip:
 - 以 `references/report-skeleton.md` 为输出形态基线。
 - 把过往报告当作格式范例，不当作本案事实证据。
 - 任一前置步骤变更后，继续前先重估下游依赖影响。
+- **每步产出必须当步让用户确认，绝不积压到最后才返工**：每个 Step 末尾的 gate 不只是"指定下一步"，必须先主动呈现本步关键产出（图、表、结论、边界异常），引导用户审完再放行。例：`Step 1` 末尾必须让用户确认 30/45/60 分钟等时通勤圈实际边界 + 锚点可达性结论；`Step 4` 末尾必须让用户确认 3-4 核心客群占比/触发否决；`Step 5` 末尾必须让用户确认竞品集与压力测试假设。**上一步未确认就跑下一步 = 错**，发现问题回头返工成本远高于当步确认。
+- **下游步骤必须严格沿用上游用户已确认的参数与边界，绝不在下游自行修改**：最关键的一条 —— `Step 2` 板块装箱必须按 `Step 1` 用户**已确认的通勤圈阈值（30/45/60 分钟）和实际等时圈边界**来做：板块归属哪个时间档由 Step 1 决定，**Step 2 绝不重新切分时间档、绝不扩大/缩小通勤圈、绝不把 Step 1 未覆盖的板块硬塞进来**。同理 Step 3-6 均按上游已确认参数推进。需要改动 → 回到对应 Step 重跑并重新让用户确认，不在下游偷偷调。
+- **用户锁定输入清单（Locked Inputs）—— 防关键输入在下游被悄悄丢弃的关键机制**：Step 0 起维护一份「用户已提供且全流程必须始终携带的关键输入」清单，每步开始前主动复述本步要用的 locked inputs，每步末尾核对是否被产出真正引用。**典型 locked inputs（业务必关项）**：
+  - **拿地价格 / 楼面价 / 总投 / 内部毛利目标** —— Step 6 单价测算与四情景价格压力测试的**底层锚点**，**绝对不能丢**；定价不带它 = 价格脱离商业逻辑
+  - 容积率 / 限高 / 退线 / 日照 / 配建要求 —— Step 5 土地硬约束
+  - 用户提供的初始竞品候选 —— Step 4 竞品锚定 + Step 5 竞品矩阵的种子
+  - 用户特别点名的线路 / 道路 / 学区 / 竞品 —— Step 1/5/6 必须沿用
+  - 内部货值口径 / 内部判断 —— Step 6 内部决策（按 evidence-rules 不进对外报告，但内部决策必用）
+  - 控规细节 / 学籍学区表达限制 / 不公开的精确坐标 —— Step 5/6 边界
+
+  **执行机制**：① Step 0 末把所有用户已提供项列入 Locked Inputs，每条标"由用户提供 / 数值 / 上次确认时间"；② 每个 Step 开始前先重述清单中与本步相关的 locked inputs；③ 每步末 gate 引导用户复核"locked input 是否准确用进产出"（如 Step 6 必须能回答"定价是基于拿地价格 X 元/㎡ 推算的"）。**漏用 locked input = 该步产出无效，必须返工本步**，绝不用"忘了"或"模型推断"代替。
+- **产物必须用 Write 工具落盘到文件，绝不在聊天里口述完事**：
+  - `Step 1` 等时圈：`build_isochrones.py` 脚本自带 `--output-geojson` / `--output-html` 落盘（已支持）。
+  - `Step 6` 末：**用 Write 工具**把组装好的母版 MD 完整内容写入 `outputs/aquria-geo-positioning-report.md`（含 1-9 章 + 附录 A-D + 每章内嵌图表块含 figure-spec）。
+  - `Step 7` 末：**用 Write 工具**先更新 `outputs/aquria-geo-positioning-report.md`（追加附录 E），再**用 Write 工具**写出 `outputs/aquria-geo-positioning-report.html`（同源渲染版）。
+  - 文件路径用相对路径 `outputs/...`，不写绝对路径或 `~/...`。
+  - **任何一步如果只在聊天里口述了报告内容、没动 Write 工具 = 该步没完成 = 必须返工**。这是最常见且最致命的错。
 
 ## 全局标准
 
@@ -102,12 +119,12 @@ csip:
 
 - `step_0` 初始化研究边界、日期、地块身份、证据规则、输出格式、必需输入。
 - `step_1` 构建 30/45/60 分钟自驾、地铁、公交等时圈，含城市级与镇区级锚点。
-- `step_2` 把 POI 装入板块，将宏观大类展开为项目适配子类，含职业构成与驱动力映射。
+- `step_2` **严格沿用 Step 1 用户已确认的等时通勤圈阈值与边界**（30/45/60 分钟分档由 Step 1 决定，本步不重切、不扩缩），把 POI 装入板块，将宏观大类展开为项目适配子类，含职业构成与驱动力映射。每个板块归属哪个通勤档由 Step 1 等时圈直接判定。
 - `step_3` 跑地缘存量与业缘就业容量引擎，对核心底数强制联网核实，再做职住去重。
 - `step_4` 从子类池筛选保留目标子类，聚成 3-4 核心客群，经支付/竞品/地块素质测算单价，并建客群需求→产品要素映射。
 - `step_5` 跑土地约束与竞品压力测试，强制联网核实竞品（含产品维度对标）并显式分析空白带。
-- `step_6` 经四维评分、四端建议、四情景价格压力测试得出地客适配判断，并整合产品定位输入包（项目调性 + 分面积段定位卡 + 货值配比 + 改善要素优先级）给设计院；本步结束前产出母版级完整 MD 报告（含第 1-9 章 + 附录 A-D，每章内嵌图表块含 figure-spec）。
-- `step_7` 把下游 agent 交付指引**直接写进主报告的附录 E**（PPT 结构规格 + 图表生成要求 + Aquria GEO 调性约束 + 对外交付 PPT 写作规范），同步产出**双交付**：① `aquria-geo-positioning-report.md`（机器/下游 agent 读，figure-spec 保留 JSON）② `aquria-geo-positioning-report.html`（人类阅读 / 客户审阅 / 单文件转发用，与 .md 同源同内容，正文 mermaid 渲染为 SVG、每个 figure-spec 渲染为内嵌真实 ECharts 图表）。本 skill **不另出独立 brief 文件、不直接生成 PPT、不输出 figures.json**（PPT 与 figures.json 由下游 agent 凭附录 E 生成）。
+- `step_6` 经四维评分、四端建议、四情景价格压力测试得出地客适配判断（**定价必须显式纳入 Step 0 锁定的拿地价格 / 楼面价**作为底层锚点，缺失则不动手），并整合产品定位输入包（项目调性 + 分面积段定位卡 + 货值配比 + 改善要素优先级）给设计院；本步结束前**用 Write 工具落盘**母版级完整 MD 报告到 `outputs/aquria-geo-positioning-report.md`（含第 1-9 章 + 附录 A-D，每章内嵌图表块含 figure-spec）。**没落盘 = 没完成**。
+- `step_7` 把下游 agent 交付指引**直接写进主报告的附录 E**（PPT 结构规格 + 图表生成要求 + Aquria GEO 调性约束 + 对外交付 PPT 写作规范），**用 Write 工具产出双交付**：① **Write 更新** `outputs/aquria-geo-positioning-report.md`（追加附录 E；机器/下游 agent 读，figure-spec 保留 JSON）② **Write 写出** `outputs/aquria-geo-positioning-report.html`（人类阅读 / 客户审阅 / 单文件转发用，与 .md 同源同内容，正文 mermaid 渲染为 SVG、每个 figure-spec 渲染为内嵌真实 ECharts 图表）。本 skill **不另出独立 brief 文件、不直接生成 PPT、不输出 figures.json**（PPT 与 figures.json 由下游 agent 凭附录 E 生成）。
 
 ## 必需参考
 
@@ -145,6 +162,8 @@ csip:
 
 - 在 Step 1、Step 2 产出存在前就跑 `Step 3`
 - 前置步骤变更后忘记重跑下游逻辑
+- **上一步产出没让用户当步确认就跑下一步**（结果是末步才发现 Step 1 通勤圈就画错了，前 6 步全部返工——成本极高）
+- **Step 2 没按 Step 1 用户确认的通勤圈阈值/边界做板块装箱**（如在 Step 2 自行把通勤圈拉大、自行新增 60 分钟外的板块、自行重切时间档），导致 Step 3-6 全部建在错的基底上
 - 把样例报告当作可复用的事实库
 - 把案头推断与官方数据混成一个不分层的结论
 - 把"理论买得起"当作"现在愿意买"
@@ -163,6 +182,9 @@ csip:
 - Step 7 把附录 E 单独存成另一个文件，而不是并入主报告（应**一份 MD 全交付**，下游 agent 不需翻多份文件）
 - Step 7 只产出 .md 不产出 .html（**双交付**：.md 给机器/下游 agent，.html 给人类客户审阅；缺一不可）
 - Step 7 的 .html 不是 .md 的同源渲染（如 .html 缺图、figure-spec 块未渲染为真实图表、内容与 .md 不一致），导致客户看到的不是完整可视化版本
+- **把报告内容在聊天里口述完事，没用 Write 工具落盘到 `outputs/aquria-geo-positioning-report.md` / `.html`**（这是测试中最高频且最致命的错——前 7 步全做完，文件根本没生成；CSIP 平台会自动注入 Write 约束、Claude Code 不会，所以正文必须显式说"用 Write 工具落盘"）
+- **漏用 Step 0 的 Locked Inputs**：用户告诉你拿地价格 5 万/㎡、楼面价 X 元/㎡、内部货值口径、点名某个竞品，下游 Step 4-6 居然没纳入定价或决策（典型 case：Step 6 定价压力测试不包含拿地价格，定出来的总价脱离商业逻辑；Step 5 竞品矩阵漏掉用户在 Step 0 点名的"必须对标"项）。**每个 Step 开始前必须先复述本步要用的 Locked Inputs**，绝不用"模型推断"代替"用户已提供"
+- Step 6 定价测算没有显式回答"拿地价格 X 元/㎡ 对最终定价 / 利润压力测试的影响是 Y"，导致拿地决策没有锚定底层成本
 - Step 7 附录 E 写得不自洽：缺 PPT 结构 / 缺图表硬规则（受限词表、矩阵→heatmap、caption、数据时效）/ 缺 Aquria GEO 调性 / 缺对外交付 PPT 写作规范，导致下游 agent 还要回问
 - Step 7 附录 E 没把"对外交付甲方的 PPT 写作规范"写进去，导致下游 agent 生成的 PPT 出现程序术语（`figure-spec` / `data_layer` / `as_of` / `heatmap` / `csip.outputs` / 脚本命令 / 文件路径），客户看不懂、像技术 review 而不像咨询交付
 - Step 7 附录 E 没明确区分"业务公式可上 PPT / 算法细节归附录"，下游 agent 把底层采样方法、插值算法、KANO 划分逻辑直接放进 PPT 正文，挤掉决策结论

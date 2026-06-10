@@ -40,6 +40,12 @@ model_list:
       # it). It's an Anthropic-protocol field; for OpenAI-protocol upstreams it's
       # a no-op at best (silently dropped) and a 400 at worst (e.g. OpenRouter).
       # Confirm cache hits via the [cache-audit] log line (callbacks below).
+  - model_name: gpt-5
+    litellm_params:
+      model: azure/gpt-5
+      api_base: https://liric-me25b1ap-eastus2.cognitiveservices.azure.com/
+      api_key: os.environ/AZURE_API_KEY
+      api_version: "2024-12-01-preview"
   # Add more upstreams as projects need them (each needs its host in
   # deploy/squid.conf public_whitelist + its key in deploy/litellm.env). Caching
   # is automatic for all OpenAI-protocol upstreams — no per-upstream cache config:

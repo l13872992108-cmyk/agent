@@ -56,9 +56,9 @@ request_timeout_seconds = 1800
 [project.realestate]
 name = "realestate"
 claude = "claude/conversation.md"
-# 走 litellm 网关的 qwen 上游(profile 在 .env: UPSTREAM_QWEN_*);其它项目不配=默认 Anthropic。见 docs/DEPLOY.md §6.6。
-upstream = "qwen"
-upstream_options = ["qwen", "claude-sonnet"]
+# 走 litellm 网关的 Azure OpenAI 上游(profile 在 .env: UPSTREAM_AZURE_*);其它项目不配=默认 Anthropic。见 docs/DEPLOY.md §6.6。
+upstream = "azure"
+upstream_options = ["azure", "qwen", "claude-sonnet"]
 # 房地产单地块定位套件（产品交付原始快照见 skills/_upstream/realestate/）：
 #   入口 CSIP 工作流 = single-site-positioning-workflow（手动逐 Step 工作流，8 个 provide_info 门）
 # 强制现场核验类事实走 online 搜索；Step 1 通勤圈走 amap（高德路径规划）；不依赖 knowledge_qa 知识库。

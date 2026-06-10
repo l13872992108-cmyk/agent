@@ -460,13 +460,13 @@ app 容器  ──Anthropic /v1/messages──▶  skill-litellm:4000  ──Ope
 
 1. **`deploy/litellm.config.yaml`** 给目标上游加一条 `model_name`（仅 OpenAI 协议上游需要；直连 Anthropic 协议的上游跳过此步）。文件由 `local_build_upload.sh` 自动上传。
 2. **服务器 `deploy/litellm.env`** 填该上游真实 key（`QWEN_API_KEY=...`）。
-3. **app `.env`** 加 profile（label 是不透明 key、由你自取；这里用 realestate 实际用的 `qwen`）：
+3. **app `.env`** 加 profile（label 是不透明 key、由你自取；这里用 realestate 实际用的 `azure`）：
    ```bash
-   UPSTREAM_QWEN_BASE_URL=http://skill-litellm:4000
-   UPSTREAM_QWEN_AUTH=sk-noauth
-   UPSTREAM_QWEN_MODEL=qwen      # = litellm model_name
+   UPSTREAM_AZURE_BASE_URL=http://skill-litellm:4000
+   UPSTREAM_AZURE_AUTH=sk-noauth
+   UPSTREAM_AZURE_MODEL=gpt-5    # = litellm model_name
    ```
-4. **`metadata.toml`** `[project.realestate] upstream = "qwen"`（已配）。label = profile 的 `UPSTREAM_<LABEL>_` 中段（大写、`.`/`-`→`_`）。
+4. **`metadata.toml`** `[project.realestate] upstream = "azure"`（已配）。label = profile 的 `UPSTREAM_<LABEL>_` 中段（大写、`.`/`-`→`_`）。
 5. 新上游 host 进 **`deploy/squid.conf`** 白名单（§1.2）。
 6. 部署：`bash ./scripts/server_load_and_run.sh`。**网关启用自动识别**——第 2 步建好 `deploy/litellm.env` 后脚本自动拉 sidecar（无需 flag）；`USE_LITELLM=1`/`0` 可强制开/关。脚本会:① 起 litellm 后**轮询其容器状态 + `/health/liveliness`**(崩了/超时即 dump 日志 `exit 1`)→ ② app `/health` → ③ egress 自检(app→白名单 + 非白名单 403 + **litellm→每个上游经 squid 可达**)。任一不过 `exit 1`。
 
