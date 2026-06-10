@@ -45,7 +45,7 @@ model_list:
       model: azure/gpt-5
       api_base: https://liric-me25b1ap-eastus2.cognitiveservices.azure.com/
       api_key: os.environ/AZURE_API_KEY
-      api_version: "2024-12-01-preview"
+      api_version: "2025-04-01-preview"
   # Add more upstreams as projects need them (each needs its host in
   # deploy/squid.conf public_whitelist + its key in deploy/litellm.env). Caching
   # is automatic for all OpenAI-protocol upstreams — no per-upstream cache config:
