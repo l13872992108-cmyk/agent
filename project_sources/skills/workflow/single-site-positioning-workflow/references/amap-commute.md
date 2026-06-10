@@ -34,7 +34,7 @@ Step 1 需要做基于地图的等时通勤圈时，读本文件。
 6. 生成：
    - 可达性表（CSV）
    - 等时圈多边形（GeoJSON，每个时间档一个 polygon）
-   - 自含 AMap JS 地图（HTML，可交互、可切换模式）
+   - 自含 Leaflet 地图（HTML，高德栅格瓦片底图，前端零 key，可交互、可切换模式）
 
 ## 必需区分
 
@@ -63,9 +63,98 @@ Step 1 需要做基于地图的等时通勤圈时，读本文件。
 
 - 锚点可达性表（CSV）—— 每锚点 × 每模式时长 + 阈值档
 - 等时圈多边形（GeoJSON，每模式每档一个闭合 polygon，由采样点耗时勾画）
-- 自含 AMap JS 地图（HTML，自驾 / 公交可切换、3 档颜色 legend），直接浏览器打开
+- 自含 **Leaflet** 地图（HTML，**高德栅格瓦片**底图，自驾 / 公交可切换、3 档颜色 legend），直接浏览器打开
 
 > 工具在平台进程内读高德 key、出网走平台白名单；skill 自身不跑脚本、不碰 key。所有坐标须 GCJ-02（见上文坐标系一节）。
+
+### HTML 地图怎么写（**照抄下面骨架，别自己另起一套**）
+
+为什么不用高德 JS API（`webapi.amap.com/maps`）：它需要 **Web 端 JS key + securityJsCode**，而这份 HTML 是直接发给浏览器的产物，前端无法安全持有 key（key 必随 HTML 暴露，securityJsCode 明文写进去更不安全）。所以**改用无需任何 key 的高德栅格瓦片 + Leaflet 渲染**——瓦片本身是 GCJ-02，和工具返回的坐标同坐标系，叠加即对齐，无需转换。
+
+**铁律**：
+- ❌ 不要引 `https://webapi.amap.com/maps`，不要 `new AMap.Map`，不要任何 `key=` / `securityJsCode` / `YOUR_AMAP_KEY` 占位符。
+- ✅ 底图固定用高德栅格瓦片 `https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}`（`subdomains:'1234'`），attribution 标「© 高德地图」。
+- ✅ 坐标全程 GCJ-02、`[lng,lat]` 存储；喂给 Leaflet 时用 `[lat,lng]`（骨架里的 `LL()` 已处理）。
+
+```html
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>等时通勤圈分析</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html,body,#map{height:100%;margin:0}
+  .panel{position:absolute;top:12px;left:12px;z-index:1000;background:#fff;border-radius:8px;
+    padding:12px 14px;box-shadow:0 2px 12px rgba(0,0,0,.15);max-width:260px;
+    font:13px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
+  .panel h3{margin:0 0 8px;font-size:15px}
+  .modes{display:flex;gap:6px;margin-bottom:8px}
+  .modes button{flex:1;padding:6px;border:1px solid #ddd;border-radius:4px;background:#fff;
+    cursor:pointer;font-size:12px}
+  .modes button.active{background:#1890ff;color:#fff;border-color:#1890ff}
+  .legend div{display:flex;align-items:center;gap:6px;margin:3px 0;font-size:12px}
+  .legend i{width:22px;height:12px;border-radius:2px;display:inline-block}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel">
+  <h3>等时通勤圈 · {地块名}</h3>
+  <div class="modes">
+    <button id="btn-driving" class="active" onclick="switchMode('driving')">自驾</button>
+    <button id="btn-transit" onclick="switchMode('transit')">公共交通</button>
+  </div>
+  <div class="legend">
+    <div><i style="background:#00B400"></i>30 分钟</div>
+    <div><i style="background:#FFC800"></i>45 分钟</div>
+    <div><i style="background:#FF5000"></i>60 分钟</div>
+  </div>
+</div>
+<script>
+// 全部 GCJ-02，[lng,lat] 存储；底图也是 GCJ-02，叠加对齐、无需坐标转换。
+const origin = [113.320351, 23.096457];
+const anchors = [
+  {name:'珠江新城CBD', pos:[113.324593,23.120498], drive:12.4, transit:17.4},
+  // …其余锚点（用工具返回的真实坐标与时长填充）
+];
+// 每模式每档一个闭合环（[lng,lat] 点序列），由采样点耗时勾画
+const isochrones = {
+  driving: { 30:[/*…*/], 45:[/*…*/], 60:[/*…*/] },
+  transit: { 30:[/*…*/], 45:[/*…*/], 60:[/*…*/] }
+};
+
+const LL = ([lng,lat]) => [lat,lng];   // GCJ-02 [lng,lat] → Leaflet [lat,lng]
+const map = L.map('map').setView(LL(origin), 12);
+map.attributionControl.setPrefix(false);   // 去掉右下角 "Leaflet" 前缀，保留 © 高德地图 底图来源（合规需要，别再删）
+L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+  {subdomains:'1234', maxZoom:18, attribution:'© 高德地图'}).addTo(map);
+
+L.marker(LL(origin)).addTo(map).bindPopup('📍 {地块名}').openPopup();
+anchors.forEach(a => L.circleMarker(LL(a.pos), {radius:5, color:'#1890ff', fillOpacity:.9})
+  .addTo(map).bindPopup(`<b>${a.name}</b><br>自驾 ${a.drive} 分钟 · 公交 ${a.transit} 分钟`));
+
+const COLORS = {30:'#00B400', 45:'#FFC800', 60:'#FF5000'};
+const layers = {driving:[], transit:[]};
+['driving','transit'].forEach(mode => [60,45,30].forEach(min =>   // 大档先画，小档压上层
+  layers[mode].push(L.polygon(isochrones[mode][min].map(LL),
+    {color:COLORS[min], weight:2, fillColor:COLORS[min], fillOpacity:.25}))));
+
+function switchMode(mode){
+  document.getElementById('btn-driving').classList.toggle('active', mode==='driving');
+  document.getElementById('btn-transit').classList.toggle('active', mode==='transit');
+  layers.driving.concat(layers.transit).forEach(l => map.removeLayer(l));
+  layers[mode].forEach(l => l.addTo(map));
+}
+switchMode('driving');
+</script>
+</body>
+</html>
+```
+
+> 截图入 PPT 时（见 `ppt-step7-spec.zh-CN.md`）：Leaflet 瓦片是异步加载，截图前确保底图已渲染完（等 `tileload` 静默或留足等待），否则截到空白灰底。
 
 该等时圈 HTML 作为 `external_html` 图登记进母版报告附录 C「图表清单」（figure-spec 用 `path` 指向）：
 

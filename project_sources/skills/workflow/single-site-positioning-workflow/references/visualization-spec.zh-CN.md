@@ -39,7 +39,7 @@ Step 7 PPT 大纲及正文图块标题里，**只能从以下枚举里选**，�
 `map / heatmap / sankey / chord / radar / treemap / sunburst / scatter / bubble / box / waterfall / tornado / stacked_bar / grouped_bar / line / area / timeline / pie / matrix_table / card / external_html`
 
 - `matrix_table` 仅指明确不需要色块强度的对照表（如"基础页规格清单"），与硬规则 1 的"矩阵"语义不同。
-- `external_html` 指非 echarts 渲染的 HTML 文件（如 `mcp__amap__commute_reachability` 取数后模型写出的等时圈地图），figures.json 用 `{type:"external_html", path:"..."}` 注册；渲染索引页通过 iframe 嵌入，PPT 走截图。等时圈 / 高德 JS 地图 / 任何非 echarts 的可视化都走这条。
+- `external_html` 指非 echarts 渲染的 HTML 文件（如 `mcp__amap__commute_reachability` 取数后模型写出的等时圈地图），figures.json 用 `{type:"external_html", path:"..."}` 注册；渲染索引页通过 iframe 嵌入，PPT 走截图。等时圈 / Leaflet 地图 / 任何非 echarts 的可视化都走这条。
 - 命名含糊（"通勤图""定价图""结构图"等）视为图缺失，需补具体类型。
 
 ### 4. 每章末尾「本章应出图」清单（强制产出）

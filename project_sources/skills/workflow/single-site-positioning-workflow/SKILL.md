@@ -36,7 +36,7 @@ csip:
       description: 单地块定位完整母版报告（机器 / 下游 agent 读这份）。结构：① 第 1-9 章主报告（按 report-skeleton.md 组装；完整章节 + 事实/推断/假设三层分层 + 每章内嵌 figure-spec）② 附录 A 数据源日志 / B 公式日志 / C figures 清单 / D 研究局限与置信度 ③ **附录 E 下游 agent 交付指引**（Step 7 产出）—— 含 PPT 结构与每页规格、图表生成要求（受限词表 / 矩阵→heatmap / caption ≤30 字 / 数据时效标注 / 桑基-散点-热力适用场景）、主报告 figure-spec 引用方式、调性与产品语言、**对外交付甲方的 PPT 写作规范**（说人话、不出现程序术语 / schema 字段 / 文件路径 / 算法细节；事实/推断/假设用业务词不用 `data_layer`，数据时效写"截至 YYYY-MM"不写 `as_of`，图表不命名 heatmap/sankey；底层公式归附录或不展示，业务公式可上）。下游 agent 拿到这一份 MD 就足够生成对外交付级 PPT 与图表
     - name: positioning-report.html
       type: text/html
-      required: false
+      required: true
       description: 母版报告的 HTML 版（人类阅读 / 客户审阅 / 单文件转发用，与 .md 同源同内容）。Step 7 同步产出。Markdown 渲染为 HTML，正文 mermaid 块渲染为 SVG、每个 `figure-spec` 块由模型直接渲染为内嵌的真实 ECharts 图表（含 caption 与小字脚注）、附录 E 完整保留。该 HTML 自包含（CSS + JS 内嵌或 CDN，单文件可双击直接浏览器打开），与 .md 内容**严格一致**，客户不需任何工具就能审阅
 ---
 
@@ -54,6 +54,17 @@ csip:
   Reserve `status=in_progress user_action=none` for output you produce while actively executing a step within the same turn. Because this is a manual, gate-per-step workflow, a turn that hands control back to the user must carry `status=waiting_for_input` — a no-gate `in_progress` marker signals the runtime that no input is needed and it will auto-advance, re-running the same step in a loop without you.
 - **Only `Step 7` may end the workflow. Never emit `status=completed` / `is_final` while paused at `Step 0`–`Step 6`.** Finishing a step is NOT finishing the workflow: when a step's output is done you are *waiting for the user to name the next step*, so the closing marker is that step's `gate_stepN` waiting marker (e.g. after Step 1: `[STATE: stage=step1_commute status=waiting_for_input user_action=provide_info gate=gate_step1]`), never `status=completed`. Emit `status=completed` **only** when the user explicitly finishes at `Step 7`'s gate (`gate_step7`). A premature `status=completed` makes the runtime classify the turn as `workflow_complete`; the client then locks the conversation as finished, stranding the user mid-workflow with no way to continue.
 - **A step's deliverables are FILES on disk, not chat prose. Write them to the `output/` directory before you present that step's gate.** Analysis shown only in the chat transcript is NOT a deliverable — the runtime registers resources by scanning `output/` after each turn, so anything you only narrated never reaches the user's results panel. Before emitting a `gate_stepN` marker, actually write that step's declared artifacts to `output/` (Step 1 map/CSV/GeoJSON, per-step tables, etc.). In particular **`Step 6` MUST assemble and write `output/positioning-report.md`** (第 1-9 章 + 附录 A-D) following `references/report-skeleton.md`, then verify the file exists on disk before pausing at `gate_step6`; if it is missing, write it and re-check rather than proceeding. **`Step 7` extends `output/positioning-report.md` in place (补附录 E) and writes `output/positioning-report.html`**. Do not emit `status=completed` at `Step 7` unless `output/positioning-report.md` exists. Note: "确认完成" is a client-side acknowledgement that archives the session — it does **not** trigger any report generation, so the report must already be on disk before you hand control back.
+- **每个 Step 结束、把控制权交回用户前，可见回复的最后必须有一段明确的「收尾 + 引导」。** 这是给**用户**看的自然语言，和末尾那行 `[STATE: ...]` marker 是两回事——marker 会被平台从可见正文里剥掉，用户根本看不到，所以只发 marker 的话用户**不知道这一步已经结束、也不知道下一步该说什么**（测试中反馈的正是这个问题）。这段收尾固定放在所有交付内容之后、`[STATE]` marker 之前，格式照抄：
+
+  ```
+  ---
+  ✅ **Step N 已完成** ｜ 本步产出：<关键交付物，如 等时圈地图 + 锚点 CSV + 等时圈 GeoJSON>
+  👉 下一步请回复其一：**「Step N+1」** 继续 ／ **「重做 Step N」** ／ **「跳到 Step X」** ／ **「停止」**
+  ```
+
+  - 末尾「下一步」选项必须与该步 `gate_stepN` 的 label 含义一致（哪些步可跳、能不能停）。
+  - 被阻断时（硬前置缺失）收尾换成：`⛔ **Step N 暂不能执行** ｜ 缺：<阻断项>。请补齐后回复「Step N」重试，或回复其他 Step。`
+  - **Step 7** 收尾换成：`✅ **完整定位报告已产出**（positioning-report.md + .html）。请回复「确认交付」归档，或指定要重做的 Step。`
 - 每步前先读 `references/workflow.md` 和 `references/output-schema.md`；并对照该步在 `references/workflow.md` 的 **Required Inputs** 自检前置：前置步产物都已存在、必填字段都非空。缺失分两类，区别处理，**绝不一律停下报缺失**：
   - **硬前置缺失**（如缺 Step 2 输出就跑 Step 3、缺地块坐标就跑等时圈）：停下，只列出阻断项（missing inputs / missing prior outputs / blocked validations）。
   - **数据缺口**：公开可查的（人口/产业/规划/二手房价/板块标准/竞品公开价等）自己联网补；**只有甲方/用户手上才有的**（一手竞品完整去化/库存/认购明细、内部判断、内部货值或价格口径、不公开的精确坐标或控规细节）**主动向用户索要，绝不臆断"查不到"就跳过**。
@@ -107,7 +118,7 @@ csip:
 
 ## 工具与产出
 
-- Step 1 通勤可达性 = 平台工具 `mcp__amap__commute_reachability`（单 origin 对一组锚点 + 采样点，返回分模式可达表）；模型据此把 GeoJSON / CSV / 自含 AMap 地图 HTML 写进 `output/`。口径见 `references/amap-commute.md`。
+- Step 1 通勤可达性 = 平台工具 `mcp__amap__commute_reachability`（单 origin 对一组锚点 + 采样点，返回分模式可达表）；模型据此把 GeoJSON / CSV / 自含 Leaflet 地图 HTML（高德栅格瓦片底图，前端零 key）写进 `output/`。口径与 HTML 骨架见 `references/amap-commute.md`。
 - 报告 HTML（`positioning-report.html`）由模型从正文 `figure-spec` 块**直接渲染**为自含 ECharts HTML（mermaid→SVG、figure-spec→内嵌 ECharts），**不跑渲染脚本**。
 - 交付前对照 `references/quality-checklist.md` 自查（figure 字段、bar 占比、图块覆盖、figure id 不臆造、竞品没漏、三层分层等），有问题自己改掉再交。
 - 本 skill 不带 bundled 脚本、不在沙箱里跑 `python3`，也不直接读写任何密钥。
