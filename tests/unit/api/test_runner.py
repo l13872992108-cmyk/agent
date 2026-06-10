@@ -389,9 +389,12 @@ async def test_run_skill_retry_uses_same_pooled_client(monkeypatch, tmp_path, tm
 
 
 @pytest.mark.asyncio
-async def test_run_skill_degrades_to_warning_when_retry_still_missing(monkeypatch, tmp_path, tmp_results_dir):
-    """If the retry doesn't produce the file either, platform surfaces a
-    ``missing_required_output`` warning instead of blocking — one retry only."""
+async def test_run_skill_blocks_when_required_output_still_missing_after_retry(monkeypatch, tmp_path, tmp_results_dir):
+    """If the one nudge doesn't produce the required file either, the platform
+    must NOT lock the workflow as complete — that false-complete strands the
+    user with no ``role=final`` deliverable (no report, no PPT button). The
+    turn is demoted to a blocked, non-final state so the conversation stays
+    open and the user can re-prompt. Still exactly one retry (no auto-loop)."""
     sid = sessions.new_session_id()
     workspace = tmp_path / sid / "workspace"
     workspace.mkdir(parents=True)
@@ -428,9 +431,12 @@ async def test_run_skill_degrades_to_warning_when_retry_still_missing(monkeypatc
         session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
     )
 
-    assert call_count["n"] == 2, "platform should retry exactly once"
+    assert call_count["n"] == 2, "platform should retry exactly once (no auto-loop)"
+    assert result["done"] is False, "must not complete while a required output is missing"
+    assert result["session_state"]["status"] == "blocked"
+    assert result["session_state"]["is_final"] is False
+    assert "final_report.md" in result["session_state"]["blocking_reason"]
     assert "missing_required_output:final_report.md" in result.get("warnings", [])
-    assert result["resources"] == []
 
 
 @pytest.mark.asyncio

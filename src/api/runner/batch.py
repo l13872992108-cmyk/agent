@@ -44,6 +44,7 @@ from .. import csip, sessions, storage
 from ..chat import collect_turn, generate_clean_summary
 from . import pool as pool
 from . import workspace as ws
+from .stream_classify import demote_terminal_state_if_outputs_missing
 
 logger = get_logger("api.runner")
 _audit = get_audit_logger()
@@ -209,8 +210,8 @@ async def _collect_with_outputs_retry(
         merged["session_state"] = retry_state
         merged["done"] = True
 
-    issues_after = required_issues(
-        collect_declared_outputs(workspace, list(catalog.outputs))
+    demoted_state, issues_after = demote_terminal_state_if_outputs_missing(
+        merged.get("session_state"), workspace, catalog.outputs
     )
     if issues_after:
         # Mirror ``[csip-retry-result] outcome=fallback_unstructured`` so the
@@ -225,6 +226,21 @@ async def _collect_with_outputs_retry(
             "MANIFEST_DEGRADED workspace=%s issues=%s",
             workspace,
             [(n, r) for n, r in issues_after],
+        )
+        # One nudge already failed above, so DON'T lock the workflow as done
+        # with a required deliverable still missing — that false-complete
+        # strands the user with no report and no PPT button (no ``role=final``
+        # resource ever gets registered). Demote to the blocked state from the
+        # shared guard and hand control back so the user can re-prompt;
+        # looping the nudge would spin forever when the model keeps mis-naming
+        # the file.
+        surviving = "、".join(n for n, _ in issues_after)
+        merged["session_state"] = demoted_state
+        merged["done"] = False
+        merged["warnings"] = [f"missing_required_output:{n}" for n, _ in issues_after]
+        merged["message"] = (
+            f"⚠️ 工作流未完成：声明的必填最终交付物还没写进 output/（缺：{surviving}）。"
+            "请回复「重新生成报告」，我会按声明的文件名把母版报告补齐后再交付。"
         )
     else:
         logger.info(

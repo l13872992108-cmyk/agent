@@ -1214,6 +1214,50 @@ def test_classify_terminal_reason_unit_cases():
     }, False) == "auto_continuing"
 
 
+def test_demote_terminal_state_if_outputs_missing(tmp_path):
+    """Shared outputs gate (batch retry + SSE drive use the same helper): a
+    workflow-complete marker is demoted to a blocked, non-final state when a
+    required declared output is absent — so a false-complete can't lock the
+    workflow with no ``role=final`` deliverable registered. Present file →
+    untouched; non-terminal state → never touched."""
+    from types import SimpleNamespace
+
+    demote = runner_stream.demote_terminal_state_if_outputs_missing
+    ws = tmp_path / "ws"
+    (ws / "output").mkdir(parents=True)
+    outputs = [SimpleNamespace(name="positioning-report.md", required=True, media_type="text/markdown", description=None)]
+    terminal = {"status": "completed", "is_final": True, "stage_id": "step7"}
+
+    # Required file missing → demoted (copy), original left untouched.
+    demoted, issues = demote(terminal, str(ws), outputs)
+    assert issues, "a missing required output must surface"
+    assert demoted is not terminal
+    assert demoted["status"] == "blocked"
+    assert demoted["is_final"] is False
+    assert demoted["user_action_required"] == "retry"
+    assert demoted["gate_id"] is None
+    assert "positioning-report.md" in demoted["blocking_reason"]
+    assert terminal["is_final"] is True, "original state must not be mutated"
+
+    # Required file present → unchanged, no issues.
+    (ws / "output" / "positioning-report.md").write_text("# report", encoding="utf-8")
+    same, issues2 = demote(terminal, str(ws), outputs)
+    assert issues2 == []
+    assert same is terminal
+
+    # Non-terminal state → never demoted, even with the file missing again.
+    (ws / "output" / "positioning-report.md").unlink()
+    midflow = {"status": "in_progress", "is_final": False}
+    out, issues3 = demote(midflow, str(ws), outputs)
+    assert issues3 == []
+    assert out is midflow
+
+    # No declared outputs → unchanged.
+    out2, issues4 = demote(terminal, str(ws), [])
+    assert issues4 == []
+    assert out2 is terminal
+
+
 class _CollectChannel:
     """Minimal channel: collect published frames for assertions."""
 

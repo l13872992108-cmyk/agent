@@ -43,6 +43,9 @@ from . import workspace as ws
 from .stream_classify import (
     _classify_terminal_reason as _classify_terminal_reason,
 )
+from .stream_classify import (
+    demote_terminal_state_if_outputs_missing as demote_terminal_state_if_outputs_missing,
+)
 from .stream_drive import (
     _acquire_stream_client,
     _drive_stream_turn,
@@ -180,6 +183,7 @@ async def _stream_producer(
                     session_id=session_id,
                     client=cl,
                     catalog=catalog,
+                    workspace=workspace,
                     timeout=timeout,
                     lang=lang,
                     main_channel=main_channel,
@@ -418,6 +422,7 @@ async def _run_skill_stream_producer(
                 session_id=session_id,
                 client=client,
                 catalog=catalog,
+                workspace=str(workspace),
                 timeout=timeout,
                 lang=lang,
                 main_channel=main_channel,

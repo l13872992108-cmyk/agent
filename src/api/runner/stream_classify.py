@@ -33,6 +33,60 @@ usually self-corrects on the next user turn.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+
+def demote_terminal_state_if_outputs_missing(
+    state: dict | None,
+    workspace: str | Path | None,
+    outputs: Iterable[Any] | None,
+) -> tuple[dict | None, list[tuple[str, str]]]:
+    """Guard a ``workflow_complete`` marker against missing required deliverables.
+
+    A turn that claims ``is_final`` / ``status=completed`` while a *required*
+    declared output is absent from ``output/`` would lock the client as
+    finished with no ``role=final`` resource ever registered — the
+    false-complete that strands the user with no report and no PPT button (the
+    model wrote the report under an undeclared filename, or not at all). One
+    prose nudge already had its chance upstream; rather than loop (the model
+    keeps mis-naming the file), demote the terminal state so the conversation
+    stays open and the user can re-prompt.
+
+    Returns ``(demoted_state, surviving_issues)`` when a required output is
+    missing — ``demoted_state`` is a copy with ``status=blocked``,
+    ``is_final=False``, ``user_action_required=retry``. Returns
+    ``(state, [])`` unchanged when the turn isn't terminal or every required
+    output is present. Shared by the batch retry path and the SSE drive path
+    so both enforce the same contract.
+    """
+    if not state or workspace is None:
+        return state, []
+    declared = list(outputs or [])
+    if not declared:
+        return state, []
+    if not (state.get("is_final") or state.get("status") == "completed"):
+        return state, []
+
+    # Local import keeps the storage layer out of this module's import graph
+    # (it's a pure classifier elsewhere) and avoids a runner→storage cycle.
+    from ..storage.scanner import collect_declared_outputs, required_issues
+
+    issues = required_issues(collect_declared_outputs(Path(workspace), declared))
+    if not issues:
+        return state, []
+
+    demoted = dict(state)
+    demoted["status"] = "blocked"
+    demoted["is_final"] = False
+    demoted["user_action_required"] = "retry"
+    demoted["gate_id"] = None
+    demoted["blocking_reason"] = "missing_required_output:" + ",".join(
+        n for n, _ in issues
+    )
+    return demoted, issues
+
 
 def _classify_terminal_reason(
     state: dict | None,

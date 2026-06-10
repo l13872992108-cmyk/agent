@@ -25,7 +25,10 @@ from _logging import get_logger
 
 from .. import csip
 from . import pool as pool
-from .stream_classify import _classify_terminal_reason
+from .stream_classify import (
+    _classify_terminal_reason,
+    demote_terminal_state_if_outputs_missing,
+)
 
 logger = get_logger("api.runner")
 
@@ -98,6 +101,7 @@ async def _drive_stream_turn(
     session_id: str,
     client: ClaudeSDKClient,
     catalog: csip.StageCatalog,
+    workspace: str | None,
     timeout: int,
     lang: str,
     main_channel,
@@ -136,6 +140,10 @@ async def _drive_stream_turn(
 
     accumulated_text: list[str] = []
     done_flag = False
+    # Set when the outputs-gate demotes a workflow-complete state because a
+    # required declared output is missing — forces done_flag False at return
+    # so the SSE fan-out takes the mid-turn (non-final) branch.
+    outputs_gate_blocked = False
     session_state: dict | None = None
     duration_ms: int | None = None
     cost_usd: float | None = None
@@ -175,10 +183,31 @@ async def _drive_stream_turn(
             on_sdk_session_id=_early_bind,
         ):
             if ch == "main":
-                await main_channel.publish(evt)
-                phase_state["last_event_at"] = time.monotonic()
                 event = evt["event"]
                 data = evt["data"]
+                # Outputs gate (BEFORE publish): a ``state`` event is the
+                # authoritative workflow-lock signal the moment it hits the
+                # wire — datavibe mirrors resources + locks on ``is_final``.
+                # So a workflow-complete marker whose required declared output
+                # is still missing must be demoted to ``blocked`` here, not at
+                # post-drain classification (by then the client already saw
+                # ``is_final=true`` and there's no un-sending it). Demoting the
+                # event in place keeps ``session_state`` + the wire consistent.
+                if event == "state":
+                    gated, gate_issues = demote_terminal_state_if_outputs_missing(
+                        dict(data), workspace, catalog.outputs
+                    )
+                    if gate_issues and gated is not None:
+                        outputs_gate_blocked = True
+                        data = gated
+                        evt = {"event": "state", "data": gated}
+                        logger.warning(
+                            "[outputs-gate] workflow-complete demoted to blocked — "
+                            "required output(s) missing: %s",
+                            [f"{n}:{r}" for n, r in gate_issues],
+                        )
+                await main_channel.publish(evt)
+                phase_state["last_event_at"] = time.monotonic()
                 # Latency profiling: `turn_start` is synthesised by
                 # stream_events before the SDK drain begins, so anything
                 # else on the main channel is the first SDK-sourced event.
@@ -270,6 +299,20 @@ async def _drive_stream_turn(
                     event = evt["event"]
                     data = evt["data"]
                     if event == "state":
+                        # Same outputs gate as the main drain — the retry's
+                        # recovered marker is equally authoritative on the wire.
+                        gated, gate_issues = demote_terminal_state_if_outputs_missing(
+                            dict(data), workspace, catalog.outputs
+                        )
+                        if gate_issues and gated is not None:
+                            outputs_gate_blocked = True
+                            data = gated
+                            evt = {"event": "state", "data": gated}
+                            logger.warning(
+                                "[outputs-gate] (retry) workflow-complete demoted to "
+                                "blocked — required output(s) missing: %s",
+                                [f"{n}:{r}" for n, r in gate_issues],
+                            )
                         session_state = dict(data)
                         # Republish ONLY the recovered ``state`` event (not the
                         # retry's text/thinking — those would duplicate prose the
@@ -356,6 +399,14 @@ async def _drive_stream_turn(
         # ``[request-summary]`` line lists ``turn_ms`` the same way the
         # batch path does (which gets it for free via ``@timed("turn")``).
         _record_stage("turn", turn_wall_ms)
+
+    # The outputs gate demoted a workflow-complete state: ``done_flag`` came
+    # from the ``turn_end`` event (the model's status=completed) independently
+    # of ``session_state``, so force it False here too. This routes the SSE
+    # fan-out through the mid-turn branch (resources + missing_required warning,
+    # no done trailers) and ``terminal_reason`` below reads the demoted state.
+    if outputs_gate_blocked:
+        done_flag = False
 
     terminal_reason = _classify_terminal_reason(session_state, saw_invalid_marker)
     if terminal_reason == "invalid_marker":
