@@ -15,8 +15,14 @@
   "project_stage": "",
   "district": "",
   "coordinates": {
+    "_coord_system": "GCJ-02（高德坐标系），不是 WGS-84。WGS-84 输入会让 marker/polygon 偏 ~500m。来源建议：高德拾取器 https://lbs.amap.com/tools/picker",
     "lng": null,
     "lat": null
+  },
+  "step1_sampling": {
+    "_doc": "Step 1 等时圈构建参数。多环采样是真等时圈边界的前提；单环 polygon 会很粗糙。",
+    "sample_distances_km": [4, 8, 12, 16, 20],
+    "bearing_step_degrees": 30
   },
   "output_requirements": {
     "language": "中文",

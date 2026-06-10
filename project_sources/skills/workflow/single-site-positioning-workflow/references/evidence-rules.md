@@ -1,53 +1,55 @@
-# Evidence Rules
+# 证据规则（canonical · 中文）
 
-## Core Rule
+## 核心规则
 
-No claim enters the final analysis without an explicit evidence status.
+任何结论进入最终分析前，必须带明确的证据状态。
 
-## Evidence Labels
+## 证据标签
 
-- `Verified Fact`
-  - supported by official source, direct routing result, platform data extract, or documented interview transcript
-- `Inference`
-  - derived from multiple verified inputs through stated logic
-- `Open Hypothesis`
-  - plausible but not yet verified; must be marked for follow-up
+- `Verified Fact`（已验证事实）
+  - 有官方来源、直接路径规划结果、平台数据抽取或有据访谈记录支撑
+- `Inference`（推断）
+  - 由多个已验证输入经明确逻辑推导得出
+- `Open Hypothesis`（待验证假设）
+  - 合理但尚未验证，必须标记待后续补证
 
-## Non-Negotiable Constraints
+## 不可妥协约束
 
-- use the current system date
-- do not hard-code obsolete dates into the study logic
-- if information is current, time-sensitive, or can be verified through web search, official sites, official APIs, or current platform data, verify it before using it
-- do not replace required web verification with memory, intuition, or generic industry knowledge
-- do not fabricate conversion rates, willingness rates, customer counts, payment ceilings, or competitor sell-through
-- do not present sample-report numbers as if they belong to the current project
-- cost, land price, gross margin, and margin-rate inputs may be collected internally, but must not appear in final outward-facing output unless the user explicitly requests them
+- 使用当前系统日期
+- 不把过期日期写死进研究逻辑
+- 凡是当前的、时效性的、可通过联网/官网/官方 API/平台现状数据核实的信息，使用前必须核实
+- 不得用记忆、直觉或泛行业常识替代必需的联网核实
+- 不得编造转化率、意愿率、客户数、支付天花板、竞品去化
+- 不得把样例报告的数字当作本案数字
+- 成本、楼面价、毛利、毛利率类输入可内部收集，但**不得出现在对外输出**，除非用户明确要求
+- **所有定量数据必须带 `as_of: YYYY-MM` 时效标注**：二手房均价、新房去化、库存、人口、收入、限购政策、政府规划进度——任何会随时间变化的数字都要标"截至 YYYY-MM 数据"。超过 6 个月需重新核验或显式标 `stale`。读者半年后回看报告必须能分清哪些数字过期。无 `as_of` 的定量数字判 FAIL，过期未重核的判 WARN。
 
-## Source Handling
+## 来源处理
 
-- official data outranks platform hearsay
-- current verified web evidence outranks stale remembered knowledge
-- when desktop logic conflicts across source types, present both and explain the contradiction
-- the following categories are mandatory web-verification targets when used:
-  - competitor price, sell-through, product mix, inventory
-  - current housing price and second-hand market status
-  - population, employment, income, industry, residential stock
-  - rail, roads, bus, planning progress, commute times
-  - land, planning, policy, school framing, amenity delivery
+- 官方数据优先于平台传闻
+- 当前已验证联网证据优先于陈旧记忆知识
+- 案头逻辑跨来源冲突时，两者并陈并解释矛盾
+- 下列类目在使用时为**唯一权威的强制联网核实清单**（被 `SKILL.md`、`workflow.md`、`prompt-templates.md` 引用，只在此处维护）：
+  - 竞品价格、去化、产品组合、库存
+  - 当前房价与二手市场状态
+  - 人口、就业、收入、产业、存量住宅
+  - 轨道、道路、公交、规划进度、通勤时间
+  - 土地、规划、政策、学区/学籍表达、配套兑现
+  - 任何隐含"当前/最新/现状/在售"的事实
 
-## Confidence Convention
+## 置信度约定
 
-- `High` for direct official or directly observed evidence
-- `Medium` for multi-source supported inference
-- `Low` for partial data, indirect evidence, or unverified field claim
+- `High`：直接官方或直接观测证据
+- `Medium`：多源支撑的推断
+- `Low`：部分数据、间接证据或未验证的现场说法
 
-## Minimum End-of-Step Disclosure
+## 每步最小披露
 
-Every step must end with:
+每步结尾必须包含：
 
-- verified facts
-- inferences
-- open hypotheses
-- source list
-- confidence note
-- next-step missing inputs
+- 已验证事实
+- 推断
+- 待验证假设
+- 来源清单
+- 置信度说明
+- 下一步缺失输入

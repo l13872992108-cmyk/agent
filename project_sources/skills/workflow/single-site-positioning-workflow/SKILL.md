@@ -1,130 +1,139 @@
 ---
 name: single-site-positioning-workflow
-description: Use when running a manual, step-by-step pre-positioning study for a single land parcel or proposed residential site, especially when the work needs commute-circle analysis, sector-based customer profiling, capacity modeling, competitor pressure testing, and a fixed consulting-style report structure based on desktop research and structured data.
+description: 用于单地块（单宗住宅用地或拟选址）前期定位研究的手动分步工作流。当工作需要等时通勤圈分析、板块客群画像、容量推演、竞品压力测试、产品定位与货值配比、可视化图表，并最终产出一份咨询级定位报告（供下游 agent 生成分对象 PPT）时使用。基于案头研究与结构化数据，按 Step 0-7 显式分步推进。
 trigger: /single-site-positioning-workflow
 csip:
   mode: conversation
   stages:
     - id: step0_initialize
-      label: Step 0
-      gate: { id: gate_step0, label: Provide study inputs, kind: provide_info }
+      label: 初始化研究边界与必需输入
+      gate: { id: gate_step0, label: Step 0 完成，请指定下一步（如 Step 1 / Run Step 5 / 停止）, kind: provide_info }
     - id: step1_commute
-      label: Step 1
-      gate: { id: gate_step1, label: Request next step, kind: provide_info }
+      label: 等时通勤圈与可达性分析
+      gate: { id: gate_step1, label: Step 1 完成，请指定下一步（如 Step 2 / 重做 Step 1 / 跳至其他 Step / 停止）, kind: provide_info }
     - id: step2_sectors
-      label: Step 2
-      gate: { id: gate_step2, label: Request next step, kind: provide_info }
+      label: 板块装箱与客群子类装箱
+      gate: { id: gate_step2, label: Step 2 完成，请指定下一步（如 Step 3 / 重做 Step 2 / 跳至其他 Step / 停止）, kind: provide_info }
     - id: step3_capacity
-      label: Step 3
-      gate: { id: gate_step3, label: Request next step, kind: provide_info }
+      label: 容量推演（地缘存量 + 业缘就业 + 去重）
+      gate: { id: gate_step3, label: Step 3 完成，请指定下一步（如 Step 4 / 重做 Step 3 / 跳至其他 Step / 停止）, kind: provide_info }
     - id: step4_clusters
-      label: Step 4
-      gate: { id: gate_step4, label: Request next step, kind: provide_info }
+      label: 核心客群聚类、支付力与需求→产品要素映射
+      gate: { id: gate_step4, label: Step 4 完成，请指定下一步（如 Step 5 / 重做 Step 4 / 跳至其他 Step / 停止）, kind: provide_info }
     - id: step5_competitors
-      label: Step 5
-      gate: { id: gate_step5, label: Request next step, kind: provide_info }
+      label: 土地约束与竞品压力测试
+      gate: { id: gate_step5, label: Step 5 完成，请指定下一步（如 Step 6 / 重做 Step 5 / 跳至其他 Step / 停止）, kind: provide_info }
     - id: step6_fit
-      label: Step 6
-      gate: { id: gate_step6, label: Request next step, kind: provide_info }
+      label: 最终适配、决策与母版 MD 报告组装
+      gate: { id: gate_step6, label: Step 6 完成（含母版 MD 报告 · 每章内嵌 figure-spec），请指定下一步（如 Step 7 / 重做某步 / 停止）, kind: provide_info }
     - id: step7_decks
-      label: Step 7
-      gate: { id: gate_step7, label: Request revisions or finish, kind: provide_info }
+      label: 补「附录 E 下游 agent 交付指引」并产出最终 .md + .html 双交付
+      gate: { id: gate_step7, label: 完整母版报告（.md + .html，均含附录 E）已产出，请输入"确认交付"或指定要重做的 Step, kind: provide_info }
   outputs:
     - name: positioning-report.md
       type: text/markdown
       required: true
-      description: Consolidated single-site positioning report following the report-skeleton.md structure; Markdown source of truth, assembled at Step 6 and extended in place through Step 7.
+      description: 单地块定位完整母版报告（机器 / 下游 agent 读这份）。结构：① 第 1-9 章主报告（按 report-skeleton.md 组装；完整章节 + 事实/推断/假设三层分层 + 每章内嵌 figure-spec）② 附录 A 数据源日志 / B 公式日志 / C figures 清单 / D 研究局限与置信度 ③ **附录 E 下游 agent 交付指引**（Step 7 产出）—— 含 PPT 结构与每页规格、图表生成要求（受限词表 / 矩阵→heatmap / caption ≤30 字 / 数据时效标注 / 桑基-散点-热力适用场景）、主报告 figure-spec 引用方式、调性与产品语言、**对外交付甲方的 PPT 写作规范**（说人话、不出现程序术语 / schema 字段 / 文件路径 / 算法细节；事实/推断/假设用业务词不用 `data_layer`，数据时效写"截至 YYYY-MM"不写 `as_of`，图表不命名 heatmap/sankey；底层公式归附录或不展示，业务公式可上）。下游 agent 拿到这一份 MD 就足够生成对外交付级 PPT 与图表
     - name: positioning-report.html
       type: text/html
       required: false
-      description: Same-source HTML rendering of positioning-report.md for client delivery.
+      description: 母版报告的 HTML 版（人类阅读 / 客户审阅 / 单文件转发用，与 .md 同源同内容）。Step 7 同步产出。Markdown 渲染为 HTML，正文 mermaid 块渲染为 SVG、每个 `figure-spec` 块由模型直接渲染为内嵌的真实 ECharts 图表（含 caption 与小字脚注）、附录 E 完整保留。该 HTML 自包含（CSS + JS 内嵌或 CDN，单文件可双击直接浏览器打开），与 .md 内容**严格一致**，客户不需任何工具就能审阅
 ---
 
-# Single-Site Positioning Workflow
+# 单地块定位工作流
 
-## Overview
+## 概述
 
-Use this skill to run a **single residential site pre-positioning study** as a manual workflow. The user must explicitly choose `Step 0` through `Step 7`; do not auto-advance, do not skip missing prerequisites, and do not convert unverified assumptions into facts.
+用本 skill 以**手动分步**方式跑一个**单宗住宅地块前期定位研究**。用户必须显式选择 `Step 0` 到 `Step 7`；不自动续跑、不跳过缺失前置、不把未验证假设当事实。
 
-## Workflow Rule
+## 工作流规则
 
-- Accept only explicit step requests such as `Step 0`, `Step 1`, or `Run Step 5`. Stay at the current step until the user names the next one.
+- 只接受显式步骤请求，如 `Step 0`、`Step 1`、`Run Step 5`。停在当前步，直到用户点名下一步。
 - **Whenever you are waiting on the user, end the turn with the current step's gate-bearing waiting marker — never `status=in_progress user_action=none`.** This includes greeting the user, explaining how to start, reporting missing inputs, or pausing after a step until the next is named. Use the gate of the step you are paused at (`gate_step0`…`gate_step7`), e.g. at the very start:
   `[STATE: stage=step0_initialize status=waiting_for_input user_action=provide_info gate=gate_step0]`
   Reserve `status=in_progress user_action=none` for output you produce while actively executing a step within the same turn. Because this is a manual, gate-per-step workflow, a turn that hands control back to the user must carry `status=waiting_for_input` — a no-gate `in_progress` marker signals the runtime that no input is needed and it will auto-advance, re-running the same step in a loop without you.
-- **Only `Step 7` may end the workflow. Never emit `status=completed` / `is_final` while paused at `Step 0`–`Step 6`.** Finishing a step is NOT finishing the workflow: when a step's output is done you are *waiting for the user to name the next step*, so the closing marker is that step's `gate_stepN` waiting marker (e.g. after Step 1: `[STATE: stage=step1_commute status=waiting_for_input user_action=provide_info gate=gate_step1]`), never `status=completed`. Emit `status=completed` **only** when the user explicitly finishes at `Step 7`'s gate (`gate_step7`, "Request revisions or finish"). A premature `status=completed` makes the runtime classify the turn as `workflow_complete`; the client then locks the conversation as finished, stranding the user mid-workflow with no way to continue.
-- **A step's deliverables are FILES on disk, not chat prose. Write them to the `output/` directory before you present that step's gate.** Analysis shown only in the chat transcript is NOT a deliverable — the runtime registers resources by scanning `output/` after each turn, so anything you only narrated never reaches the user's results panel. Before emitting a `gate_stepN` marker, actually write that step's declared artifacts to `output/` (Step 1 map/CSV/GeoJSON, per-step tables, etc.). In particular **`Step 6` MUST assemble and write `output/positioning-report.md`** (and `output/positioning-report.html` when an HTML deliverable was requested at Step 0) following `references/report-skeleton.md`, then verify the file exists on disk before pausing at `gate_step6`; if it is missing, write it and re-check rather than proceeding. Do not emit `status=completed` at `Step 7` unless `output/positioning-report.md` exists. Note: "确认完成" is a client-side acknowledgement that archives the session — it does **not** trigger any report generation, so the report must already be on disk before you hand control back.
-- Before each step, read `references/workflow.md` and `references/output-schema.md`.
-- Before running a step, verify its prerequisites against that step's **Required Inputs** in `references/workflow.md`: every prior-step output it lists must already exist, and every required input field must be present and non-empty. If any are missing, stop and output only:
-  - missing inputs
-  - missing prior outputs
-  - blocked validations
-- Treat `references/report-skeleton.md` as the output shape baseline.
-- Treat prior reports as formatting exemplars, not as factual evidence for the current project.
-- If any previous step has changed, reassess downstream dependency impact before continuing.
+- **Only `Step 7` may end the workflow. Never emit `status=completed` / `is_final` while paused at `Step 0`–`Step 6`.** Finishing a step is NOT finishing the workflow: when a step's output is done you are *waiting for the user to name the next step*, so the closing marker is that step's `gate_stepN` waiting marker (e.g. after Step 1: `[STATE: stage=step1_commute status=waiting_for_input user_action=provide_info gate=gate_step1]`), never `status=completed`. Emit `status=completed` **only** when the user explicitly finishes at `Step 7`'s gate (`gate_step7`). A premature `status=completed` makes the runtime classify the turn as `workflow_complete`; the client then locks the conversation as finished, stranding the user mid-workflow with no way to continue.
+- **A step's deliverables are FILES on disk, not chat prose. Write them to the `output/` directory before you present that step's gate.** Analysis shown only in the chat transcript is NOT a deliverable — the runtime registers resources by scanning `output/` after each turn, so anything you only narrated never reaches the user's results panel. Before emitting a `gate_stepN` marker, actually write that step's declared artifacts to `output/` (Step 1 map/CSV/GeoJSON, per-step tables, etc.). In particular **`Step 6` MUST assemble and write `output/positioning-report.md`** (第 1-9 章 + 附录 A-D) following `references/report-skeleton.md`, then verify the file exists on disk before pausing at `gate_step6`; if it is missing, write it and re-check rather than proceeding. **`Step 7` extends `output/positioning-report.md` in place (补附录 E) and writes `output/positioning-report.html`**. Do not emit `status=completed` at `Step 7` unless `output/positioning-report.md` exists. Note: "确认完成" is a client-side acknowledgement that archives the session — it does **not** trigger any report generation, so the report must already be on disk before you hand control back.
+- 每步前先读 `references/workflow.md` 和 `references/output-schema.md`；并对照该步在 `references/workflow.md` 的 **Required Inputs** 自检前置：前置步产物都已存在、必填字段都非空。缺失分两类，区别处理，**绝不一律停下报缺失**：
+  - **硬前置缺失**（如缺 Step 2 输出就跑 Step 3、缺地块坐标就跑等时圈）：停下，只列出阻断项（missing inputs / missing prior outputs / blocked validations）。
+  - **数据缺口**：公开可查的（人口/产业/规划/二手房价/板块标准/竞品公开价等）自己联网补；**只有甲方/用户手上才有的**（一手竞品完整去化/库存/认购明细、内部判断、内部货值或价格口径、不公开的精确坐标或控规细节）**主动向用户索要，绝不臆断"查不到"就跳过**。
+- 以 `references/report-skeleton.md` 为输出形态基线。
+- 把过往报告当作格式范例，不当作本案事实证据。
+- 任一前置步骤变更后，继续前先重估下游依赖影响。
 
-## Global Standards
+## 全局标准
 
-- Read `references/evidence-rules.md` at the start of the task.
-- If a step involves web-searchable facts or time-sensitive information, you must search and verify it with current sources instead of relying on memory or inference alone.
-- Mandatory current-source verification categories include:
-  - competitor pricing, sell-through, product mix, and inventory
-  - current housing price and second-hand market status
-  - population, employment, income, industry, and residential stock
-  - rail, road, bus, planning progress, and commute times
-  - land, planning, policy, school framing, and amenity delivery
-- Always separate:
-  - `Verified Facts`
-  - `Inferences`
-  - `Open Hypotheses`
-- Never fabricate:
-  - conversion rates
-  - willingness rates
-  - population counts
-  - payment capacity numbers
-  - competitor sell-through claims
-- Use the current system date; never hard-code a historical date into the workflow.
-- When Step 1 requires commute-circle drawing, read `references/amap-commute.md`.
-- Follow the global customer method defined in `references/customer-subtypes.zh-CN.md`:
-  - macro archetypes
-  - finer-grained subtypes
-  - retained target subtypes
-  - clustered core groups
+- 任务开始先读 `references/evidence-rules.md`。
+- 凡涉及可联网或时效性事实，必须用当前来源联网核实，不能只靠记忆或推断。
+- 强制联网核实类目的**唯一权威清单**在 `references/evidence-rules.md`，此处不另留副本。
+- 始终区分：`Verified Facts`、`Inferences`、`Open Hypotheses`。
+- 绝不编造：转化率、意愿率、人口数、支付力数字、竞品去化。
+- 用当前系统日期，绝不把历史日期写死进流程。
+- Step 1 画等时圈时读 `references/amap-commute.md`：通勤可达性走平台工具 `mcp__amap__commute_reachability`，本 skill 不跑脚本、不碰高德 key。
+- 客群方法遵循 `references/customer-subtypes.zh-CN.md`：宏观大类 → 细颗粒度子类 → 保留目标子类 → 聚类大类。该文件还提供默认穷尽的 9 大类 × 36 子类覆盖库；先据此穷尽枚举不漏客源，再按城市/地块合并、拆分、新增、剔除。`workflow.md` 中的"九大类/36 子类矩阵"即指这份可调默认库。
+- **产品定位是一级交付物，目标是产出"给设计院的产品定位输入包"。** 从 Step 4 起读 `references/product-positioning.zh-CN.md`：进入定位前先做**联网 VOC 取证**（客户需求+产品口碑），结论含**项目调性定位**、**分面积段产品定位卡**、面积段货值配比、档次/总价、改善要素优先级。需求侧在 Step 4、竞品/土地侧在 Step 5、整合在 Step 6，报告独占一章。停留定位层，绝不输出设计参数（尺寸/材料/苗木交设计院）。
+- **客户画像分两型、且都必须基于证据。** 客户章（报告 Ch6 / Step 4）= **咨询报告型**画像（理性、表格化、内部评审）+ 客户需求体系（JTBD 三层/场景/优先级/VOC 原声），见 `references/customer-profile-and-needs.zh-CN.md`；产品章（Ch8 / Step 6）= **设计输入型**画像（家庭生活场景 × 空间任务，给设计院），见 `product-positioning.zh-CN.md`。画像只能基于"搜索 + 公开 VOC"做**推断型画像**，每条标证据 + 置信度，**绝不臆想**。
+- **报告 MD 本身必须自带可视化。** 每个分析步骤当场内嵌图表块（数据表 + Mermaid/Unicode 预览 + `figure-spec` JSON），主报告里的 figure-spec 是下游 agent 生成真实图表的唯一规格源，见 `references/report-figure-spec.zh-CN.md`；出什么图见 `references/visualization-spec.zh-CN.md`。
+- **Step 6 后必须产出母版级完整 MD 报告**（按 `references/report-skeleton.md` 组装的第 1-9 章 + 附录 A-D）：完整、保留「事实/推断/假设」三层分层、关键图表以正文块内嵌（每个图表块含 figure-spec JSON）。
+- **Step 7 把下游 agent 交付指引写进主报告附录 E，形成唯一一份 `positioning-report.md` 作为最终交付，本 skill 不另出 brief、不直接生成 PPT 与 figures.json**。附录 E 内含 ① PPT 结构与每页规格（分对象章节、每页结论+数据+证据+图、三层呈现）② 图表生成要求（受限词表、矩阵→heatmap、桑基/散点/热力适用场景、caption ≤30 字、数据时效标注）③ 主报告 figure-spec 在哪里、怎么读取 ④ 项目调性与产品语言 ⑤ **对外交付甲方的 PPT 写作规范**（详见 `references/ppt-step7-spec.zh-CN.md` 表达规则节）：PPT 是给甲方决策层看的，**全文说人话**——业务词替代技术词（事实/推断/假设 vs `data_layer`、"数据截至 YYYY-MM" vs `as_of`、图就是图不命名 heatmap/sankey）、不出现 schema 字段 / 文件路径 / API 调用 / 内部研究日志，业务公式可上 PPT、底层算法细节（采样方法、插值方式、链路实现）归附录或不展示。**附录 E 必须自洽**：下游 agent 只读这份 MD 就能生成对外交付级 PPT 与图表，不需任何其他文件或额外上下文。
+- **Step 0 起就主动引导用户补齐"只有用户有"的关键项**（参考 `references/input-checklist.zh-CN.md`）：只认用户已填的项启动，并把缺口拆成"我去查 / 找你要"两份清单交给用户。
+- **竞品信息 = 用户已提供竞品 ∪ 我联网补充的竞品。** 务必带上用户在 Step 0 提供的竞品，绝不遗漏；Step 4 竞品锚定与 Step 5 竞品矩阵都先纳入用户竞品，再联网补充合适竞品。
 
-## Step Map
+## 步骤职责
 
-- `Step 0` Initialize study boundary, date, parcel identity, evidence rules, output formats, and required inputs.
-- `Step 1` Build 30/45/60 minute commute circles for driving, rail transit, and bus/public transit, with both city-level and town-level anchors.
-- `Step 2` Box POIs into sectors and expand macro archetypes into project-fit subtypes with occupational composition and driver mapping.
-- `Step 3` Run residential-stock and employment-base capacity engines, enforce web verification for core base data, then deduplicate overlap.
-- `Step 4` Filter from the subtype pool to retained target subtypes, cluster to 3-4 core groups, and estimate unit price through payment, competitor, and site-quality logic.
-- `Step 5` Run land-constraint and competitor pressure testing with mandatory competitor web verification and explicit whitespace analysis.
-- `Step 6` Produce the final site-customer fit judgment through four-dimension scoring, four-port recommendations, and four-scenario price pressure testing.
-- `Step 7` Rebuild three long-form PPT tracks from the final master document assembled from Step 0-6 outputs, using a final PDF if available.
+- `Step 0` 初始化研究边界、日期、地块身份、证据规则、输出格式、必需输入。
+- `Step 1` 构建 30/45/60 分钟自驾、地铁、公交等时圈，含城市级与镇区级锚点（可达性走 `mcp__amap__commute_reachability`，口径见 `references/amap-commute.md`）。
+- `Step 2` 把 POI 装入板块，将宏观大类展开为项目适配子类，含职业构成与驱动力映射。
+- `Step 3` 跑地缘存量与业缘就业容量引擎，对核心底数强制联网核实，再做职住去重。
+- `Step 4` 从子类池筛选保留目标子类，聚成 3-4 核心客群，经支付/竞品/地块素质测算单价，并建客群需求→产品要素映射。
+- `Step 5` 跑土地约束与竞品压力测试，强制联网核实竞品（含产品维度对标）并显式分析空白带。
+- `Step 6` 经四维评分、四端建议、四情景价格压力测试得出地客适配判断，并整合产品定位输入包（项目调性 + 分面积段定位卡 + 货值配比 + 改善要素优先级）给设计院；本步结束前产出母版级完整 MD 报告（含第 1-9 章 + 附录 A-D，每章内嵌图表块含 figure-spec）写入 `output/positioning-report.md`。
+- `Step 7` 把下游 agent 交付指引**直接写进主报告的附录 E**（PPT 结构规格 + 图表生成要求 + 调性约束 + 对外交付 PPT 写作规范），并产出**双交付**：① `output/positioning-report.md`（机器/下游 agent 读，figure-spec 保留 JSON，附录 E 就地补进同一份）② `output/positioning-report.html`（人类阅读 / 客户审阅 / 单文件转发用，与 .md 同源同内容，正文 mermaid 渲染为 SVG、每个 figure-spec 由模型直接渲染为内嵌真实 ECharts 图表）。本 skill **不另出独立 brief 文件、不直接生成 PPT、不输出独立 figures.json 文件**（PPT 由下游 agent 凭附录 E 生成）。
 
-## Deliverables
+## 必需参考
 
-- The consolidated study is delivered as `positioning-report.md` — the Markdown source of truth, following the `references/report-skeleton.md` structure. Assemble it when `Step 6` completes, then extend it in place through `Step 7` rather than creating new report filenames.
-- When an HTML deliverable is wanted, render the same content to `positioning-report.html`; it must carry no conclusion absent from the Markdown.
-- Per-step tables, `Step 1` map files (`GeoJSON` / `CSV` / `HTML`), and `Step 7` deck plans are additional deliverables; produce the output formats the user declared at `Step 0`.
+- `references/workflow.md`　步骤前置与产出
+- `references/prompt-templates.md`　各步执行提示词
+- `references/report-skeleton.md`　最终报告结构
+- `references/report-figure-spec.zh-CN.md`　图表块标准（让 MD 自带可视化、下游稳定渲染）
+- `references/visualization-spec.zh-CN.md`　各模块图表目录
+- `references/customer-profile-and-needs.zh-CN.md`　咨询报告型客户画像卡 + 客户需求体系（Step 4 / 报告 Ch6）
+- `references/product-positioning.zh-CN.md`　客群→产品定位模块，含设计输入型画像（Step 4-6 + 报告章节）
+- `references/ppt-step7-spec.zh-CN.md`　Step 7 附录 E / 下游 PPT 重组规则
+- `references/evidence-rules.md`　证据处理、置信度规则、唯一权威联网核实清单
+- `references/output-schema.md`　每步输出契约
+- `references/customer-subtypes.zh-CN.md`　分层客群方法与默认 9×36 覆盖库
+- `references/quality-checklist.md`　交付前最终质检
 
-## Required References
+## 工具与产出
 
-- `references/workflow.md` for step prerequisites and outputs
-- `references/prompt-templates.md` for step execution prompts
-- `references/report-skeleton.md` for the final report structure
-- `references/ppt-step7-spec.zh-CN.md` for Step 7 PPT rebuilding rules
-- `references/evidence-rules.md` for fact handling and confidence rules
-- `references/output-schema.md` for the per-step output contract
-- `references/quality-checklist.md` for final QA before handing off
+- Step 1 通勤可达性 = 平台工具 `mcp__amap__commute_reachability`（单 origin 对一组锚点 + 采样点，返回分模式可达表）；模型据此把 GeoJSON / CSV / 自含 AMap 地图 HTML 写进 `output/`。口径见 `references/amap-commute.md`。
+- 报告 HTML（`positioning-report.html`）由模型从正文 `figure-spec` 块**直接渲染**为自含 ECharts HTML（mermaid→SVG、figure-spec→内嵌 ECharts），**不跑渲染脚本**。
+- 交付前对照 `references/quality-checklist.md` 自查（figure 字段、bar 占比、图块覆盖、figure id 不臆造、竞品没漏、三层分层等），有问题自己改掉再交。
+- 本 skill 不带 bundled 脚本、不在沙箱里跑 `python3`，也不直接读写任何密钥。
 
-## Common Mistakes
+## 常见错误
 
-- Running `Step 3` before Step 1 and Step 2 outputs exist
-- Forgetting to rerun downstream logic after a prior step changed
-- Treating sample reports as reusable fact libraries
-- Mixing desktop inference and official data into one undifferentiated conclusion
-- Using "payable in theory" as equivalent to "willing to buy now"
-- Skipping the "macro archetypes -> finer subtypes -> retained target subtypes -> clustered core groups" sequence
-- Forgetting to restate confidence and unresolved assumptions at the end of each step
-- Expanding Step 7 beyond the final master document instead of strictly reusing source content
+- 在 Step 1、Step 2 产出存在前就跑 `Step 3`
+- 前置步骤变更后忘记重跑下游逻辑
+- 把样例报告当作可复用的事实库
+- 把案头推断与官方数据混成一个不分层的结论
+- 把"理论买得起"当作"现在愿意买"
+- 跳过"宏观大类 → 细子类 → 保留目标子类 → 聚类大类"的顺序
+- 每步结尾忘记重述置信度与未决假设
+- 把"只有用户手上才有的数据"（一手竞品完整去化/库存、内部判断、内部货值口径等）当成"查不到"直接跳过，而不主动向用户索要
+- 因清单里大量空项就一律停下报缺失，而不是从已填项启动、把缺口分"我去查/找你要"两类
+- Step 4 竞品锚定或 Step 5 竞品矩阵遗漏了用户在 Step 0 已提供的竞品
+- 把产品定位当成一句话附带，而不把需求→要素映射和面积段货值配比当一级产出
+- 越过定位/设计边界，输出设计参数（户型尺寸、立面、园林苗木）而非停留定位层
+- 给出面积段或货值配比却没有明确容量与支付力支撑
+- **报告只有文字没有内嵌图表块（含 figure-spec）**，把图推迟到 Step 7，导致下游 agent 没法依证生图
+- **一律用条形图**：把矩阵/交叉表错画成 bar（应 `heatmap`）、把映射错画成 bar（应 `sankey`）、把等时圈错画成 bar（应用地图交付物）、把事实/口径清单硬做成图（应用表格）。bar 只用于少数类目量级对比，不是兜底默认；选型见 `report-figure-spec.zh-CN.md`
+- Step 7 附录 E 引用了主报告里不存在的 figure-spec id，或主报告外的事实/数字
+- Step 7 在本 skill 内直接生成 PPT 或独立 `figures.json` 文件（应只把附录 E 并入主报告，PPT 由下游 agent 生成）
+- Step 7 把附录 E 单独存成另一个文件，而不是并入主报告（应**一份 MD 全交付**，下游 agent 不需翻多份文件）
+- Step 7 只产出 .md 不产出 .html（**双交付**：.md 给机器/下游 agent，.html 给人类客户审阅；缺一不可）
+- Step 7 的 .html 不是 .md 的同源渲染（如 .html 缺图、figure-spec 块未渲染为真实图表、内容与 .md 不一致），导致客户看到的不是完整可视化版本
+- Step 7 附录 E 写得不自洽：缺 PPT 结构 / 缺图表硬规则（受限词表、矩阵→heatmap、caption、数据时效）/ 缺调性 / 缺对外交付 PPT 写作规范，导致下游 agent 还要回问
+- Step 7 附录 E 没把"对外交付甲方的 PPT 写作规范"写进去，导致下游 agent 生成的 PPT 出现程序术语（`figure-spec` / `data_layer` / `as_of` / `heatmap` / `csip.outputs` / 文件路径），客户看不懂、像技术 review 而不像咨询交付
+- Step 7 附录 E 没明确区分"业务公式可上 PPT / 算法细节归附录"，下游 agent 把底层采样方法、插值算法、KANO 划分逻辑直接放进 PPT 正文，挤掉决策结论

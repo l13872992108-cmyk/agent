@@ -47,7 +47,6 @@ ENV NODE_PATH=/usr/local/lib/node_modules
 # Copy source code + skill assets
 COPY src/ ./src/
 COPY project_sources/ ./project_sources/
-COPY skills/ ./skills/
 
 # uvicorn imports ``api.main`` but the package lives under /app/src — without
 # PYTHONPATH the import fails before app.py's own sys.path bootstrap can run.

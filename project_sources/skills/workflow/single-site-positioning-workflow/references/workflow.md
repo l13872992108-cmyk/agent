@@ -1,301 +1,332 @@
-# Workflow
-
-## Operating Mode
-
-- This skill is **manual-step only**.
-- The user must explicitly request `Step 0` through `Step 7`.
-- Do not continue to the next step unless the user asks.
-- If a step is blocked, return the blockage list instead of partial execution.
-- If any prior step is updated, recomputed, or materially re-scoped, you must reassess whether downstream steps are invalid and state which later steps need reruns.
-
-## Global Method
-
-- Use the configurable layered customer method defined in `references/customer-subtypes.zh-CN.md`.
-- The method is fixed; the exact counts are not.
-- Default structure:
-  - macro archetypes
-  - finer-grained subtypes
-  - retained target subtypes
-  - 3-4 clustered core groups
-- Step 2 defines macro archetypes, finer-grained subtypes, board-level occupational structure, and driver mapping.
-- Step 4 filters from the subtype pool to retained target subtypes, then clusters upward into 3-4 core groups.
-- Final outputs must preserve both the clustered group view and the retained subtype evidence.
-
-## Mandatory Web-Verification List
-
-If a step touches any of the following, verify through current web search and cite the source:
-
-- competitor pricing, sell-through, product mix, launch rhythm, remaining inventory
-- current housing prices and second-hand market status
-- population, employment, income, industry, residential stock
-- rail, roads, bus, planning progress, and commute times
-- land, planning, policy, school-admission framing, amenity delivery
-- any fact implied to be current, latest, live, or present-state
-
-## Step 0 — Study Initialization
-
-### Required Inputs
-
-- city
-- parcel name
-- parcel address or coordinates
-- study objective
-- current system date
-- scope constraints
-- required output formats, including whether `md`, `PDF`, and `Excel/CSV` are needed
-
-### Required Checks
-
-- confirm the study is for one parcel only
-- declare evidence rules and no-fabrication rules
-- declare report output structure
-- force the anchor list to cover both:
-  - city-level nodes
-  - nearby town-level nodes
-
-### Outputs
-
-- project card
-- study scope statement
-- evidence and confidence rules
-- output-format list
-- missing-data checklist
-- step readiness map
-
-## Step 1 — Commute Circle and Reachability
-
-### Required Inputs
-
-- Step 0 outputs
-- parcel coordinates
-- target commute thresholds: 30/45/60 minutes
-- travel modes split into driving, rail transit, and bus/public transit
-- tiered anchor list:
-  - city-level anchors
-  - town-level anchors
-- planned network changes to test separately
-
-### Required Checks
-
-- read `amap-commute.md`
-- distinguish current conditions from planned rail/network effects
-- verify both city-level and town-level anchor coverage
-- output driving, rail-transit, and bus/public-transit results separately
-- require map outputs at minimum as `GeoJSON`, `CSV`, and `HTML`
-
-### Outputs
-
-- commute-circle definition
-- driving reachability summary
-- rail-transit reachability summary
-- bus/public-transit reachability summary
-- city-level anchor reachability table
-- town-level anchor reachability table
-- planned-rail impact notes
-- map/output file list including `GeoJSON`, `CSV`, and `HTML`
-
-## Step 2 — Sector Boxing and Customer Packing
-
-### Required Inputs
-
-- Step 1 outputs
-- sector naming standard
-- POI scan scope
-- macro customer archetype framework
-
-### Required Checks
-
-- all scanned POIs must be assigned to a sector
-- macro archetypes must be expanded into finer-grained subtypes that are sufficient for payment-capacity differentiation
-- board-level occupational structure must quantify at least:
-  - public-sector / institutional
-  - white-collar
-  - gold-collar
-  - self-employed
-  - business owner / operator
-- the four demand drivers must map to concrete subtypes, not just to sectors
-
-### Outputs
-
-- sector list
-- sector-to-POI mapping
-- nine-archetype and 36-subtype definition table
-- sector occupational-composition table
-- sector customer-structure summary
-- nine-type matrix
-- 36-subtype distribution matrix
-- payment-stability and income-slope framing
-- driver-to-subtype mapping table
-
-## Step 3 — Capacity Engine
-
-### Required Inputs
-
-- Step 2 outputs
-- residential-stock candidate pool
-- employment-base candidate pool
-- funnel logic and exclusion logic
-
-### Required Checks
-
-- current web verification is mandatory for:
-  - population
-  - residential stock
-  - employment / industry
-  - income or income proxies
-- keep residential and employment engines separate before merge
-- annotate all coefficients as verified, inferred, or pending
-- for every not-fully-verified coefficient, state:
-  - where to check
-  - what indicator to check
-  - why it remains inferred for now
-- perform overlap deduction explicitly
-
-### Outputs
-
-- residential replacement engine result
-- employment funnel result
-- overlap deduction logic
-- final sector capacity table
-- web-verified data list
-- coefficient verification note
-- assumptions and sensitivity notes
-
-## Step 4 — Customer Clustering and Payment Modeling
-
-### Required Inputs
-
-- Step 3 outputs
-- payment and asset assumptions
-- competitor and site-quality comparison results
-
-### Required Checks
-
-- unit-price logic must be estimated, not passively accepted from user input
-- estimate pricing through three intersecting lines:
-  - payment-capacity backsolve
-  - competitor anchoring
-  - site-quality adjustment
-- first filter from the subtype pool to retained target subtypes, then cluster upward into `3-4 core groups`
-- preserve subtype explanations after clustering
-- explicitly distinguish:
-  - theoretical affordability
-  - actual willingness to buy
-- output purchase triggers and resistance by subtype
-
-### Outputs
-
-- 36-subtype screening table
-- retained target subtype table
-- 3-4 core customer group definitions
-- capacity share per group
-- retained subtype notes
-- three-dimensional payment logic
-- unit-price estimation engine note
-- affordability vs willingness comparison table
-- conversion-factor estimation note
-- subtype-level triggers and resistance
-- suggested product and total-price fit
-
-## Step 5 — Land Constraint and Competitor Pressure Test
-
-### Required Inputs
-
-- Step 4 outputs
-- parcel planning conditions
-- competitor shortlist inputs
-
-### Required Checks
-
-- competitor facts must be web-verified across at least:
-  - price
-  - sell-through
-  - product mix
-  - launch rhythm
-  - remaining supply
-- separate competitors into stable matrix sections:
-  - first-hand near intercept
-  - cross-district substitute
-  - second-hand benchmark
-- output explicit misalignment / whitespace opportunity analysis
-
-### Outputs
-
-- land-constraint diagnosis
-- first-hand near-intercept matrix
-- cross-district substitute matrix
-- second-hand benchmark matrix
-- competitor verification list
-- pressure-test findings
-- misalignment opportunity analysis
-- pending external verification list
-
-## Step 6 — Final Fit and Decision Support
-
-### Required Inputs
-
-- Step 5 outputs
-- product and pricing boundary assumptions
-
-### Required Checks
-
-- fit evaluation must use structured scoring across:
-  - sector fit
-  - amenity fit
-  - site fit
-  - price-constraint fit
-- recommendations must be structured into:
-  - product
-  - total price
-  - marketing
-  - investment / land-acquisition
-- price pressure testing must cover:
-  - optimistic
-  - base
-  - pessimistic
-  - extreme pessimistic
-
-### Outputs
-
-- four-dimension fit scorecard
-- five-star radar or equivalent structured scoring note
-- product recommendation
-- total-price recommendation
-- marketing recommendation
-- investment recommendation
-- four-scenario price pressure test
-- major risks and mitigations
-
-## Step 7 — Three PPT Rebuilds
-
-### Default Configuration
-
-- Deck 1: General Positioning for land-acquisition / investment use
-- Deck 2: Marketing Deepening
-- Deck 3: Product Deepening
-- Default page count: 30-40 pages each
-
-### Required Inputs
-
-- all Step 0-6 outputs
-- if available, a final consolidated PDF may serve as the master document
-- if no final PDF exists, first consolidate Step 0-6 outputs into one master document
-- deck names and purposes, unless default configuration is retained
-- page count, unless default configuration is retained
-- presentation constraints
-
-### Required Checks
-
-- use the master document as the only factual source
-- do not add any fact, judgment, chart logic, or number outside the master document
-- allow only limited shared foundation pages across the three decks
-- ensure titles and conclusions use plain-language Chinese, not English
-
-### Outputs
-
-- master content pool
-- content-to-deck tagging map
-- three deck outlines
-- page-by-page plans for each deck
-- page-level full prompts for each deck
-- page-to-source mapping table
+# 工作流说明（canonical）
+
+> 本文件为唯一权威版本，语言统一为中文。
+
+## 运行模式
+
+- 本 skill 采用**纯手动分步驱动**。
+- 用户必须显式指定 `Step 0` 到 `Step 7`。
+- 不自动续跑，不自动跳步。
+- **硬前置不足**（如缺上一步产出、缺地块坐标）才停下并返回阻断项；**普通数据缺口不要一律停**：公开可查的自己联网补，只有甲方/用户手上才有的主动向用户索要，不臆断"查不到"就跳过。
+- 只要涉及可联网核实且具有时效性的内容，必须联网搜索并核实，不能凭记忆、经验或主观臆想直接下结论。
+- 任何前置步骤一旦更新、重算或改口径，必须重新评估后续步骤是否失效，并明确列出需要重跑的步骤。
+
+## 全局方法论
+
+- 客群方法论采用**可配置的分层筛选法**，详见 `references/customer-subtypes.zh-CN.md`。
+- 固定的是方法，不固定的是数量。
+- `customer-subtypes.zh-CN.md` 提供一份默认穷尽客群库（9 大类 × 36 子类）作为覆盖清单：先据此穷尽枚举，确保不漏客源，再按城市 / 地块合并、拆分、新增、剔除。下文出现的"九大类 / 36 子类矩阵"即指这份可调默认库，不是写死的数量。
+- 默认结构为：
+  - 宏观大类
+  - 更细颗粒度子类
+  - 保留目标子类
+  - 3-4 个聚类大类
+- Step 2 负责建立宏观大类、细颗粒度子类、板块职业构成和驱动力映射。
+- Step 4 负责从细颗粒度子类中筛选保留目标子类，并自下而上聚成 3-4 个核心客群。
+- 聚类完成后，不能丢失子类说明；最终结论必须同时保留"大类结论 + 子类证据"。
+
+## 产品定位与可视化（贯穿全流程）
+
+- **产品定位是一级产出，不是事后补一句。** 从 Step 4 起读 `references/product-positioning.zh-CN.md`：需求侧在 Step 4、竞品/土地侧在 Step 5、结论在 Step 6，并在报告中独占一章。停留在定位层，绝不输出设计参数。
+- **每个分析步骤都必须当场内嵌图表（图表块），而不是把图留到 Step 7。** 图表块标准见 `references/report-figure-spec.zh-CN.md`：每图 = 题注 + 数据表 + Mermaid/Unicode 预览 + `figure-spec` JSON，并汇总进 `figures.json`。出什么图见 `references/visualization-spec.zh-CN.md`。
+- MD 报告本身必须自带可视化；下游 Step 7 单份 PPT 与 HTML 只引用 `figures.json` 已有图号，不临场造图。
+
+## 强制联网核实清单
+
+只要步骤涉及可联网核实或具时效性的内容，必须联网核实并注明来源。类目清单以 `references/evidence-rules.md` 为唯一源，此处不再单列副本。
+
+## Step 0：研究初始化
+
+### 必需输入
+
+- 城市
+- 地块名称
+- 地块地址或坐标
+- 研究目标
+- 当前系统日期
+- 研究边界约束
+- 研究输出物格式要求（至少明确是否需要 `md`、`PDF`、`Excel/CSV`、`HTML 图表`）
+
+### 必需检查
+
+- 明确基准板块与锚点清单必须同时覆盖：
+  - 城市级节点
+  - 周边镇区级节点
+- 明确后续 Step 1 必须输出地图文件而非只有文字结论
+- 明确全流程采用图表块标准，报告自带可视化并产出 `figures.json`
+- 只认用户已填的输入项启动，不因清单里大量空项卡住（参考 `references/input-checklist.zh-CN.md`）
+- 把缺口拆成两类：「我去查」（公开可查）与「找你要」（只有用户有），并就「找你要」主动生成索取清单引导用户补充
+
+### 必需输出
+
+- 项目卡
+- 研究边界说明
+- 证据与置信度规则
+- 输出物格式清单
+- **缺口双清单**：
+  - 「我去查」清单：公开可查、由我联网补齐的项
+  - 「请你补充」清单：只有甲方/用户手上才有的项（如一手竞品完整去化/库存/认购、内部判断、内部货值或价格口径、不公开的精确坐标或控规细节、学籍学区表达限制等），逐条引导用户提供
+- 各步骤准备度清单
+
+## Step 1：等时通勤圈与可达性
+
+### 必需输入
+
+- Step 0 输出
+- 地块坐标（**GCJ-02 高德坐标系**，详见 `amap-commute.md` 坐标系一节）
+- 30/45/60 分钟阈值
+- **多环采样距离**（km，默认 4,8,12,16,20）—— 构建真等时圈 polygon 的前提，单环输出 polygon 很粗糙
+- 交通模式：自驾、地铁、公交
+- 分级锚点清单：城市级锚点、镇区级锚点
+- 规划轨道/路网变量
+
+### 数据职责
+
+- 你提供：地块坐标（GCJ-02）、必要的项目专属限制
+- 我补齐：城市级锚点、镇区级锚点、关键 POI、轨道/路网规划资料、可达性校验表
+
+### 必需检查
+
+- 所有坐标必须是 GCJ-02（不是 WGS-84，否则 marker / polygon 偏 ~500m）
+- 自驾 / 地铁 / 公交三类结果必须分拆输出，不能混成"公共交通"
+- 锚点必须有"城市级 + 镇区级"两级覆盖检查
+- 当前可达性与规划兑现后的可达性必须分开
+- **多环采样必须执行**（`sample_distances_km` 至少 3 环），否则等时圈 polygon 不可靠
+- 地图输出物必须至少包含 `GeoJSON`、`HTML`、锚点 CSV：用 `mcp__amap__commute_reachability` 取分模式可达表后，模型据此写到 `output/`（口径见 `amap-commute.md`）
+- 等时圈 HTML 作为 `external_html` 注册进 `figures.json`（见 `report-figure-spec.zh-CN.md`），不走 echarts 渲染
+
+### 必需输出
+
+- 等时圈定义
+- 自驾 / 地铁 / 公交可达性摘要（分列）
+- 城市级、镇区级锚点可达性明细表
+- 规划轨道影响说明
+- 地图与中间文件清单：`step1-isochrone.geojson` + `step1-isochrone.html` + 锚点可达性 CSV
+- 本步图表块清单（含 figure id）
+
+### 推荐做法
+
+- 一次性调用 `mcp__amap__commute_reachability`：传 origin（地块 GCJ-02 坐标）、阈值 30/45/60、travel_modes（driving + transit）、全部锚点 + 径向采样点（如 4/8/12/16/20 km），**不要每锚点一调**。
+- 从返回的分模式可达表勾画等时圈，由模型把 `step1-isochrone.geojson` + `step1-isochrone.html` + 锚点可达性 CSV 写进 `output/`。
+- 详细口径（坐标系、地铁/公交拆分、external_html 登记）见 `amap-commute.md`。
+
+## Step 2：板块装箱与客群装箱
+
+### 必需输入
+
+- Step 1 输出
+- 宏观客群分类法（默认 9×36 库）
+
+### 数据职责
+
+- 板块标准由我按城市房地产研究口径先建立
+- POI 底表由 Step 1 输出直接沉淀
+- 宏观客群需按项目特征拆成更细颗粒度子类
+
+### 必需检查
+
+- 所有扫描到的 POI 必须归入板块
+- 宏观客群必须细分到足够支持支付力差异判断的子类层级
+- 板块职业构成必须至少量化：体制内、白领、金领、个体经营、企业经营
+- 四类驱动力必须映射到具体子类，不能只做板块层抽象描述
+- 本步必须内嵌图表块（职业构成堆叠条、支付稳定性×收入斜率四象限、驱动力→子类映射），并加入 `figures.json`
+
+### 必需输出
+
+- 板块清单、POI-板块映射
+- 宏观大类与细颗粒度子类定义表
+- 各板块职业构成比例表
+- 板块人群结构摘要
+- 宏观大类矩阵、子类分布矩阵
+- 支付稳定性与收入斜率判断
+- 驱动力与子类映射表
+- 本步图表块清单（含 figure id）
+
+## Step 3：容量推演引擎
+
+### 必需输入
+
+- Step 2 输出
+- 漏斗与折损逻辑
+
+### 数据职责
+
+- 存量住宅底表、产业/单位底表、人口/就业/收入支撑数据由我联网搜索并交叉验证
+- 漏斗框架沿用当前版本
+
+### 必需检查
+
+- 下列数据必须联网验证：人口、存量住宅、就业与产业、收入或收入代理指标
+- 每个漏斗系数标为：已验证 / 推断 / 待验证
+- 对每个未完全验证的系数写明：去哪里查、查什么指标、为何暂用推断
+- 显式执行职住重叠去重
+- 本步必须内嵌图表块（容量漏斗、去重瀑布、分板块容量），并加入 `figures.json`
+
+### 必需输出
+
+- 地缘置换引擎结果、业缘漏斗引擎结果
+- 职住重叠去重逻辑
+- 分板块有效容量表
+- 联网验证数据清单、系数验证说明表、敏感性说明
+- 本步图表块清单（含 figure id）
+
+## Step 4：核心客群与支付力建模
+
+### 必需输入
+
+- Step 3 输出
+- 支付力与资产假设
+- 竞品与地块素质对标结果
+
+### 必需检查
+
+- 单价不能直接沿用用户口头输入，必须通过三线交汇测算：支付力反推、竞品锚定、地块素质修正
+- **竞品锚定必须先纳入用户在 Step 0 提供的竞品（连同其去化/库存/价格），再联网补充合适竞品；绝不遗漏用户已给的竞品**
+- 先做"子类池 → 保留目标子类"筛选，再做 `3-4 个大类` 聚类；聚类后保留子类说明
+- 必须显式区分"理论买得起"与"实际愿意买"
+- 必须对子类输出购买触发点与抗性点
+- **每个核心客群必须同时抽出"触发因素 trigger + 否决因素 deal-breaker"**（产品定位卡的命门字段，不留到 Step 6 现编）。trigger = 让这家"非买不可"的 2-3 个关键点；deal-breaker = "再便宜也不买"的 2-3 个关键点。两者均来自 VOC 原声 / 竞品流失 / 案场未成交访谈，标证据+置信度。字段口径与 `product-positioning.zh-CN.md` 二·补节一致，Step 6 直接引用。
+- **客群占比 % 必须三口径并出 + 算法声明**（套数 / 货值 / 去化贡献，加算法说明和置信度，详见 `output-schema.md` Step 4 硬规则与 `product-positioning.zh-CN.md` 第三节"主力客群口径声明"）
+- **每个核心客群必须有反例段**（200 字内，"这群人里有一部分其实不会买，为什么"，来自 VOC 流失声 / 竞品弃选理由 / 反向群体）
+- **客户类型识别先于面积段映射**：本步先识别细分客户类型（基于 Step 2 职业构成 + 板块二手存量 + 改善代际），再联网搜该类型的需求侧题材，映射到三维支付力档，再得出面积段。**面积段是映射结果，不是画像单位**（见 `customer-profile-and-needs.zh-CN.md`「工作顺序」节）。
+- **必须产出咨询报告型客户画像卡 + 客户需求体系**（JTBD 三层 / 场景 / 优先级 / VOC 原声），见 `customer-profile-and-needs.zh-CN.md`；**画像须基于"搜索+公开VOC"的推断，每条标证据+置信度，绝不臆想**
+- **进入产品定位前先做联网 VOC 取证**：搜本案板块 + 竞品的客户需求与产品体验口碑（户型亮点/槽点、社区、对车辆段/噪音等本案特殊点的评价），公开的自己搜并标来源与数据层，只有案场/内部有的进「请你补充」清单
+- **必须构建客群需求→产品要素映射表（产品定位需求侧），见 `product-positioning.zh-CN.md`；停留定位层，不出设计参数**
+- 本步必须内嵌图表块（容量占比、三维支付力、可买vs愿买 2×2、触发/抗性热力、客群-产品-总价匹配），并加入 `figures.json`
+
+### 必需输出
+
+- 子类池筛选表、保留目标子类表
+- 3-4 类核心客群定义、客群容量占比、子类保留说明
+- 三维支付力逻辑、单价测算引擎说明
+- 理论买得起 vs 实际愿意买 对照表、转化系数估算说明
+- 按子类输出的购买触发点与抗性点
+- **每个核心客群的触发因素 trigger + 否决因素 deal-breaker**（2-3 条，含 VOC 原声）
+- **每个核心客群占比的三口径数字 + 算法 + 置信度 + 替代算法区间**
+- **每个核心客群的反例段（200 字内）**
+- **各核心客群咨询报告型画像卡（基本盘+支付决策+触发抗性，带证据/置信度列）**
+- **客户需求体系表（JTBD 三层 × 场景 × 优先级 × VOC 原声 × 普遍性）**
+- **客群需求→产品要素映射表**
+- 产品与总价适配建议
+- 本步图表块清单（含 figure id）
+
+## Step 5：土地约束与竞品压力测试
+
+### 必需输入
+
+- Step 4 输出
+- 土地控规与物理条件
+- 竞品候选清单
+
+### 必需检查
+
+- **竞品集 = 用户在 Step 0 提供的竞品 ∪ 我联网补充的竞品**；务必带上用户已给的竞品（含其完整去化/库存/认购），不得遗漏，再联网扩出合适竞品
+- 竞品数据必须联网交叉验证，至少覆盖：价格、去化、主力产品、推售节奏、剩余货量；**用户已提供的一手竞品完整去化/库存若有缺口，向用户索要而非自行估算**
+- 竞品矩阵按三类稳定输出：一手近身拦截、跨区平替、二手标杆
+- **竞品还须做产品维度对标：面积段/户配、得房率、精装标准、园林/公区、改善亮点、已知差评点**
+- 必须单独输出错位机会分析，**含产品空白带，不只价格空白带**
+- 本步必须内嵌图表块（约束诊断、竞品定位散点、产品对标、价格-面积空白带），并加入 `figures.json`
+
+### 必需输出
+
+- 土地硬约束诊断
+- 一手近身拦截 / 跨区平替 / 二手标杆 三矩阵
+- **竞品产品维度对标矩阵**
+- 竞品验证清单、价格与产品压力测试
+- 错位机会分析（含产品+价格空白带）
+- 待补证问题清单
+- 本步图表块清单（含 figure id）
+
+## Step 6：最终适配与决策支持
+
+### 必需输入
+
+- Step 5 输出
+- 产品与价格边界假设
+
+### 必需检查
+
+- 地客适配必须按四维度结构化评分：板块匹配、配套匹配、地块匹配、价格约束匹配
+- 建议必须按四端结构化输出：产品、总价、营销、投拓
+- 价格压力测试必须覆盖四情景：乐观、基准、悲观、极端悲观
+- **必须整合产品定位结论（给设计院的输入包），见 `product-positioning.zh-CN.md`，至少含：**
+  - **项目调性定位**（调性关键词 + 设计语言方向，关键词回溯客群/VOC）
+  - **设计输入型客户画像（家庭生活场景 × 空间任务）**——区别于客户章的咨询报告型画像，讲这家人怎么生活、空间要完成什么"活"
+  - 面积段货值配比（主方案+备选）
+  - **各主力面积段产品定位卡**（目标客群/生活场景×空间任务/户型方向/产品语言/卖点体系/痛点规避/调性/竞品差异化）
+  - 产品档次/总价带、精装方向、改善要素优先级 + **配置档位（标配/选配/旗舰）**
+  - **竞品产品逐维对标表**
+- 本步必须内嵌图表块（四维适配雷达、四情景价格压力、风险矩阵、面积段货值配比、改善要素优先级），并加入 `figures.json`
+
+### 必需输出
+
+- 四维地客适配评分表
+- 5 星制雷达图或等价结构化评分说明
+- 产品建议
+- **项目调性定位（调性关键词 + 设计语言方向 + 客群依据）**
+- **设计输入型客户画像（家庭生活场景 × 空间任务）**
+- **面积段货值配比模型（主方案+备选）**
+- **各主力面积段产品定位卡（含产品语言 + 卖点体系）**
+- **产品档次 / 总价带定位**
+- **改善要素优先级 + 配置档位（标配/选配/旗舰）**
+- **竞品产品逐维对标表**
+- 总价建议、营销建议、投拓建议
+- 四情景价格压力测试
+- 核心风险与化解建议
+- 本步图表块清单（含 figure id）
+- **最终母版 MD 报告**（见下节"母版 MD 报告"）
+
+## 母版 MD 报告（核心交付物）
+
+Step 6 分析完成后，必须按 `references/report-skeleton.md` 组装出一份**完整的母版级 MD 报告**，这是 skill 的核心交付物之一（不是步骤输出的简单拼接）。
+
+- **完整**：覆盖 report-skeleton 全部章节，把 Step 0-6 整合成连贯报告。
+- **三层分层保留**：每章末尾保留「已验证事实 / 推断 / 未决假设」三层标注，读者能区分事实、推断、待补证。
+- **关键图表内嵌正文**：每章至少内嵌一个图表块（数据表 + Mermaid/Unicode 预览 + `figure-spec` JSON），所有图进 `figures.json`。
+- **是唯一母版**：作为 Step 7 PPT 的唯一事实源与唯一图源。
+
+配套交付：`figures.json`（图源清单）+ `report-figures.html`（用 `scripts/render_report_figures.py` 渲染的稳定可视化）。
+
+## Step 7：单份定位报告 PPT 重组
+
+详见 `references/ppt-step7-spec.zh-CN.md`。
+
+### 默认配置
+
+- **只产出 1 份 PPT**（不再是 3 份），默认 70-110 页（信息量优先，可调）
+- 同一份 PPT 内按章节分区服务不同主要汇报对象（投拓 / 营销 / 产品），用页眉标签区分
+- 每页至少 1 张图表，图表只引用 `figures.json` 已有图号
+- **信息自洽、非浓缩**：默认读者只看 PPT、不看 MD 报告，所以 PPT 必须能独立读懂——覆盖母版报告的全部关键结论与支撑，不丢章节、不做缩水摘要
+
+### 必需输入
+
+- Step 0-6 全部输出 + **母版 MD 报告** + `figures.json`
+- 母版 MD 报告（见上节）即重组母版；如已有最终 PDF 亦可作母版
+- PPT 页数与表达约束（如用户未改则沿用默认配置）
+
+### 必需规则
+
+- **母版 MD 报告是唯一事实源**，`figures.json` 是唯一图源
+- **每页信息自洽**：一句话结论 + 关键数据/数字 + 必要的支撑逻辑与口径 + 图 + 来源/数据层（事实/推断/假设）；不是只有标题加一张图
+- 信息量取自母版报告（搬更多内容，而非更少）；不允许新增母版外事实、判断、数据、客群、价格、竞品
+- 不允许临场造图：每页用图必须引用已有 figure id
+- 标题与结论必须讲人话，不用英文
+
+### 必需输出
+
+- 母版内容池
+- 章节-汇报对象分区表
+- 单份 PPT 详细大纲
+- 逐页提纲（页名 / 一句结论 / 对象标签 / 引用 figure id / 来源章节）
+- 逐页完整提示词
+- 页面来源映射表（含 figure id）
+
+## 产出自查（轻量，可选）
+
+出 figures.json / 母版报告 / PPT 后，可以跑一下 `scripts/audit_outputs.py` 快速自查（字段合法、bar 占比、figure id 有没有臆造、竞品有没有漏等）：
+
+```
+python3 scripts/audit_outputs.py --figures figures.json [--report 母版.md] [--ppt ppt.md] [--competitors "竞品A,竞品B"]
+```
+
+**有问题就直接改掉再交，不用搞分级流程/强制门控。** 脚本只是顺手帮你抓结构性疏漏，内容对不对仍要自己把关。

@@ -6,6 +6,27 @@
 
 ---
 
+## 2026-06-10（产品重构 Step 7 → 附录 E + 图表块体系；平台按 Path A 重适配）
+
+产品把报告体系重构为「figure-spec 图表块为中心 + 9 章 + 附录 A-E」，并把 Step 7 从「直接生成 PPT」改成「把下游 agent 交付指引写进母版报告附录 E、产出 .md + .html 双交付」。平台按 Path A 吸收全部业务方法论，但剥离 bundled 脚本机械层、保留既有平台不变量。
+
+**产品交付了什么：**
+
+- **Step 7 不再直接产 PPT**：改为把「PPT 结构规格 + 图表生成要求 + 调性约束 + 对外交付 PPT 写作规范」写进母版报告**附录 E**，PPT 交由下游 agent 凭附录 E 生成；本步同时产出 .md（机器/下游读）+ .html（客户审阅）双交付。
+- **报告重构**：第 1-9 章主报告 + 附录 A-D（数据源/公式/figures 清单/研究局限），每章内嵌图表块（数据表 + Mermaid/Unicode 预览 + `figure-spec` JSON）。
+- **新增 4 个 reference**：`customer-profile-and-needs.zh-CN.md`（咨询报告型客户画像 + JTBD 需求体系）、`product-positioning.zh-CN.md`（客群→产品定位 + 设计输入型画像）、`report-figure-spec.zh-CN.md`（图表块标准）、`visualization-spec.zh-CN.md`（各模块图表目录）。
+- 产品定位升为一级交付物（项目调性 + 分面积段定位卡 + 货值配比 + 改善要素优先级）；客户画像分「咨询报告型 / 设计输入型」两型且都要基于证据。
+- upstream 快照新增产品侧脚本 `render_report_figures.py`（figure-spec → ECharts HTML）、`audit_outputs.py`（结构层自查），并保留 `build_isochrones.py` / `validate_step_inputs.py`。
+
+**平台适配了什么（运行版 `workflow/`，`_upstream/` 不动）：**
+
+- **保留平台不变量**：① Step 1 通勤圈走 `mcp__amap__commute_reachability`（非 `build_isochrones.py`）② runtime 树**零 bundled 脚本** ③ CSIP STATE 纪律 3 段（防过早完成 + 强制 `output/positioning-report.md` 落盘，源 commit `0fc6514`）原样保留 ④ stage/gate id 不变（`step0_initialize…step7_decks` / `gate_step0…gate_step7`、kind 全 `provide_info`），仅把 label 换成更丰富的中文——**非 stage/gate 结构变化**，doc-map 无需同步。
+- **剥离脚本机械层（~20 行）**：`build_isochrones.py` → MCP 取数后模型写 GeoJSON/CSV/HTML 到 `output/`；`render_report_figures.py` → 模型从正文 figure-spec 块直接渲染自含 ECharts HTML；`audit_outputs.py` → 对照 `quality-checklist.md` 自查；`validate_step_inputs.py` → 模型按 `workflow.md` 的 Required Inputs 自检。涉及 `amap-commute.md` / `workflow.md` / `ppt-step7-spec` / `quality-checklist` / `report-skeleton` / `report-figure-spec` / `visualization-spec`。
+- **`figures.json` 作为模型自产数据 manifest 保留**（是数据不是脚本，不违反「零脚本」约束）；不声明为独立 output 文件。
+- **输出名沿用平台 `positioning-report.md` / `.html`**（非产品的 `aquria-geo-positioning-report.*`）：STATE 段硬引用此名、减 churn、避免品牌词进路径；`.md` `required: true`（STATE 纪律保证 completed 前已落盘）、`.html` `required: false`。
+- figure-spec 示例 `path` 由 `outputs/` 校正为平台 runtime 的 `output/`。
+- 验收：`validate_skill_frontmatter` 通过；`test_workflow_skills_frontmatter` / `test_csip_frontmatter_strict` / `test_skill_references_resolve`（14 reference 全 resolve）/ `test_security_sanitize` 全绿。
+
 ## 2026-05-26（高德脚本 → MCP tool）
 
 把 Step 1 通勤圈的跨边界能力从「skill 自带 Bash 脚本」迁成「平台 MCP tool」，业务流程不变。
