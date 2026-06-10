@@ -1258,6 +1258,79 @@ def test_demote_terminal_state_if_outputs_missing(tmp_path):
     assert out2 is terminal
 
 
+def test_demote_gate_state_if_stage_outputs_missing(tmp_path):
+    """Per-step gate guard: an output tagged ``stage=<id>`` must be on disk
+    before the turn pauses at that stage's waiting gate. Missing → demoted to
+    blocked/retry (control still returns to the user, but the step isn't
+    recorded as cleanly done). ``blocked``/terminal states and stages with no
+    tagged outputs are never touched — so a step blocked on a missing hard
+    prerequisite (no file produced by design) isn't falsely flagged."""
+    from types import SimpleNamespace
+
+    demote = runner_stream.demote_gate_state_if_stage_outputs_missing
+    ws = tmp_path / "ws"
+    (ws / "output").mkdir(parents=True)
+    outputs = [
+        SimpleNamespace(
+            name="step1-isochrone.html",
+            required=True,
+            media_type="text/html",
+            description=None,
+            stage="step1_commute",
+        ),
+        # An untagged final deliverable must be ignored by the per-gate guard.
+        SimpleNamespace(
+            name="positioning-report.md",
+            required=True,
+            media_type="text/markdown",
+            description=None,
+            stage=None,
+        ),
+    ]
+    gate = {
+        "status": "waiting_for_input",
+        "is_final": False,
+        "stage_id": "step1_commute",
+        "gate_id": "gate_step1",
+    }
+
+    # Stage's required file missing → demoted (copy), original untouched.
+    demoted, issues = demote(gate, str(ws), outputs)
+    assert [n for n, _ in issues] == ["step1-isochrone.html"]
+    assert demoted is not gate
+    assert demoted["status"] == "blocked"
+    assert demoted["is_final"] is False
+    assert demoted["user_action_required"] == "retry"
+    assert demoted["gate_id"] is None
+    assert "step1-isochrone.html" in demoted["blocking_reason"]
+    assert gate["status"] == "waiting_for_input", "original must not be mutated"
+
+    # File present → unchanged.
+    (ws / "output" / "step1-isochrone.html").write_text("<html/>", encoding="utf-8")
+    same, issues2 = demote(gate, str(ws), outputs)
+    assert issues2 == []
+    assert same is gate
+
+    # A different stage's gate → this stage's missing file is irrelevant.
+    (ws / "output" / "step1-isochrone.html").unlink()
+    other = {"status": "waiting_for_input", "is_final": False, "stage_id": "step2_sectors"}
+    out, issues3 = demote(other, str(ws), outputs)
+    assert issues3 == []
+    assert out is other
+
+    # status=blocked (hard-prereq missing) → never flagged even at this stage.
+    blocked = {"status": "blocked", "is_final": False, "stage_id": "step1_commute"}
+    out2, issues4 = demote(blocked, str(ws), outputs)
+    assert issues4 == []
+    assert out2 is blocked
+
+    # Terminal state → left to the terminal guard, not this one.
+    terminal = {"status": "completed", "is_final": True, "stage_id": "step1_commute"}
+    out3, issues5 = demote(terminal, str(ws), outputs)
+    assert issues5 == []
+    assert out3 is terminal
+
+
 class _CollectChannel:
     """Minimal channel: collect published frames for assertions."""
 

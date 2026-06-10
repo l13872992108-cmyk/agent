@@ -263,6 +263,15 @@ class OutputSpec(BaseModel):
       one platform-side retry; if still missing the response carries a
       ``missing_required_output:<name>`` warning. Optional outputs are
       silently skipped when absent.
+    - ``stage`` — optional stage_id this deliverable belongs to. When set, the
+      file is *also* enforced per-gate: a turn that pauses at that stage's
+      waiting gate without the (required) file on disk is demoted to
+      ``blocked`` (see ``runner.demote_gate_state_if_stage_outputs_missing``),
+      so an intermediate artifact narrated only in chat can't slip past its
+      step. When omitted the file is only checked at terminal (workflow
+      completion) — the legacy behaviour. The value must match a declared
+      ``csip.stages[].id``; a typo is dropped to ``None`` with a warning at
+      ``build_catalog`` (it would silently never enforce otherwise).
     - ``description`` — free text shown in audit logs and skill-author docs.
     """
 
@@ -273,6 +282,7 @@ class OutputSpec(BaseModel):
         serialization_alias="type",
     )
     required: bool = True
+    stage: str | None = None
     description: str | None = None
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -460,6 +470,26 @@ def build_catalog(
     stages: list[dict],
     outputs: list[OutputSpec] | None = None,
 ) -> StageCatalog:
+    stage_ids = {s["id"] for s in stages}
+    # An output tagged with a stage_id that doesn't exist would silently never
+    # enforce per-gate (the guard keys on stage match). Drop the bad tag to
+    # None — the file still gets terminal-checked, just not per-gate — and warn
+    # so the audit skill can flag the typo. Mirrors parse_skill_outputs's
+    # "keep the entry, log the defect" stance rather than crashing the skill.
+    cleaned: list[OutputSpec] = []
+    for spec in outputs or ():
+        if spec.stage is not None and spec.stage not in stage_ids:
+            logger.warning(
+                "[csip-outputs] output %r tags unknown stage=%r (declared: %s) "
+                "— dropping stage tag, terminal-only enforcement",
+                spec.name,
+                spec.stage,
+                sorted(stage_ids),
+            )
+            spec = spec.model_copy(update={"stage": None})
+        cleaned.append(spec)
+    outputs = cleaned
+
     stage_labels = {s["id"]: s["label"] for s in stages}
     gate_labels = {
         s["gate"]["id"]: s["gate"]["label"] for s in stages if s["gate"] is not None
@@ -641,6 +671,12 @@ def _format_outputs_block(outputs: list[OutputSpec]) -> str:
         if spec.media_type:
             bits.append(f"({spec.media_type})")
         bits.append("[required]" if spec.required else "[optional]")
+        # A stage tag means the file is enforced per-gate: it MUST be on disk
+        # before you pause at that stage's gate, not just at completion. Make
+        # that visible in the manifest so the model writes it at the right step
+        # instead of deferring everything to the end.
+        if spec.stage:
+            bits.append(f"@{spec.stage}")
         if spec.description:
             bits.append(f"— {spec.description}")
         lines.append(f"- {' '.join(bits)}")

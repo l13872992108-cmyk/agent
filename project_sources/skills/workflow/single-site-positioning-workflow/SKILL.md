@@ -30,13 +30,30 @@ csip:
       label: 补「附录 E 下游 agent 交付指引」并产出最终 .md + .html 双交付
       gate: { id: gate_step7, label: 完整母版报告（.md + .html，均含附录 E）已产出，请输入"确认交付"或指定要重做的 Step, kind: provide_info }
   outputs:
+    - name: step1-anchors.csv
+      type: text/csv
+      required: true
+      stage: step1_commute
+      description: 锚点可达性表（每锚点 × 每模式时长 + 阈值档），Step 1 据 `mcp__amap__commute_reachability` 返回的分模式可达表写出。口径见 `references/amap-commute.md`
+    - name: step1-isochrone.geojson
+      type: application/geo+json
+      required: true
+      stage: step1_commute
+      description: 等时圈多边形（每模式每档一个闭合 polygon，由采样点耗时勾画），Step 1 产出
+    - name: step1-isochrone.html
+      type: text/html
+      required: true
+      stage: step1_commute
+      description: 自含 Leaflet 等时圈地图（高德栅格瓦片底图、前端零 key、自驾/公交可切换 3 档 legend），Step 1 产出。骨架照抄 `references/amap-commute.md`，作为 external_html 登记进母版报告附录 C
     - name: positioning-report.md
       type: text/markdown
       required: true
-      description: 单地块定位完整母版报告（机器 / 下游 agent 读这份）。结构：① 第 1-9 章主报告（按 report-skeleton.md 组装；完整章节 + 事实/推断/假设三层分层 + 每章内嵌 figure-spec）② 附录 A 数据源日志 / B 公式日志 / C figures 清单 / D 研究局限与置信度 ③ **附录 E 下游 agent 交付指引**（Step 7 产出）—— 含 PPT 结构与每页规格、图表生成要求（受限词表 / 矩阵→heatmap / caption ≤30 字 / 数据时效标注 / 桑基-散点-热力适用场景）、主报告 figure-spec 引用方式、调性与产品语言、**对外交付甲方的 PPT 写作规范**（说人话、不出现程序术语 / schema 字段 / 文件路径 / 算法细节；事实/推断/假设用业务词不用 `data_layer`，数据时效写"截至 YYYY-MM"不写 `as_of`，图表不命名 heatmap/sankey；底层公式归附录或不展示，业务公式可上）。下游 agent 拿到这一份 MD 就足够生成对外交付级 PPT 与图表
+      stage: step6_fit
+      description: 单地块定位完整母版报告（机器 / 下游 agent 读这份）。结构：① 第 1-9 章主报告（按 report-skeleton.md 组装；完整章节 + 事实/推断/假设三层分层 + 每章内嵌 figure-spec）② 附录 A 数据源日志 / B 公式日志 / C figures 清单 / D 研究局限与置信度 ③ **附录 E 下游 agent 交付指引**（Step 7 产出）—— 含 PPT 结构与每页规格、图表生成要求（受限词表 / 矩阵→heatmap / caption ≤30 字 / 数据时效标注 / 桑基-散点-热力适用场景）、主报告 figure-spec 引用方式、调性与产品语言、**对外交付甲方的 PPT 写作规范**（说人话、不出现程序术语 / schema 字段 / 文件路径 / 算法细节；事实/推断/假设用业务词不用 `data_layer`，数据时效写"截至 YYYY-MM"不写 `as_of`，图表不命名 heatmap/sankey；底层公式归附录或不展示，业务公式可上）。下游 agent 拿到这一份 MD 就足够生成对外交付级 PPT 与图表。**stage=step6_fit：母版报告体（第 1-9 章 + 附录 A-D）必须在 Step 6 收尾前就写进 `output/`；Step 7 再就地补附录 E**
     - name: positioning-report.html
       type: text/html
       required: true
+      stage: step7_decks
       description: 母版报告的 HTML 版（人类阅读 / 客户审阅 / 单文件转发用，与 .md 同源同内容）。Step 7 同步产出。Markdown 渲染为 HTML，正文 mermaid 块渲染为 SVG、每个 `figure-spec` 块由模型直接渲染为内嵌的真实 ECharts 图表（含 caption 与小字脚注）、附录 E 完整保留。该 HTML 自包含（CSS + JS 内嵌或 CDN，单文件可双击直接浏览器打开），与 .md 内容**严格一致**，客户不需任何工具就能审阅
 ---
 
@@ -52,8 +69,12 @@ csip:
 - **Whenever you are waiting on the user, end the turn with the current step's gate-bearing waiting marker — never `status=in_progress user_action=none`.** This includes greeting the user, explaining how to start, reporting missing inputs, or pausing after a step until the next is named. Use the gate of the step you are paused at (`gate_step0`…`gate_step7`), e.g. at the very start:
   `[STATE: stage=step0_initialize status=waiting_for_input user_action=provide_info gate=gate_step0]`
   Reserve `status=in_progress user_action=none` for output you produce while actively executing a step within the same turn. Because this is a manual, gate-per-step workflow, a turn that hands control back to the user must carry `status=waiting_for_input` — a no-gate `in_progress` marker signals the runtime that no input is needed and it will auto-advance, re-running the same step in a loop without you.
+  - **例外——硬前置缺失（步骤根本没法跑、没产出任何声明文件）时，用 `status=blocked` 而不是 `status=waiting_for_input`**，例如缺地块坐标导致 Step 1 等时圈跑不了：`[STATE: stage=step1_commute status=blocked user_action=retry gate=gate_step1]`。原因：平台只对「步骤完成、停在 gate」的 `waiting_for_*` 状态做 per-gate 产物校验；硬前置缺失时你本就没该步文件，若仍发 `waiting_for_input` 会被误判成「该写没写」。`status=blocked` 明确告诉平台「这步因前置缺失没跑，别按缺产物处理」。**只有这一种「停下报缺失」走 blocked**；正常「向用户索要数据缺口、但步骤已部分推进/可推进」仍走 `waiting_for_input`。
 - **Only `Step 7` may end the workflow. Never emit `status=completed` / `is_final` while paused at `Step 0`–`Step 6`.** Finishing a step is NOT finishing the workflow: when a step's output is done you are *waiting for the user to name the next step*, so the closing marker is that step's `gate_stepN` waiting marker (e.g. after Step 1: `[STATE: stage=step1_commute status=waiting_for_input user_action=provide_info gate=gate_step1]`), never `status=completed`. Emit `status=completed` **only** when the user explicitly finishes at `Step 7`'s gate (`gate_step7`). A premature `status=completed` makes the runtime classify the turn as `workflow_complete`; the client then locks the conversation as finished, stranding the user mid-workflow with no way to continue.
-- **A step's deliverables are FILES on disk, not chat prose. Write them to the `output/` directory before you present that step's gate.** Analysis shown only in the chat transcript is NOT a deliverable — the runtime registers resources by scanning `output/` after each turn, so anything you only narrated never reaches the user's results panel. Before emitting a `gate_stepN` marker, actually write that step's declared artifacts to `output/` (Step 1 map/CSV/GeoJSON, per-step tables, etc.). In particular **`Step 6` MUST assemble and write `output/positioning-report.md`** (第 1-9 章 + 附录 A-D) following `references/report-skeleton.md`, then verify the file exists on disk before pausing at `gate_step6`; if it is missing, write it and re-check rather than proceeding. **`Step 7` extends `output/positioning-report.md` in place (补附录 E) and writes `output/positioning-report.html`**. Do not emit `status=completed` at `Step 7` unless `output/positioning-report.md` exists. Note: "确认完成" is a client-side acknowledgement that archives the session — it does **not** trigger any report generation, so the report must already be on disk before you hand control back.
+- **A step's deliverables are FILES on disk, not chat prose. Write them to the `output/` directory before you present that step's gate.** Analysis shown only in the chat transcript is NOT a deliverable — the runtime registers resources by scanning `output/` after each turn, so anything you only narrated never reaches the user's results panel. Before emitting a `gate_stepN` marker, actually write that step's declared artifacts to `output/`. **平台对带 `stage` 标的声明产物做 per-gate 强制**：你在某步 gate 停下交还用户时，frontmatter `csip.outputs[]` 里标了该 stage 的 required 文件若没落盘，平台会把这步降级为 `blocked` 退回——**步骤完成 marker 过不去**，等于这步白做。所以「步骤完成」前务必把文件按**声明的确切文件名**写好：
+  - `Step 1`（stage=step1_commute）必须写齐三件：`output/step1-anchors.csv`（锚点可达性表）+ `output/step1-isochrone.geojson`（等时圈多边形）+ `output/step1-isochrone.html`（自含 Leaflet 地图）。文件名照抄、别改名（改名平台认不出，按缺失处理）。
+  - **`Step 6`（stage=step6_fit）MUST assemble and write `output/positioning-report.md`**（第 1-9 章 + 附录 A-D）following `references/report-skeleton.md`，写完在 disk 上核验存在再停 `gate_step6`；缺了就补写重核，别往下走。
+  - **`Step 7`（stage=step7_decks）extends `output/positioning-report.md` in place（补附录 E）and writes `output/positioning-report.html`**。Do not emit `status=completed` at `Step 7` unless 两份都在 disk 上。Note: "确认完成" is a client-side acknowledgement that archives the session — it does **not** trigger any report generation, so the report must already be on disk before you hand control back.
 - **每个 Step 结束、把控制权交回用户前，可见回复的最后必须有一段明确的「收尾 + 引导」。** 这是给**用户**看的自然语言，和末尾那行 `[STATE: ...]` marker 是两回事——marker 会被平台从可见正文里剥掉，用户根本看不到，所以只发 marker 的话用户**不知道这一步已经结束、也不知道下一步该说什么**（测试中反馈的正是这个问题）。这段收尾固定放在所有交付内容之后、`[STATE]` marker 之前，格式照抄：
 
   ```
@@ -63,7 +84,7 @@ csip:
   ```
 
   - 末尾「下一步」选项必须与该步 `gate_stepN` 的 label 含义一致（哪些步可跳、能不能停）。
-  - 被阻断时（硬前置缺失）收尾换成：`⛔ **Step N 暂不能执行** ｜ 缺：<阻断项>。请补齐后回复「Step N」重试，或回复其他 Step。`
+  - 被阻断时（硬前置缺失）收尾换成：`⛔ **Step N 暂不能执行** ｜ 缺：<阻断项>。请补齐后回复「Step N」重试，或回复其他 Step。` —— 这种情形末尾 marker 用 `status=blocked user_action=retry`（见上「例外」），不要用 `waiting_for_input`。
   - **Step 7** 收尾换成：`✅ **完整定位报告已产出**（positioning-report.md + .html）。请回复「确认交付」归档，或指定要重做的 Step。`
 - 每步前先读 `references/workflow.md` 和 `references/output-schema.md`；并对照该步在 `references/workflow.md` 的 **Required Inputs** 自检前置：前置步产物都已存在、必填字段都非空。缺失分两类，区别处理，**绝不一律停下报缺失**：
   - **硬前置缺失**（如缺 Step 2 输出就跑 Step 3、缺地块坐标就跑等时圈）：停下，只列出阻断项（missing inputs / missing prior outputs / blocked validations）。

@@ -440,6 +440,73 @@ async def test_run_skill_blocks_when_required_output_still_missing_after_retry(m
 
 
 @pytest.mark.asyncio
+async def test_run_skill_blocks_when_stage_output_missing_at_gate(monkeypatch, tmp_path, tmp_results_dir):
+    """Per-step gate guard (batch path): a turn pausing at step1's gate without
+    that stage's declared file demotes to blocked — the intermediate artifact
+    can't slip past its step narrated only in chat. No retry (a gate hands back
+    to the user regardless), unlike the terminal path's one-nudge."""
+    sid = sessions.new_session_id()
+    workspace = tmp_path / sid / "workspace"
+    skill_dir = workspace / ".claude" / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: demo\n"
+        "description: test fixture\n"
+        "csip:\n"
+        "  mode: conversation\n"
+        "  stages:\n"
+        "    - id: step1\n"
+        "      label: One\n"
+        "      gate: { id: gate_step1, kind: provide_info }\n"
+        "  outputs:\n"
+        "    - name: step1-map.html\n"
+        "      type: text/html\n"
+        "      stage: step1\n"
+        "---\n\n# body\n",
+        encoding="utf-8",
+    )
+    (workspace / "output").mkdir(parents=True)
+
+    gate_turn = {
+        "message": "Step 1 done, pick next",
+        "skill_loaded": True,
+        "sdk_session_id": "sdk-1",
+        "session_state": {
+            "status": "waiting_for_input",
+            "stage_id": "step1",
+            "gate_id": "gate_step1",
+            "is_final": False,
+        },
+        "done": False,
+        "duration_ms": 10,
+        "cost_usd": 0.001,
+    }
+
+    monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace))
+    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
+
+    call_count = {"n": 0}
+
+    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+        call_count["n"] += 1
+        return gate_turn
+
+    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+
+    result = await runner.run_skill(
+        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+    )
+
+    assert call_count["n"] == 1, "per-gate guard does not nudge (a gate hands back regardless)"
+    assert result["done"] is False
+    assert result["session_state"]["status"] == "blocked"
+    assert "step1-map.html" in result["session_state"]["blocking_reason"]
+    assert "missing_stage_output:step1-map.html" in result.get("warnings", [])
+
+
+@pytest.mark.asyncio
 async def test_run_skill_disconnects_client_even_on_collect_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))

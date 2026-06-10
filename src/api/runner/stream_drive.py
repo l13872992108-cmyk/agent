@@ -27,6 +27,7 @@ from .. import csip
 from . import pool as pool
 from .stream_classify import (
     _classify_terminal_reason,
+    demote_gate_state_if_stage_outputs_missing,
     demote_terminal_state_if_outputs_missing,
 )
 
@@ -197,13 +198,24 @@ async def _drive_stream_turn(
                     gated, gate_issues = demote_terminal_state_if_outputs_missing(
                         dict(data), workspace, catalog.outputs
                     )
+                    gate_reason = "workflow-complete"
+                    if not gate_issues:
+                        # Not a terminal state (or terminal & complete) — try the
+                        # per-step gate guard: an intermediate file tagged for the
+                        # stage this turn is pausing at must be on disk before the
+                        # gate reaches the client.
+                        gated, gate_issues = demote_gate_state_if_stage_outputs_missing(
+                            dict(data), workspace, catalog.outputs
+                        )
+                        gate_reason = "step-gate"
                     if gate_issues and gated is not None:
                         outputs_gate_blocked = True
                         data = gated
                         evt = {"event": "state", "data": gated}
                         logger.warning(
-                            "[outputs-gate] workflow-complete demoted to blocked — "
+                            "[outputs-gate] %s state demoted to blocked — "
                             "required output(s) missing: %s",
+                            gate_reason,
                             [f"{n}:{r}" for n, r in gate_issues],
                         )
                 await main_channel.publish(evt)

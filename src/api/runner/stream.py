@@ -44,6 +44,9 @@ from .stream_classify import (
     _classify_terminal_reason as _classify_terminal_reason,
 )
 from .stream_classify import (
+    demote_gate_state_if_stage_outputs_missing as demote_gate_state_if_stage_outputs_missing,
+)
+from .stream_classify import (
     demote_terminal_state_if_outputs_missing as demote_terminal_state_if_outputs_missing,
 )
 from .stream_drive import (

@@ -501,6 +501,61 @@ def test_build_catalog_carries_outputs():
     assert catalog.outputs[0].media_type == "text/markdown"
 
 
+def test_output_spec_accepts_stage_tag():
+    """``stage:`` binds an output to the step that must produce it (per-gate
+    enforcement); defaults to None (terminal-only) when omitted."""
+    tagged = csip.OutputSpec.model_validate({"name": "step1.csv", "stage": "step1"})
+    assert tagged.stage == "step1"
+    assert csip.OutputSpec(name="final.md").stage is None
+
+
+def test_build_catalog_keeps_valid_stage_tag():
+    stages = csip.parse_skill_stages({"csip": {"stages": [{"id": "s1"}, {"id": "s2"}]}})
+    outputs = [csip.OutputSpec(name="a.csv", stage="s1")]
+    catalog = csip.build_catalog(stages, outputs)
+    assert catalog.outputs[0].stage == "s1"
+
+
+def test_build_catalog_drops_unknown_stage_tag(caplog):
+    """An output tagged with a stage_id no skill stage declares would silently
+    never enforce — drop the tag to None (terminal-only) and warn."""
+    import logging
+
+    stages = csip.parse_skill_stages({"csip": {"stages": [{"id": "s1"}]}})
+    outputs = [csip.OutputSpec(name="a.csv", stage="typo_stage")]
+    with caplog.at_level(logging.WARNING):
+        catalog = csip.build_catalog(stages, outputs)
+    assert catalog.outputs[0].stage is None
+    assert catalog.outputs[0].name == "a.csv", "the output itself is kept"
+    assert "typo_stage" in caplog.text
+
+
+def test_outputs_block_annotates_stage(tmp_path):
+    """A stage-tagged output surfaces ``@<stage>`` in the injected manifest so
+    the model knows to write it at that step, not defer to completion."""
+    skill_dir = tmp_path / ".claude" / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: demo\n"
+        "description: t\n"
+        "csip:\n"
+        "  mode: conversation\n"
+        "  stages:\n"
+        "    - id: step1\n"
+        "      label: One\n"
+        "  outputs:\n"
+        "    - name: step1-map.html\n"
+        "      type: text/html\n"
+        "      stage: step1\n"
+        "---\n\nbody\n",
+        encoding="utf-8",
+    )
+    skill = csip.build_skill_prompt("demo", "topic", str(tmp_path))
+    assert "output/step1-map.html" in skill.prompt
+    assert "@step1" in skill.prompt
+
+
 def test_build_skill_prompt_includes_outputs_block(tmp_path):
     """The prompt header lists declared outputs so the LLM sees the manifest."""
     skill_dir = tmp_path / ".claude" / "skills" / "demo"

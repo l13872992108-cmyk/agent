@@ -44,7 +44,10 @@ from .. import csip, sessions, storage
 from ..chat import collect_turn, generate_clean_summary
 from . import pool as pool
 from . import workspace as ws
-from .stream_classify import demote_terminal_state_if_outputs_missing
+from .stream_classify import (
+    demote_gate_state_if_stage_outputs_missing,
+    demote_terminal_state_if_outputs_missing,
+)
 
 logger = get_logger("api.runner")
 _audit = get_audit_logger()
@@ -165,7 +168,26 @@ async def _collect_with_outputs_retry(
         timeout=timeout,
         on_sdk_session_id=on_sdk_session_id,
     )
-    if not turn.get("done") or not catalog.outputs or workspace is None:
+    if not catalog.outputs or workspace is None:
+        return turn
+    if not turn.get("done"):
+        # Non-terminal turn pausing at a step gate: enforce that stage's
+        # declared intermediate files exist before the gate hands back to the
+        # user. No nudge (the gate hands back regardless) — demote the state in
+        # place, mirroring the SSE path's per-gate guard so batch + stream
+        # enforce the same contract.
+        demoted_state, gate_issues = demote_gate_state_if_stage_outputs_missing(
+            turn.get("session_state"), workspace, catalog.outputs
+        )
+        if gate_issues:
+            logger.warning(
+                "[outputs-gate] step-gate state demoted to blocked — "
+                "required output(s) missing: %s",
+                [f"{n}:{r}" for n, r in gate_issues],
+            )
+            turn = dict(turn)
+            turn["session_state"] = demoted_state
+            turn["warnings"] = [f"missing_stage_output:{n}" for n, _ in gate_issues]
         return turn
 
     from ..storage.scanner import collect_declared_outputs, required_issues

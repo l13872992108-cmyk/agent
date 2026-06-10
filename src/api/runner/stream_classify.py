@@ -88,6 +88,79 @@ def demote_terminal_state_if_outputs_missing(
     return demoted, issues
 
 
+# Statuses where the turn is handing control back to the user at a step's gate
+# (as opposed to ``blocked`` / ``error`` — explicit can't-proceed states the
+# skill uses for missing hard prerequisites, which must NOT trip the outputs
+# guard since the step legitimately produced nothing yet).
+_GATE_WAITING_STATUSES = frozenset(
+    {"waiting_for_input", "waiting_for_confirmation", "waiting_for_choice"}
+)
+
+
+def demote_gate_state_if_stage_outputs_missing(
+    state: dict | None,
+    workspace: str | Path | None,
+    outputs: Iterable[Any] | None,
+) -> tuple[dict | None, list[tuple[str, str]]]:
+    """Guard a per-step gate against the step's deliverables being unwritten.
+
+    The terminal guard (:func:`demote_terminal_state_if_outputs_missing`) only
+    fires at workflow completion. This sibling enforces *intermediate* files at
+    each step's gate: an output declared with ``stage=<id>`` MUST be on disk
+    before the turn pauses at that stage's waiting gate. Without this, a step's
+    artifact (e.g. the Step 1 isochrone map) narrated only in chat slips past
+    its gate — it never reaches the user's results panel, and the workflow
+    walks on as if the deliverable existed.
+
+    Fires only when **all** hold:
+
+    - the turn is pausing at a gate (``status`` ∈ :data:`_GATE_WAITING_STATUSES`)
+      and not terminal — ``blocked`` / ``error`` are skipped on purpose, so a
+      step blocked on a missing hard prerequisite (which produces no file by
+      design) is never flagged. Skills MUST emit ``status=blocked`` for the
+      hard-prereq case rather than reusing the step-complete waiting status.
+    - the current ``stage_id`` has ≥1 *required* output tagged for it, and
+    - at least one such output is missing / empty / malformed on disk.
+
+    Returns ``(demoted_state, issues)`` — ``demoted_state`` is a copy with
+    ``status=blocked``, ``user_action_required=retry`` so control still returns
+    to the user (a gate already does) but the step is not recorded as cleanly
+    done. Returns ``(state, [])`` unchanged otherwise. No in-turn nudge: a gate
+    hands back to the user regardless, and looping a nudge here would burn
+    tokens when the model keeps mis-naming the file (same stance the terminal
+    guard takes after its one upstream nudge). Shared by the batch + SSE paths.
+    """
+    if not state or workspace is None:
+        return state, []
+    stage_id = state.get("stage_id")
+    if not stage_id:
+        return state, []
+    if state.get("is_final") or state.get("status") not in _GATE_WAITING_STATUSES:
+        return state, []
+    stage_outputs = [
+        o for o in (outputs or []) if getattr(o, "stage", None) == stage_id
+    ]
+    if not stage_outputs:
+        return state, []
+
+    # Local import — same runner→storage cycle avoidance as the terminal guard.
+    from ..storage.scanner import collect_declared_outputs, required_issues
+
+    issues = required_issues(collect_declared_outputs(Path(workspace), stage_outputs))
+    if not issues:
+        return state, []
+
+    demoted = dict(state)
+    demoted["status"] = "blocked"
+    demoted["is_final"] = False
+    demoted["user_action_required"] = "retry"
+    demoted["gate_id"] = None
+    demoted["blocking_reason"] = "missing_stage_output:" + ",".join(
+        n for n, _ in issues
+    )
+    return demoted, issues
+
+
 def _classify_terminal_reason(
     state: dict | None,
     saw_invalid_marker: bool,
