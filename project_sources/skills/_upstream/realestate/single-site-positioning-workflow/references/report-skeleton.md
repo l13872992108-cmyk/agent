@@ -1,89 +1,190 @@
-# Report Skeleton
+# 母版 MD 报告规格（canonical · 中文）
 
-Use this as the preferred final report structure.
+本文件定义**最终母版级完整 MD 报告**的结构。这份 MD 报告是 skill 的核心交付物之一，也是 Step 7 PPT 的唯一事实源。
 
-## Cover
+## 母版报告五项硬要求
 
-- project name
-- city
-- parcel address
-- parcel type
-- gross buildable area if available
-- report date using the current system date
-- confidentiality line if needed
+1. **完整**：覆盖下列全部章节，把 Step 0-6 的分析整合成一份连贯报告，不是步骤输出的简单堆叠。
+2. **三层分层保留**：每一章末尾保留「已验证事实 / 推断 / 未决假设」三层标注（沿用 `output-schema.md` 与 `evidence-rules.md`），让读者能区分哪些是事实、哪些是推断、哪些待补证。
+3. **关键图表作为正文块内嵌**：每一章至少内嵌一个图表块（见 `report-figure-spec.zh-CN.md`：数据表 + Mermaid/Unicode 预览 + `figure-spec` JSON），报告本身即自带可视化，所有图汇总进 `figures.json`。图表类型见 `visualization-spec.zh-CN.md`。纯文字成章不合格。**图表必须在正文中穿插出现，不允许集中尾部或集中 Step 7**——读者翻到任何一章都应看到图。
+4. **可作母版**：是 Step 7 PPT 的唯一事实源与唯一图源；Step 7 不得引入母版外的事实或图。
+5. **三层呈现：正文 / 小字脚注 / 附录**（信息密度分层，让读者按需深入）：
 
-## Table of Contents
+   | 层级 | 放什么 | 不放什么 | 表现形式 |
+   |---|---|---|---|
+   | **正文层（决策级）** | 结论一句话、关键数字、客户/产品/价格/营销/投资判断、图（含 ≤30 字 caption） | 数据来源 URL、计算公式、算法细节、置信度证明过程 | 正常字号 |
+   | **小字脚注层（支撑级）** | 数据来源（"来源：高德 2026-05"）、口径声明、置信度（高/中/低 + 一句话理由）、算法名（"容量法 + 意愿法加权"）、as_of 日期 | 完整数据集、详细推导、原始 VOC 原文 | 灰色小字（`> 注：...` 或 figure 块的 `foot` 行） |
+   | **附录层（追溯级）** | 完整数据源日志、公式日志、`figures.json` 索引、研究局限、原始 VOC 摘录、详细算法推导、敏感性分析 | 决策结论（已在正文） | 报告末尾 `## 附录` 节 |
 
-- Chapter 1 Executive Summary
-- Chapter 2 Methodology and Data Sources
-- Chapter 3 Commute Circle and Reachability
-- Chapter 4 Sector Base and Customer Packing
-- Chapter 5 Capacity Engine
-- Chapter 6 Core Customer Clusters and Payment Modeling
-- Chapter 7 Land Constraints and Competitor Pressure Test
-- Chapter 8 Final Fit and Decision Support
-- Appendices
+   原则：**正文回答"决策是什么"，小字回答"为什么这么说"，附录回答"过程怎么走的"**。同一信息只在最合适的一层出现，不要三层都堆。读者扫正文能拿决策，看小字能服气，翻附录能复核。
 
-## Chapter 1 Executive Summary
+> 何时产出：Step 6 结束、分析全部完成后，按本结构组装出最终母版 MD 报告。
 
-- key conclusions
-- recommended product or pricing direction
-- major risks
-- confidence notes
-- major desktop-data contradictions if applicable
+## 封面
 
-## Chapter 2 Methodology and Data Sources
+- 项目名称、城市、地块地址、地块性质
+- 可用总建面（如有）
+- 报告日期（用当前系统日期）
+- 必要时加保密声明
 
-- research framework
-- source categories
-- calculation logic
-- evidence and confidence rules
+## 目录
 
-## Chapter 3 Commute Circle and Reachability
+- 第 1 章　执行摘要
+- 第 2 章　研究方法与数据来源
+- 第 3 章　通勤可达与区位
+- 第 4 章　板块基底与客群装箱
+- 第 5 章　容量推演引擎
+- 第 6 章　核心客群与支付力建模
+- 第 7 章　土地约束与竞品压力测试
+- 第 8 章　产品定位与货值建议
+- 第 9 章　最终适配与决策支持
+- 附录
 
-- current commute-circle logic
-- driving and transit comparison
-- anchor-node coverage
-- planned-network effects
+## 第 1 章　执行摘要
 
-## Chapter 4 Sector Base and Customer Packing
+- 核心结论
+- 推荐产品 / 价格方向
+- 主要风险
+- 置信度说明
+- 重大案头数据矛盾（如有）
+### 本章应出图
 
-- sector standard
-- POI mapping
-- nine-archetype structure
-- payment certainty framing
+| figure-id | 类型 | 图名 | 来源章节 |
+|---|---|---|---|
+| `fig-1-1` | `radar` | 地客适配雷达 | 第 9 章四维评分 |
+| `fig-1-2` | `treemap` 或 `stacked_bar` | 核心客群结构 | 第 6 章核心客群 |
 
-## Chapter 5 Capacity Engine
+> 每张图必须在 `figures.json` 注册 + 含结论 caption（≤30 字）。
 
-- residential replacement engine
-- employment funnel engine
-- overlap deduction
-- final effective capacity
+## 第 2 章　研究方法与数据来源
 
-## Chapter 6 Core Customer Clusters and Payment Modeling
+- 研究框架、五阶段逻辑
+- 来源分层、计算逻辑
+- 证据与置信度规则（事实/推断/假设）
+### 本章应出图
 
-- 3-4 core groups
-- payment-capacity ladder
-- willingness logic
-- product implications
+| figure-id | 类型 | 图名 | 来源章节 |
+|---|---|---|---|
+| `fig-2-1` | `sankey` 或 `card` | 研究方法流程 | Step 0-7 全流程 |
 
-## Chapter 7 Land Constraints and Competitor Pressure Test
+## 第 3 章　通勤可达与区位
 
-- hard land constraints
-- competitor classification
-- price and product pressure test
-- pending external verification needs
+- 现状等时圈逻辑
+- 自驾 / 地铁 / 公交对比
+- 城市级 + 镇区级锚点覆盖
+- 规划兑现影响
+### 本章应出图
 
-## Chapter 8 Final Fit and Decision Support
+| figure-id | 类型 | 图名 | 来源章节 |
+|---|---|---|---|
+| `fig-3-1` | `external_html` | 等时圈地图（30/45/60 分钟，自驾+公交） | Step 1 `build_isochrones.py` 输出 |
+| `fig-3-2` | `heatmap` | 锚点可达性矩阵（锚点 × 模式 × 阈值） | Step 1 锚点 CSV |
+| `fig-3-3` | `grouped_bar` 或 `line` | 规划兑现前后通勤时间对比 | Step 1 规划影响表 |
 
-- site-customer fit matrix
-- product recommendation
-- price pressure test
-- marketing interception priorities
-- key mitigations
+## 第 4 章　板块基底与客群装箱
 
-## Appendices
+- 板块标准、POI 映射
+- 宏观大类 → 子类结构（默认 9×36 库穷尽后裁剪）
+- 支付确定性框架
+### 本章应出图
 
-- Appendix A Data Source Log
-- Appendix B Formula Log
-- Appendix C Research Limitations
+| figure-id | 类型 | 图名 | 来源章节 |
+|---|---|---|---|
+| `fig-4-1` | `stacked_bar` | 各板块职业构成（100% 堆叠） | Step 2 职业构成表 |
+| `fig-4-2` | `scatter` | 支付稳定性 × 收入斜率 四象限 | Step 2 支付稳定性框架 |
+| `fig-4-3` | `sankey` | 驱动力 → 板块 → 子类 映射 | Step 2 驱动力映射表 |
+
+## 第 5 章　容量推演引擎
+
+- 地缘置换引擎、业缘漏斗引擎
+- 职住去重
+- 分板块有效容量
+### 本章应出图
+
+| figure-id | 类型 | 图名 | 来源章节 |
+|---|---|---|---|
+| `fig-5-1` | `funnel` | 地缘置换 / 业缘漏斗（双引擎） | Step 3 引擎 |
+| `fig-5-2` | `waterfall` | 容量去重瀑布（毛量 → 各级剔除 → 净有效） | Step 3 去重 |
+| `fig-5-3` | `treemap` | 分板块净有效容量 | Step 3 分板块容量 |
+
+## 第 6 章　核心客群与支付力建模
+
+完整方法见 `customer-profile-and-needs.zh-CN.md`（本章画像为**咨询报告型**：理性、表格化、适合内部评审；必须是基于搜索+VOC 的推断型画像，每条带证据/置信度，不臆想）。
+
+- 3-4 类核心客群
+- **咨询报告型客户画像卡**（基本盘：来源/生命周期/家庭结构/年龄/职业单位/收入构成/现居状态/资产；支付与决策：总价带/可买vs愿买/决策角色/资金来源/杠杆意愿；触发/抗性——每条带证据列+置信度）
+- **客户需求体系**（JTBD 三层：功能/情感/社会性 × 需求-场景 × 优先级 × VOC 原声 × 普遍性）
+- 支付力梯度、愿买逻辑
+- 客群需求→产品要素映射（产品定位需求侧）
+### 本章应出图
+
+| figure-id | 类型 | 图名 | 来源章节 |
+|---|---|---|---|
+| `fig-6-1` | `treemap` 或 `stacked_bar` | 核心客群容量占比（三口径并出） | Step 4 客群占比 |
+| `fig-6-2` | `stacked_bar` | 三维支付力（资产 / 现金流 / 总价天花板） | Step 4 三维定价 |
+| `fig-6-3` | `scatter` | 可买 vs 愿买 2×2 | Step 4 可买愿买拆分 |
+| `fig-6-4` | `heatmap` | 触发因素 / 否决因素 强度热力（客群 × 因素） | Step 4 trigger/deal-breaker |
+| `fig-6-5` | `heatmap` | 客户需求优先级热力（客群 × 需求 × KANO 等级） | Step 4 需求体系 |
+
+## 第 7 章　土地约束与竞品压力测试
+
+- 土地硬约束
+- 竞品三类分类（一手近身/跨区平替/二手标杆）
+- 价格与产品压力测试
+- 竞品产品维度对标
+- 待外部补证清单
+### 本章应出图
+
+| figure-id | 类型 | 图名 | 来源章节 |
+|---|---|---|---|
+| `fig-7-1` | `radar` 或 `heatmap` | 土地硬约束诊断 | Step 5 约束诊断 |
+| `fig-7-2` | `scatter` | 竞品定位散点（价格 × 档次，气泡=货量） | Step 5 竞品矩阵 |
+| `fig-7-3` | `scatter` | 价格-面积空白带 | Step 5 错位机会 |
+| `fig-7-4` | `heatmap` | 竞品产品维度对标矩阵 | Step 5 / 产品定位第七节 |
+
+## 第 8 章　产品定位与货值建议（给设计院的输入包）
+
+完整模块见 `product-positioning.zh-CN.md`。
+
+- 联网 VOC 取证小结（客户需求 + 产品体验口碑，含来源与数据层）
+- 客群需求→产品要素映射
+- **项目调性定位**（调性关键词 + 设计语言方向 + 客群依据）
+- **设计输入型客户画像**（家庭生活场景 × 空间任务）——区别于第 6 章咨询报告型画像，讲这家人怎么生活、空间要完成什么"活"
+- 面积段货值配比模型（主方案 + 备选）
+- **各主力面积段产品定位卡**（目标客群/生活场景×空间任务/户型方向/产品语言/卖点体系/痛点规避/调性/差异化）
+- 产品档次 / 产品系与总价带定位、精装标准方向
+- 改善要素优先级 + 配置档位（标配/选配/旗舰）
+- **竞品产品逐维对标表** + 相对竞品的产品空白带
+- 产品定位结论 / 设计院 brief
+- 边界：仅定位层，不出设计参数
+### 本章应出图
+
+| figure-id | 类型 | 图名 | 来源章节 |
+|---|---|---|---|
+| `fig-8-1` | `sankey` | 客群 → 需求 → 产品要素 三层关系 | 产品定位第一节映射 |
+| `fig-8-2` | `heatmap` | 设计输入型画像：家庭生活场景 × 空间任务 | 产品定位二·补节 |
+| `fig-8-3` | `stacked_bar` | 面积段货值配比多方案（刚需主导 / 改善主导 / 平衡） | 产品定位第三节 |
+| `fig-8-4` | `card` 或 `matrix_table` | 分面积段产品定位卡（每段一张） | 产品定位第四节 |
+| `fig-8-5` | `heatmap` | 改善要素优先级（要素 × 客群 × 配置档位） | 产品定位第六节 |
+| `fig-8-6` | `radar` | 项目调性关键词雷达 | 产品定位第二节 |
+
+## 第 9 章　最终适配与决策支持
+
+- 地客适配矩阵
+- 产品建议、价格压力测试
+- 营销拦截优先级
+- 关键化解建议
+### 本章应出图
+
+| figure-id | 类型 | 图名 | 来源章节 |
+|---|---|---|---|
+| `fig-9-1` | `radar` | 四维适配雷达（评分汇总） | Step 6 四维评分 |
+| `fig-9-2` | `waterfall` | 四情景价格压力测试（乐观/基准/悲观/极悲观） | Step 6 价格压力 |
+| `fig-9-3` | `heatmap` | 风险矩阵（概率 × 影响） | Step 6 风险表 |
+
+## 附录
+
+- 附录 A　数据源日志
+- 附录 B　公式日志
+- 附录 C　图表清单（`figures.json` 索引）
+- 附录 D　研究局限与置信度说明
