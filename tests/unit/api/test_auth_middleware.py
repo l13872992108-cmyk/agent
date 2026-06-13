@@ -5,8 +5,11 @@ from __future__ import annotations
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from api.auth import BearerTokenMiddleware
+
+_REGISTRY = {"s3cret-token": "test-caller", "other-token": "other-caller"}
 
 
 @pytest.fixture
@@ -19,10 +22,10 @@ def wrapped_app() -> TestClient:
         return {"status": "ok"}
 
     @inner.get("/api/v1/echo")
-    async def _echo():
-        return {"got": "you"}
+    async def _echo(request: Request):
+        return {"got": "you", "caller": request.state.caller}
 
-    wrapped = BearerTokenMiddleware(inner, token="s3cret-token")
+    wrapped = BearerTokenMiddleware(inner, token_registry=_REGISTRY)
     return TestClient(wrapped)
 
 
@@ -60,7 +63,24 @@ def test_correct_token_passes_through(wrapped_app: TestClient):
         "/api/v1/echo", headers={"Authorization": "Bearer s3cret-token"},
     )
     assert resp.status_code == 200
-    assert resp.json() == {"got": "you"}
+    assert resp.json()["got"] == "you"
+
+
+def test_caller_injected_into_state(wrapped_app: TestClient):
+    """Successful auth injects caller_name into request.state.caller."""
+    resp = wrapped_app.get(
+        "/api/v1/echo", headers={"Authorization": "Bearer s3cret-token"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["caller"] == "test-caller"
+
+
+def test_multiple_tokens_each_resolve_correct_caller(wrapped_app: TestClient):
+    """Each token in the registry resolves to its own caller name."""
+    r1 = wrapped_app.get("/api/v1/echo", headers={"Authorization": "Bearer s3cret-token"})
+    r2 = wrapped_app.get("/api/v1/echo", headers={"Authorization": "Bearer other-token"})
+    assert r1.json()["caller"] == "test-caller"
+    assert r2.json()["caller"] == "other-caller"
 
 
 def test_bearer_scheme_is_case_insensitive(wrapped_app: TestClient):
@@ -71,9 +91,8 @@ def test_bearer_scheme_is_case_insensitive(wrapped_app: TestClient):
     assert resp.status_code == 200
 
 
-def test_empty_token_constructor_rejected():
-    """Defensive: a misconfigured deployment that passes an empty token
-    must fail loudly rather than auth-bypass everything."""
+def test_empty_registry_constructor_rejected():
+    """Defensive: an empty registry must fail loudly rather than bypass auth."""
     inner = FastAPI()
     with pytest.raises(ValueError):
-        BearerTokenMiddleware(inner, token="")
+        BearerTokenMiddleware(inner, token_registry={})

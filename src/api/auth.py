@@ -54,13 +54,32 @@ _BYPASS_PATHS: frozenset[str] = frozenset(
 
 
 class BearerTokenMiddleware:
-    """ASGI middleware that requires ``Authorization: Bearer <token>``."""
+    """ASGI middleware that requires ``Authorization: Bearer <token>``.
 
-    def __init__(self, app: ASGIApp, token: str) -> None:
-        if not token:
-            raise ValueError("BearerTokenMiddleware requires a non-empty token")
+    Accepts a *registry* ``{token: caller_name}`` so multiple callers
+    (portal, datavibe, CI bots…) can each carry their own token without
+    sharing credentials. All tokens are compared with ``secrets.compare_digest``
+    in a single full-scan loop — no early exit — to prevent timing side-channels.
+
+    On success the ``caller_name`` is injected into ``scope["state"]["caller"]``
+    so downstream request-logging middleware can record which client called.
+    """
+
+    def __init__(self, app: ASGIApp, token_registry: dict[str, str]) -> None:
+        if not token_registry:
+            raise ValueError(
+                "BearerTokenMiddleware requires a non-empty token_registry"
+            )
         self.app = app
-        self._token = token
+        self._registry = token_registry
+
+    def _lookup(self, token: str) -> str | None:
+        """Constant-time scan — always iterates the full registry, never exits early."""
+        matched: str | None = None
+        for registered, name in self._registry.items():
+            if secrets.compare_digest(token, registered):
+                matched = name
+        return matched
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         # Only HTTP carries Authorization headers. WebSocket / lifespan pass
@@ -105,11 +124,9 @@ class BearerTokenMiddleware:
             await self._send_error(send, 401, "Authorization header missing or invalid")
             return
 
-        # ``compare_digest`` is the standard constant-time string compare;
-        # a normal ``==`` would short-circuit on the first mismatching byte
-        # and let a remote attacker recover the secret one byte per request.
         token = auth_header[len("bearer ") :].strip()
-        if not secrets.compare_digest(token, self._token):
+        caller = self._lookup(token)
+        if caller is None:
             logger.warning(
                 "[auth-reject] reason=invalid_token path=%s client_ip=%s",
                 scope["path"],
@@ -123,6 +140,8 @@ class BearerTokenMiddleware:
             await self._send_error(send, 401, "Invalid token")
             return
 
+        # Inject caller so request-logging middleware can record which client called.
+        scope.setdefault("state", {})["caller"] = caller
         await self.app(scope, receive, send)
 
     async def _send_error(self, send: Send, status_code: int, message: str) -> None:

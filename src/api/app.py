@@ -170,10 +170,14 @@ def _verify_production_config() -> None:
         return
 
     problems: list[str] = []
-    if not os.getenv("API_AUTH_TOKEN", "").strip():
+    if (
+        not os.getenv("API_AUTH_TOKEN", "").strip()
+        and not os.getenv("API_AUTH_TOKENS_FILE", "").strip()
+    ):
         problems.append(
-            "API_AUTH_TOKEN is unset — /api/v1/* would be unauthenticated. "
-            "Set it in .env or unset STRICT_PRODUCTION_CHECK."
+            "Neither API_AUTH_TOKEN nor API_AUTH_TOKENS_FILE is set — "
+            "/api/v1/* would be unauthenticated. "
+            "Set one of them in .env or unset STRICT_PRODUCTION_CHECK."
         )
     # Delegate parse + ``*`` reject to the same resolver the middleware uses;
     # an empty return here means the env var was unset / blank.
@@ -618,20 +622,24 @@ def create_app() -> FastAPI:
         return Response(content=body, media_type=ctype)
 
     # Auth wraps the FULL app — including FastAPI exception handlers and any
-    # future mounts — at the ASGI border. Opt-in: when ``API_AUTH_TOKEN`` is
-    # unset (e.g. local dev) the middleware is skipped and ``/api/v1/*`` is
-    # open. Production deployments MUST set it; ``docker-compose.yml`` already
-    # threads the env var through.
-    auth_token = os.getenv("API_AUTH_TOKEN", "").strip()
-    if auth_token:
+    # future mounts — at the ASGI border. Opt-in: when neither API_AUTH_TOKEN
+    # nor API_AUTH_TOKENS_FILE is set (e.g. local dev) the middleware is
+    # skipped. Production deployments MUST set one of them.
+    from token_config import load_token_registry
+
+    token_registry = load_token_registry(
+        os.getenv("API_AUTH_TOKENS_FILE") or None,
+        os.getenv("API_AUTH_TOKEN") or None,
+    )
+    if token_registry:
         from .auth import BearerTokenMiddleware
 
-        wrapped = BearerTokenMiddleware(app, auth_token)
-        log.info("[auth] bearer-token enabled")
+        wrapped = BearerTokenMiddleware(app, token_registry)
+        log.info("[auth] bearer-token enabled (%d token(s))", len(token_registry))
         return wrapped  # type: ignore[return-value]
     log.warning(
-        "[auth] API_AUTH_TOKEN unset — API endpoints are unauthenticated. "
-        "Set the env var in production."
+        "[auth] API_AUTH_TOKEN / API_AUTH_TOKENS_FILE unset — API endpoints are unauthenticated. "
+        "Set one of them in production."
     )
     return app
 
