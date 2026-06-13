@@ -333,6 +333,45 @@ async def _periodic_load_snapshot() -> None:
             log.warning("[load-snapshot] failed: %s", exc)
 
 
+async def _periodic_skill_hub_poll() -> None:
+    """后台轮询 Skill Hub，自动拉取已发布的新版本 skill。
+
+    轮询间隔由 ``SKILL_HUB_POLL_INTERVAL`` 控制（秒，默认 300，0 = 禁用）。
+    未设置 ``SKILL_HUB_URL`` 时每轮静默跳过（pull_skills 内部判断）。
+    检测到 hash 变化后调 regenerate_all(clean=False) 刷新 symlink，
+    不影响正在运行的 SDK 子进程。
+    新增 skill 的安全脱敏注册需重启方可生效（安全 registry 仅在启动期构建）。
+    """
+    from generate_projects import LambdaConfirmator, regenerate_all
+    from skill_hub_pull import poll_interval, pull_skills
+
+    interval = poll_interval()
+    if not interval:
+        log.info("[skill-hub-poll] SKILL_HUB_POLL_INTERVAL=0, background poll disabled")
+        return
+
+    log.info("[skill-hub-poll] started, interval=%ds", interval)
+    # 首轮先采集基线（启动期已 pull 过一次），不触发 regenerate
+    last_hashes: dict[str, str] = await asyncio.to_thread(pull_skills)
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            current = await asyncio.to_thread(pull_skills)
+            changed = {k for k, v in current.items() if last_hashes.get(k) != v}
+            if changed:
+                log.info(
+                    "[skill-hub-poll] %d skill(s) updated: %s — regenerating",
+                    len(changed),
+                    changed,
+                )
+                await asyncio.to_thread(
+                    regenerate_all, clean=False, confirmator=LambdaConfirmator(True)
+                )
+            last_hashes = current
+        except Exception as exc:
+            log.warning("[skill-hub-poll] poll cycle failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from generate_projects import LambdaConfirmator, regenerate_all
@@ -460,12 +499,13 @@ async def lifespan(app: FastAPI):
     cleanup_task = asyncio.create_task(_periodic_cleanup())
     pool_evict_task = asyncio.create_task(_periodic_pool_evict())
     load_snapshot_task = asyncio.create_task(_periodic_load_snapshot())
+    hub_poll_task = asyncio.create_task(_periodic_skill_hub_poll())
     try:
         yield
     finally:
-        for task in (cleanup_task, pool_evict_task, load_snapshot_task):
+        for task in (cleanup_task, pool_evict_task, load_snapshot_task, hub_poll_task):
             task.cancel()
-        for task in (cleanup_task, pool_evict_task, load_snapshot_task):
+        for task in (cleanup_task, pool_evict_task, load_snapshot_task, hub_poll_task):
             try:
                 await task
             except asyncio.CancelledError:

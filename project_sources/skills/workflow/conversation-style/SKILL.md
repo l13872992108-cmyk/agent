@@ -60,3 +60,5 @@ When the user confirms ("可以了" / "没问题" / "就这样" / explicit appro
 
 - Don't add a fixed closing sentence like "好，就这样定了。" or "以上就是全部内容"
 - Don't embed any control fields into the prose body
+
+<!-- e2e-test-bump -->

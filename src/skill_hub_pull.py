@@ -59,6 +59,15 @@ def _hub_channel() -> str:
     return os.getenv("SKILL_HUB_CHANNEL", _DEFAULT_CHANNEL).strip()
 
 
+def poll_interval() -> int:
+    """后台轮询间隔（秒）。0 表示禁用后台轮询，仅在启动期拉取一次。默认 300s。"""
+    try:
+        v = int(os.getenv("SKILL_HUB_POLL_INTERVAL", "300"))
+        return max(0, v)
+    except ValueError:
+        return 300
+
+
 def _headers() -> dict[str, str]:
     token = _hub_token()
     if token:
