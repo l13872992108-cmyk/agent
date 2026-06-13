@@ -370,6 +370,16 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         log.warning("[startup] async reconcile failed: %s", exc)
 
+    # Pull published skills from Skill Hub registry (if SKILL_HUB_URL is set).
+    # Must run BEFORE regenerate_all so the symlink layer sees the pulled files.
+    # Fails soft — pull error logs a warning but does not block startup.
+    try:
+        from skill_hub_pull import pull_skills
+
+        await asyncio.to_thread(pull_skills)
+    except Exception as exc:
+        log.warning("[startup] skill-hub pull failed: %s", exc)
+
     # Diff-sync mode (clean=False): only writes/replaces symlinks that need
     # updating. Idempotent and won't rmtree projects/ out from under any
     # SDK subprocess that may be reading. For a full clean rebuild during

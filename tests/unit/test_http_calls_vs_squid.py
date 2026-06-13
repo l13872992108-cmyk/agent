@@ -55,6 +55,7 @@ _EXAMPLE_HOSTS = frozenset({
     "admin.example.com",
     "app.example.com",
     "kb.example.com",
+    "localhost",        # skill_hub_pull.py docstring config example (SKILL_HUB_URL)
     # SSRF / private-range test fixtures
     "1.2.3.4",
     "10.0.0.1",
