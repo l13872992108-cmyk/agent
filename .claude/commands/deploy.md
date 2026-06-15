@@ -56,6 +56,21 @@ ssh datavibe 'sudo -iu platform bash -lc "podman exec agent-skill-platform grep 
 ```
 期望：VERSION = 本次 commit、容器 running、grep ≥1。
 
+## Phase 3.5 — 打 release tag（上线验证通过后必做）
+
+给已部署 commit 打**带注释 tag**，把"线上正在跑哪个 commit"沉淀进 git 历史——`/release-notes` 的基线优先取它（离线可用，不必每次 SSH 读 VERSION）。
+
+```bash
+cd /Users/kingsonwu/programming/miao2016/agent-skill-platform
+TAG=$(date -u +deploy-%Y%m%d-%H%M)
+git tag -a "$TAG" -m "deployed $(git rev-parse --short HEAD) at $(date -u +%FT%TZ) by $(whoami)"
+git push origin "$TAG"
+```
+
+- tag 必须打在 **Phase 3 验证通过的那个 commit**（= 线上 VERSION），不在验证前打。
+- 回滚（换回旧镜像）后**删掉刚打的 tag**：`git tag -d "$TAG" && git push origin :refs/tags/"$TAG"`，别让 tag 指向一个没真正在线上跑的 commit。
+- semver `vX.Y.Z` tag 留给手动 cut 正式版本，与 `deploy-*` 前缀不冲突、互不影响 `/release-notes` 基线。
+
 ## Phase 4 — 刷新在跑会话的 skill 快照（仅 `skill-change`）
 
 会话首轮把 skill **拷贝**进 `results/<platform_session_id>/workspace/.claude/skills/<skill>/SKILL.md`；
@@ -84,4 +99,4 @@ ssh datavibe "sudo -iu platform bash -lc 'echo $B64 | base64 -d | podman exec -i
 
 ## Report
 
-汇总：commit/VERSION、COPY 层是否重建、自检结果、（改 skill 时）容器内 grep 命中 + 刷新了哪些 session 快照。
+汇总：commit/VERSION、COPY 层是否重建、自检结果、本次 release tag（`deploy-*`）、（改 skill 时）容器内 grep 命中 + 刷新了哪些 session 快照。
