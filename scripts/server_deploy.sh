@@ -225,6 +225,15 @@ else
   APP_NET_ARGS+=(-e "NO_PROXY=localhost,127.0.0.1,${SQUID_NAME}")
 fi
 
+# Per-caller token registry: mount the tokens file into the container when it
+# exists so a ``.env`` ``API_AUTH_TOKENS_FILE=/app/tokens.toml`` can resolve it.
+# Absent → no-op (single-``API_AUTH_TOKEN`` mode unaffected). Must mirror the
+# same mount in server_load_and_run.sh — both are independent ``podman run``
+# sites; whichever deploy path runs must mount the file or the loader fail-loud
+# crashes on startup when API_AUTH_TOKENS_FILE is set in .env.
+TOKENS_MOUNT=()
+[ -f "$REMOTE_DIR/tokens.toml" ] && TOKENS_MOUNT+=(-v "$REMOTE_DIR/tokens.toml:/app/tokens.toml:ro,Z")
+
 podman run -d \
   --name "$CONTAINER_NAME" \
   "${APP_NET_ARGS[@]}" \
@@ -232,6 +241,7 @@ podman run -d \
   -v "$REMOTE_DIR/results:/app/results" \
   -v "$REMOTE_DIR/logs:/app/logs" \
   -v "$REMOTE_DIR/claude-projects:/root/.claude/projects" \
+  "${TOKENS_MOUNT[@]}" \
   --env-file "$REMOTE_DIR/.env" \
   --restart unless-stopped \
   --stop-timeout "$APP_STOP_TIMEOUT" \
