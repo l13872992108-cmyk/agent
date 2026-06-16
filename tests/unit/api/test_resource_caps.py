@@ -19,7 +19,7 @@ def test_oversize_body_rejected_with_413(client):
     layer with HTTP 413, before the route handler ever runs."""
     big = "x" * (2 * 1024 * 1024)  # 2 MiB > 1 MiB default cap
     resp = client.post(
-        "/api/v1/projects/datavibe/conversations/demo/start",
+        "/api/v1/projects/datavibe/conversations/datavibe/start",
         json={"topic": big},
     )
     assert resp.status_code == 413
@@ -42,7 +42,7 @@ def test_normal_body_passes(client, monkeypatch):
         }),
     )
     resp = client.post(
-        "/api/v1/projects/datavibe/conversations/demo/start",
+        "/api/v1/projects/datavibe/conversations/datavibe/start",
         json={"topic": "small topic"},
     )
     assert resp.status_code == 200
@@ -95,7 +95,7 @@ def test_inflight_releases_after_request(client, monkeypatch):
     )
     before = middleware_module.inflight_count()
     resp = client.post(
-        "/api/v1/projects/datavibe/conversations/demo/start",
+        "/api/v1/projects/datavibe/conversations/datavibe/start",
         json={"topic": "ok"},
     )
     assert resp.status_code == 200

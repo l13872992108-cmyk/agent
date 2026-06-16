@@ -29,6 +29,7 @@ from ..chat.channel import EventChannel
 from ..chat.sse import encode_event
 from ..models import ChatRequest, SkillRunRequest
 from ._responses import http_error
+from .skills import _check_project_exists, _check_skill_declared
 
 log = get_logger("api.routes.streams")
 _audit = get_audit_logger()
@@ -148,6 +149,12 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         request_id = request.state.request_id
         if not _flag("STREAM_ENDPOINT_ENABLED"):
             raise http_error(request_id, 404, "Streaming endpoint disabled")
+
+        # Same skill-declaration gate as the sync/async start endpoints — keep
+        # the three start paths consistent so an undeclared skill can't be
+        # invoked via the streaming endpoint.
+        _check_project_exists(request_id, project_name)
+        _check_skill_declared(request_id, project_name, skill_name)
 
         session_id = sessions_mod.new_session_id()
         set_session(session_id)

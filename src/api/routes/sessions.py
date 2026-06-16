@@ -169,9 +169,11 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             turn_status=turn.get("status"),
             turn_result=turn.get("result"),
             turn_error=turn.get("error"),
+            turn_error_code=turn.get("error_code"),
             async_status=turn.get("status"),
             async_result=turn.get("result"),
             async_error=turn.get("error"),
+            async_error_code=turn.get("error_code"),
         )
 
     @app.post(

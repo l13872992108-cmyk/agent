@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     session_state  TEXT,
     turn_status    TEXT,
     turn_error     TEXT,
+    turn_error_code INTEGER,
     last_message   TEXT,
     turn_seq       INTEGER NOT NULL DEFAULT 0,
     created_at     TEXT NOT NULL,
@@ -94,6 +95,7 @@ _COLUMN_MIGRATIONS: tuple[str, ...] = (
     # with ``async_*`` gets there via ``_COLUMN_RENAMES`` above (ADD → dup → swallowed).
     "ALTER TABLE sessions ADD COLUMN turn_status TEXT",
     "ALTER TABLE sessions ADD COLUMN turn_error TEXT",
+    "ALTER TABLE sessions ADD COLUMN turn_error_code INTEGER",
     "ALTER TABLE sessions ADD COLUMN upstream_label TEXT",
     # How many times this session's turn has been auto-resumed after a restart
     # interruption. Capped by ``ASYNC_RESUME_MAX_ATTEMPTS`` so a crash-loop

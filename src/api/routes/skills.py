@@ -6,10 +6,16 @@ from fastapi import FastAPI, Request
 from slowapi import Limiter
 
 from _logging import get_logger
-from config import ProjectNotFoundError, get_topic_max_chars
+from config import (
+    ProjectNotFoundError,
+    get_topic_max_chars,
+    project_declares_skill,
+    resolve_project_cwd,
+)
 from security import PromptInjectionError
 
 from .. import runner, sessions
+from ..csip import SkillNotInstalledError
 from ..models import (
     AsyncStartRequest,
     AsyncStartResponse,
@@ -39,12 +45,30 @@ def _check_topic_limit(request_id: str, project: str, topic: str) -> None:
         )
 
 
+def _check_project_exists(request_id: str, project: str) -> None:
+    try:
+        resolve_project_cwd(project)
+    except ProjectNotFoundError as exc:
+        raise http_error(request_id, 404, str(exc)) from exc
+
+
+def _check_skill_declared(request_id: str, project: str, skill: str) -> None:
+    if not project_declares_skill(project, skill):
+        raise http_error(
+            request_id,
+            400,
+            f"项目 '{project}' 未声明 skill: {skill}。请检查 metadata.toml project.skills 配置。",
+        )
+
+
 async def _execute_sync(
     request: Request, project: str, skill: str, req: SkillRunRequest
 ) -> SkillRunResponse:
     from _logging import set_session
 
     request_id = request.state.request_id
+    _check_project_exists(request_id, project)
+    _check_skill_declared(request_id, project, skill)
     _check_topic_limit(request_id, project, req.topic)
     session_id = sessions.new_session_id()
     set_session(session_id)
@@ -61,7 +85,7 @@ async def _execute_sync(
         )
     except ProjectNotFoundError as exc:
         raise http_error(request_id, 404, str(exc)) from exc
-    except (PromptInjectionError, ValueError) as exc:
+    except (PromptInjectionError, SkillNotInstalledError, ValueError) as exc:
         raise http_error(request_id, 400, str(exc)) from exc
     except Exception as exc:
         log.exception("[unhandled-exception] sync skill run")
@@ -78,6 +102,8 @@ async def _execute_sync(
 async def _execute_async(
     request: Request, project: str, skill: str, req: AsyncStartRequest
 ) -> AsyncStartResponse:
+    _check_project_exists(request.state.request_id, project)
+    _check_skill_declared(request.state.request_id, project, skill)
     _check_topic_limit(request.state.request_id, project, req.topic)
     log.info("[recv-skill-async] project=%s skill=%s", project, skill)
     session_id = await runner.start_async(

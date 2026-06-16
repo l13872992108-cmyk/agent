@@ -7,7 +7,7 @@ restarts:
   CSIP session_state / timestamps)
 - platform_session_id ↔ sdk_session_id mapping (so ``/chat`` can resume after a
   restart)
-- Async task lifecycle (``turn_status`` / ``turn_error`` columns) so a poll
+- Async task lifecycle (``turn_status`` / ``turn_error`` / ``turn_error_code`` columns) so a poll
   after a restart still returns a definitive terminal state.
 
 In-memory state and what happens to it across a restart:
@@ -358,6 +358,7 @@ def get_turn_status(session_id: str) -> dict | None:
             "status": row["turn_status"],
             "result": None,
             "error": row["turn_error"],
+            "error_code": row["turn_error_code"],
             "updated_at": None,
         }
     return None
@@ -366,13 +367,15 @@ def get_turn_status(session_id: str) -> dict | None:
 def _select_async_sync(session_id: str) -> sqlite3.Row | None:
     with _connect() as conn:
         cur = conn.execute(
-            "SELECT turn_status, turn_error FROM sessions WHERE session_id=?",
+            "SELECT turn_status, turn_error, turn_error_code FROM sessions WHERE session_id=?",
             (session_id,),
         )
         return cur.fetchone()
 
 
-def _persist_async_sync(session_id: str, status: str, error: str | None) -> None:
+def _persist_async_sync(
+    session_id: str, status: str, error: str | None, error_code: int | None
+) -> None:
     """Mirror the durable async lifecycle subset onto the session row.
 
     No-op when the row doesn't exist yet (e.g. ``queued`` set before the
@@ -381,8 +384,8 @@ def _persist_async_sync(session_id: str, status: str, error: str | None) -> None
     """
     with _connect() as conn:
         conn.execute(
-            "UPDATE sessions SET turn_status=?, turn_error=? WHERE session_id=?",
-            (status, error, session_id),
+            "UPDATE sessions SET turn_status=?, turn_error=?, turn_error_code=? WHERE session_id=?",
+            (status, error, error_code, session_id),
         )
 
 
@@ -722,6 +725,7 @@ async def set_turn_status(
     *,
     result: Any = None,
     error: str | None = None,
+    error_code: int | None = None,
 ) -> None:
     # Phase 2 shutdown guard: once the drain has marked in-flight turns
     # ``interrupted_resumable``, the same turns' tasks tear down (CancelledError
@@ -739,12 +743,15 @@ async def set_turn_status(
             "status": status.value,
             "result": result,
             "error": error,
+            "error_code": error_code,
             "updated_at": datetime.now(UTC).isoformat(),
         }
     # Mirror the durable subset (status enum + error) onto the session row so a
     # poll after a restart still resolves. Outside the lock — disk I/O must not
     # serialize concurrent status writers.
-    await asyncio.to_thread(_persist_async_sync, session_id, status.value, error)
+    await asyncio.to_thread(
+        _persist_async_sync, session_id, status.value, error, error_code
+    )
 
 
 async def record_turn_result(session_id: str, message: str) -> int:

@@ -24,8 +24,11 @@ import os
 import time
 
 from _logging import get_logger, set_session
+from config import ProjectNotFoundError, UpstreamOptionError
+from security import PromptInjectionError
 
 from .. import inflight, sessions
+from ..csip import SkillNotInstalledError
 from . import batch as _batch
 from . import pool as _pool_mod
 from . import stream as _stream
@@ -251,9 +254,25 @@ async def _async_run_task(
         raise
     except Exception as exc:
         logger.exception("[async-task-failed] kind=run")
+        code, msg = _classify_async_error(exc)
         await sessions.set_turn_status(
-            session_id, sessions.TurnStatus.ERROR, error=str(exc)
+            session_id, sessions.TurnStatus.ERROR, error=msg, error_code=code
         )
+
+
+def _classify_async_error(exc: Exception) -> tuple[int | None, str]:
+    if isinstance(
+        exc,
+        (
+            ValueError,
+            PromptInjectionError,
+            ProjectNotFoundError,
+            SkillNotInstalledError,
+            UpstreamOptionError,
+        ),
+    ):
+        return 400, str(exc)
+    return None, str(exc)
 
 
 async def _async_chat_task(session_id: str, feedback: str) -> None:
@@ -272,8 +291,9 @@ async def _async_chat_task(session_id: str, feedback: str) -> None:
         raise
     except Exception as exc:
         logger.exception("[async-task-failed] kind=chat")
+        code, msg = _classify_async_error(exc)
         await sessions.set_turn_status(
-            session_id, sessions.TurnStatus.ERROR, error=str(exc)
+            session_id, sessions.TurnStatus.ERROR, error=msg, error_code=code
         )
 
 

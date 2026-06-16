@@ -286,7 +286,7 @@ async def test_start_stream_404_when_endpoint_disabled(monkeypatch):
     monkeypatch.setenv("STREAM_ENDPOINT_ENABLED", "false")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as ac:
         resp = await ac.post(
-            "/api/v1/projects/datavibe/conversations/demo/start/stream",
+            "/api/v1/projects/datavibe/conversations/datavibe/start/stream",
             json={"topic": "hi"},
         )
     assert resp.status_code == 404
@@ -322,7 +322,7 @@ async def test_start_stream_happy_path_yields_sse(monkeypatch):
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as ac:
         resp = await ac.post(
-            "/api/v1/projects/datavibe/conversations/demo/start/stream",
+            "/api/v1/projects/datavibe/conversations/datavibe/start/stream",
             json={"topic": "hello world"},
         )
     assert resp.status_code == 200
@@ -342,7 +342,7 @@ async def test_start_stream_creates_new_session_in_db(monkeypatch, tmp_path):
     """After the producer runs, sessions.get(sid) should return metadata."""
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
+    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path, skill_name="datavibe"))
 
     from api.chat import stream_events
     from api.chat import summary as summary_mod
@@ -363,7 +363,7 @@ async def test_start_stream_creates_new_session_in_db(monkeypatch, tmp_path):
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as ac:
         resp = await ac.post(
-            "/api/v1/projects/datavibe/conversations/demo/start/stream",
+            "/api/v1/projects/datavibe/conversations/datavibe/start/stream",
             json={"topic": "boot a session"},
         )
     assert resp.status_code == 200
@@ -374,7 +374,7 @@ async def test_start_stream_creates_new_session_in_db(monkeypatch, tmp_path):
 
     meta = sessions.get(sid)
     assert meta is not None
-    assert meta["skill_name"] == "demo"
+    assert meta["skill_name"] == "datavibe"
     assert meta["project_name"] == "datavibe"
     assert sessions.get_sdk_session(sid) == "sdk-new"
 

@@ -267,8 +267,14 @@ class AsyncStatusResponse(BaseModel):
     # DEPRECATED aliases — same values as ``turn_*`` above, kept so existing
     # clients (datavibe-backend) don't break on the rename. New integrations
     # MUST read ``turn_*``; these will be removed once consumers have migrated.
+    turn_error_code: int | None = Field(
+        default=None, description="HTTP status code, if classification is available."
+    )
     async_status: str | None = Field(
         default=None, description="DEPRECATED alias of turn_status"
     )
     async_result: dict[str, Any] | None = None
     async_error: str | None = None
+    async_error_code: int | None = Field(
+        default=None, description="DEPRECATED alias of turn_error_code"
+    )

@@ -650,6 +650,32 @@ def _read_project_upstream_options(project_name: str | None = None) -> set[str]:
     return {str(s).strip() for s in raw if isinstance(s, str) and s.strip()}
 
 
+def project_declares_skill(project_name: str | None, skill_name: str) -> bool:
+    """Return whether ``skill_name`` is declared in metadata.toml for ``project_name``.
+
+    The platform only treats skills listed in ``[project.<name>].skills`` as
+    loadable entry points for the HTTP API. Missing or malformed entries are
+    treated as "not declared" and validated as client input issues (HTTP 400).
+    """
+    if not project_name or not skill_name:
+        return False
+    if not _metadata_cache:
+        refresh_metadata_cache()
+    raw = (_metadata_cache.get(project_name) or {}).get("skills")
+    if not isinstance(raw, list):
+        return False
+    # metadata.toml declares skills by their SOURCE path
+    # (``skills/workflow/<name>``), but the HTTP API + the runtime workspace
+    # address a skill by its FLAT basename (``.claude/skills/<name>/SKILL.md``,
+    # see csip.read_skill_raw). Compare on the basename so a correctly-declared
+    # skill (request ``datavibe`` vs declared ``skills/workflow/datavibe``)
+    # isn't wrongly rejected.
+    declared = {
+        Path(str(s).strip()).name for s in raw if isinstance(s, str) and str(s).strip()
+    }
+    return skill_name in declared
+
+
 def _resolve_upstream_profile(
     label: str | None,
 ) -> tuple[str | None, str, str] | None:
