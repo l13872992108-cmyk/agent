@@ -45,7 +45,13 @@ VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
 REVISION="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "=== Build image (linux/amd64) version=${VERSION} revision=${REVISION:0:8} ==="
-docker buildx build --platform linux/amd64 \
+# --load: export the result into the local docker image store so the
+# ``docker save`` below picks up THIS build. Required for docker-container
+# driver builders (e.g. a buildkitd-mirror builder used to dodge slow
+# docker.io base-image pulls) — those leave the result in the build cache
+# only, so without --load ``docker save`` would silently ship a stale image
+# left over in the store. Harmless/implicit for the default docker driver.
+docker buildx build --platform linux/amd64 --load \
   --build-arg "VERSION=${VERSION}" \
   --build-arg "REVISION=${REVISION}" \
   --build-arg "CREATED=${CREATED}" \
