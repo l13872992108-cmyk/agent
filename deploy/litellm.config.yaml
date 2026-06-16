@@ -57,6 +57,17 @@ model_list:
 
 litellm_settings:
   drop_params: true
+  # Content-policy fallback: when an upstream hard-rejects a request with a
+  # content-policy / moderation 400 (e.g. Azure OpenAI's Prompt Shield flags the
+  # platform's injection-defense scaffolding or web-search content as "jailbreak"
+  # — content_filter_result shows jailbreak.filtered=True while hate/violence/
+  # sexual/self_harm are all 'safe'), retry the SAME request on the listed
+  # fallback model group instead of surfacing a 400 to the SDK mid-turn. Only
+  # triggers on content-policy errors, not on other 4xx/5xx. qwen (DashScope) has
+  # no equivalent jailbreak shield, so it absorbs these false positives. This is
+  # belt-and-suspenders: the real fix is relaxing the Azure deployment's Prompt
+  # Shield (jailbreak → annotate-only) on the Azure side.
+  content_policy_fallbacks: [{"gpt-5": ["qwen"]}]
   # Cache audit: emit one [cache-audit] line per completion (model, prompt /
   # cached / completion tokens, plus cc_blocks = cache_control blocks seen on the
   # INBOUND request — informational; litellm strips them before the wire for

@@ -15,6 +15,7 @@ import pytest
 from security import (
     EGRESS_BLOCKED,
     UPSTREAM_AUTH,
+    UPSTREAM_CONTENT_POLICY,
     UPSTREAM_QUOTA,
     UPSTREAM_REJECTED,
     classify_upstream_error,
@@ -206,6 +207,66 @@ def test_auth_signatures_hidden(body):
     assert result is not None, f"expected hide for: {body!r}"
     _, category = result
     assert category == UPSTREAM_AUTH
+
+
+# The exact body the user reported: Azure OpenAI content filter / Prompt Shield
+# refusal, wrapped by litellm, surfaced verbatim to the user mid-turn. Leaks the
+# gateway stack (litellm), the provider (Azure OpenAI), and the model (gpt-5).
+_REPORTED_CONTENT_POLICY = (
+    "APIError: 400 litellm.BadRequestError: litellm.ContentPolicyViolationError: "
+    "The response was filtered due to the prompt triggering Azure OpenAI's content "
+    "management policy. Please modify your prompt and retry. "
+    "model=gpt-5. content_policy_fallback=None. fallbacks=None. "
+    "'innererror': {'code': 'ResponsibleAIPolicyViolation', 'content_filter_result': "
+    "{'jailbreak': {'detected': True, 'filtered': True}}}"
+)
+
+
+def test_reported_content_policy_error_is_hidden_at_boundary():
+    """The reported incident: Azure content-filter 400 must not reach the user
+    verbatim — it leaks litellm / Azure / gpt-5."""
+    result = safe_result_message(_REPORTED_CONTENT_POLICY, api_status=400)
+    assert result is not None
+    safe_msg, category = result
+    assert category == UPSTREAM_CONTENT_POLICY
+    for leak in (
+        "litellm", "azure", "gpt-5", "content management policy",
+        "ContentPolicyViolation", "ResponsibleAIPolicy", "jailbreak", "400",
+    ):
+        assert leak.lower() not in safe_msg.lower(), f"leaked: {leak!r}"
+
+
+def test_content_policy_hidden_without_status():
+    """Signature alone is sufficient — 400 is NOT a hard-status backstop, so the
+    text signature is the only thing catching this family."""
+    result = safe_result_message(_REPORTED_CONTENT_POLICY)
+    assert result is not None
+    _, category = result
+    assert category == UPSTREAM_CONTENT_POLICY
+
+
+@pytest.mark.parametrize("body", [
+    "The response was filtered due to the prompt triggering Azure OpenAI's "
+    "content management policy.",
+    "litellm.ContentPolicyViolationError: content_policy_violation",
+    "Prompt Shield detected a jailbreak attempt",
+    "'content_filter_result': {'hate': {'filtered': True}}",
+    "Your request was rejected as a result of our safety system.",
+    "ResponsibleAIPolicyViolation",
+])
+def test_content_policy_signatures_hidden(body):
+    result = safe_result_message(body)
+    assert result is not None, f"expected hide for: {body!r}"
+    _, category = result
+    assert category == UPSTREAM_CONTENT_POLICY
+
+
+def test_benign_prose_mentioning_content_passes_through():
+    """Don't false-positive on ordinary assistant prose that happens to say
+    'content' or 'policy' without the moderation-rejection shape."""
+    assert safe_result_message(
+        "I reviewed the content policy document and summarised section 3.",
+    ) is None
 
 
 @pytest.mark.parametrize("status", [401, 402, 403, 429, 500, 502, 503, 529])

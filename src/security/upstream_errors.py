@@ -35,6 +35,7 @@ import re
 EGRESS_BLOCKED = "egress_blocked"
 UPSTREAM_AUTH = "upstream_auth"
 UPSTREAM_QUOTA = "upstream_quota"
+UPSTREAM_CONTENT_POLICY = "upstream_content_policy"
 UPSTREAM_REJECTED = "upstream_rejected"
 
 
@@ -113,6 +114,31 @@ _QUOTA_RE = re.compile(
 )
 
 
+# Content-policy / moderation rejection signatures. A provider's safety layer
+# refused the request — Azure OpenAI's content management policy / Prompt Shield
+# (the body embeds ``content_filter``, ``ResponsibleAIPolicyViolation``,
+# ``jailbreak``), OpenAI's moderation, litellm's ``ContentPolicyViolationError``
+# wrapper, or a generic moderation block. These bodies leak the gateway stack
+# (``litellm``), the provider's identity, and model name verbatim, and read as a
+# raw stack trace to the user — never appropriate at the response boundary. This
+# family arrives as HTTP 400 (not in ``_HARD_UPSTREAM_STATUSES``), so a signature
+# match is the only thing that catches it; status is not a reliable backstop here.
+_CONTENT_POLICY_RE = re.compile(
+    r"(?i)("
+    r"content[\s_-]?management[\s_-]?policy"
+    r"|content[\s_-]?policy[\s_-]?violation"
+    r"|contentpolicyviolation"
+    r"|responsible[\s_]?ai[\s_]?policy"
+    r"|response\s+was\s+filtered"
+    r"|prompt[\s_-]?shield"
+    r"|\bcontent[\s_-]?filter(?:ing|_result)?\b"
+    r"|rejected\s+as\s+a\s+result\s+of\s+our\s+safety\s+system"
+    r"|flagged\s+by\s+(?:our\s+)?(?:content|moderation)"
+    r"|\bmoderation[\s_-]?(?:policy|block|error|flag)"
+    r")"
+)
+
+
 # HTTP statuses that mean "the upstream rejected the request" — the body is
 # an upstream API error body, never appropriate for an end user. Backstops
 # any phrasing the signature regexes don't recognise.
@@ -153,9 +179,13 @@ def safe_result_message(
 
     Stricter than :func:`classify_upstream_error`: in addition to egress /
     network bodies, it hides upstream API rejections — auth failures, quota /
-    usage-limit / billing bodies, and anything carrying a hard upstream-
-    rejection HTTP status — because those embed the provider's identity,
-    billing URLs, and upgrade prompts that have no place in a user response.
+    usage-limit / billing bodies, content-policy / moderation rejections (Azure
+    content filter / Prompt Shield, OpenAI moderation, litellm
+    ``ContentPolicyViolationError``), and anything carrying a hard upstream-
+    rejection HTTP status — because those embed the provider's identity, model
+    name, billing URLs, and upgrade prompts that have no place in a user
+    response. The content-policy family arrives as HTTP 400 (deliberately not in
+    ``_HARD_UPSTREAM_STATUSES``), so only its text signature catches it.
 
     ``None`` is returned for error subtypes that aren't upstream rejections
     (e.g. ``error_max_turns`` with no status and no signature), preserving
@@ -169,6 +199,8 @@ def safe_result_message(
             return _UPSTREAM_MESSAGE, UPSTREAM_AUTH
         if _QUOTA_RE.search(text):
             return _UPSTREAM_MESSAGE, UPSTREAM_QUOTA
+        if _CONTENT_POLICY_RE.search(text):
+            return _UPSTREAM_MESSAGE, UPSTREAM_CONTENT_POLICY
     if api_status in _HARD_UPSTREAM_STATUSES:
         return _UPSTREAM_MESSAGE, UPSTREAM_REJECTED
     return None

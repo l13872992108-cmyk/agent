@@ -47,6 +47,7 @@ from .streaming_sanitizer import StreamingSanitizer
 from .upstream_errors import (
     EGRESS_BLOCKED,
     UPSTREAM_AUTH,
+    UPSTREAM_CONTENT_POLICY,
     UPSTREAM_QUOTA,
     UPSTREAM_REJECTED,
     classify_upstream_error,
@@ -56,6 +57,7 @@ from .upstream_errors import (
 __all__ = [
     "EGRESS_BLOCKED",
     "UPSTREAM_AUTH",
+    "UPSTREAM_CONTENT_POLICY",
     "UPSTREAM_QUOTA",
     "UPSTREAM_REJECTED",
     "PromptInjectionError",
