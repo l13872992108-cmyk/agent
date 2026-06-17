@@ -261,6 +261,16 @@ async def _async_run_task(
 
 
 def _classify_async_error(exc: Exception) -> tuple[int | None, str]:
+    """Map an async-task exception to ``(turn_error_code, user-visible message)``.
+
+    Known client-input errors surface their own message (a validation /
+    rejection string that's safe to show). Anything else is an unexpected
+    server-side failure whose raw ``str(exc)`` may carry internal detail (SDK
+    ProcessError, upstream quota/billing text, fs paths, module names) — return
+    a generic message instead, mirroring the sync path in routes/skills.py. The
+    real cause is already logged by the caller via ``logger.exception`` before
+    this runs, so nothing is lost server-side.
+    """
     if isinstance(
         exc,
         (
@@ -272,7 +282,7 @@ def _classify_async_error(exc: Exception) -> tuple[int | None, str]:
         ),
     ):
         return 400, str(exc)
-    return None, str(exc)
+    return None, "Service temporarily unavailable. Please retry."
 
 
 async def _async_chat_task(session_id: str, feedback: str) -> None:

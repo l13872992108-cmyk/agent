@@ -6,15 +6,19 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from api import csip, runner, sessions
-from api.runner import batch as runner_batch, pool as runner_pool, stream as runner_stream, workspace as runner_workspace
-
+from api import runner, sessions
+from api.runner import (
+    batch as runner_batch,
+)
+from api.runner import (
+    workspace as runner_workspace,
+)
 from tests.unit.api.conftest import make_stub_provision_workspace, stub_skill_md
-
 
 # ---------------------------------------------------------------------------
 # Fake SDK client — connect/disconnect counted, query recorded.
 # ---------------------------------------------------------------------------
+
 
 class _FakeClient:
     instances: list["_FakeClient"] = []
@@ -26,17 +30,25 @@ class _FakeClient:
         self.queries: list[str] = []
         _FakeClient.instances.append(self)
 
-    async def connect(self): self.connected = True
-    async def disconnect(self): self.disconnected = True
-    async def query(self, prompt: str): self.queries.append(prompt)
+    async def connect(self):
+        self.connected = True
+
+    async def disconnect(self):
+        self.disconnected = True
+
+    async def query(self, prompt: str):
+        self.queries.append(prompt)
+
     interrupt_calls: int = 0
     interrupt_raises: Exception | None = None
+
     async def interrupt(self):
         type(self).interrupt_calls += 1
         if type(self).interrupt_raises is not None:
             raise type(self).interrupt_raises
 
-    def receive_response(self): raise NotImplementedError
+    def receive_response(self):
+        raise NotImplementedError
 
 
 @pytest.fixture(autouse=True)
@@ -58,20 +70,28 @@ def _reset_fake_clients():
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _patch_run_dependencies(monkeypatch, *, collect_result: dict, project_root):
     """Patch the SDK client + collect_turn so runner.run_skill is hermetic."""
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _fake_collect(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         return collect_result
 
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(project_root))
+    monkeypatch.setattr(
+        runner_workspace,
+        "provision_workspace",
+        make_stub_provision_workspace(project_root),
+    )
 
 
 # ---------------------------------------------------------------------------
 # run_skill
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_run_skill_persists_session_and_sdk_mapping(monkeypatch, tmp_path):
@@ -84,7 +104,9 @@ async def test_run_skill_persists_session_and_sdk_mapping(monkeypatch, tmp_path)
         "duration_ms": 12,
         "cost_usd": 0.001,
     }
-    _patch_run_dependencies(monkeypatch, collect_result=collect_result, project_root=tmp_path)
+    _patch_run_dependencies(
+        monkeypatch, collect_result=collect_result, project_root=tmp_path
+    )
 
     sid = sessions.new_session_id()
     result = await runner.run_skill(
@@ -104,7 +126,9 @@ async def test_run_skill_persists_session_and_sdk_mapping(monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_run_skill_marks_completed_status_when_done(monkeypatch, tmp_path, tmp_results_dir):
+async def test_run_skill_marks_completed_status_when_done(
+    monkeypatch, tmp_path, tmp_results_dir
+):
     collect_result = {
         "message": "report.md is ready.",
         "skill_loaded": True,
@@ -114,14 +138,21 @@ async def test_run_skill_marks_completed_status_when_done(monkeypatch, tmp_path,
         "duration_ms": 30,
         "cost_usd": 0.002,
     }
-    _patch_run_dependencies(monkeypatch, collect_result=collect_result, project_root=tmp_path)
+    _patch_run_dependencies(
+        monkeypatch, collect_result=collect_result, project_root=tmp_path
+    )
 
     # Disable LLM summary call so the test stays hermetic.
-    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary text"))
+    monkeypatch.setattr(
+        runner_batch, "generate_clean_summary", AsyncMock(return_value="summary text")
+    )
 
     sid = sessions.new_session_id()
     result = await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
 
     assert result["done"] is True
@@ -130,7 +161,9 @@ async def test_run_skill_marks_completed_status_when_done(monkeypatch, tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_run_skill_finalizes_resources_even_when_message_empty(monkeypatch, tmp_path, tmp_results_dir):
+async def test_run_skill_finalizes_resources_even_when_message_empty(
+    monkeypatch, tmp_path, tmp_results_dir
+):
     """Regression: marker-only completion (empty message) must still register
     declared outputs that the skill wrote to ``workspace/output/``.
 
@@ -140,7 +173,7 @@ async def test_run_skill_finalizes_resources_even_when_message_empty(monkeypatch
     regardless because it's driven by the manifest, not the prose.
     """
     collect_result = {
-        "message": "",                       # ← empty body, marker-only turn
+        "message": "",  # ← empty body, marker-only turn
         "skill_loaded": True,
         "sdk_session_id": "sdk-empty",
         "session_state": {"status": "completed", "stage_id": "final_report"},
@@ -179,21 +212,33 @@ csip:
     output_dir = workspace / "output"
     output_dir.mkdir(parents=True)
     (output_dir / "final_report.md").write_text(
-        "# 最终报告\n详细内容。", encoding="utf-8",
+        "# 最终报告\n详细内容。",
+        encoding="utf-8",
     )
     (output_dir / "report.html").write_text("<html></html>", encoding="utf-8")
 
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda sid, project: stub_skill_md(workspace))
+    monkeypatch.setattr(
+        runner_workspace,
+        "provision_workspace",
+        lambda sid, project: stub_skill_md(workspace),
+    )
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _fake_collect(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         return collect_result
 
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
-    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="ignored"))
+    monkeypatch.setattr(
+        runner_batch, "generate_clean_summary", AsyncMock(return_value="ignored")
+    )
 
     result = await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
 
     resources = result.get("resources") or []
@@ -224,7 +269,9 @@ def _write_skill_with_outputs(workspace, *, outputs_block: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_skill_retries_once_when_required_output_missing(monkeypatch, tmp_path, tmp_results_dir):
+async def test_run_skill_retries_once_when_required_output_missing(
+    monkeypatch, tmp_path, tmp_results_dir
+):
     """First turn declares done with required output absent → platform issues
     one retry prompt; on retry the LLM writes the file and the response
     surfaces no warnings."""
@@ -237,45 +284,58 @@ async def test_run_skill_retries_once_when_required_output_missing(monkeypatch, 
     )
     (workspace / "output").mkdir(parents=True)
 
-    turns = iter([
-        {  # first turn — done but file missing
-            "message": "ready",
-            "skill_loaded": True,
-            "sdk_session_id": "sdk-1",
-            "session_state": {"status": "completed", "stage_id": "final"},
-            "done": True,
-            "duration_ms": 10,
-            "cost_usd": 0.001,
-        },
-        {  # retry turn — assistant writes the file then acknowledges
-            "message": "wrote it",
-            "skill_loaded": True,
-            "sdk_session_id": "sdk-1",
-            "session_state": {"status": "completed", "stage_id": "final"},
-            "done": True,
-            "duration_ms": 5,
-            "cost_usd": 0.0005,
-        },
-    ])
+    turns = iter(
+        [
+            {  # first turn — done but file missing
+                "message": "ready",
+                "skill_loaded": True,
+                "sdk_session_id": "sdk-1",
+                "session_state": {"status": "completed", "stage_id": "final"},
+                "done": True,
+                "duration_ms": 10,
+                "cost_usd": 0.001,
+            },
+            {  # retry turn — assistant writes the file then acknowledges
+                "message": "wrote it",
+                "skill_loaded": True,
+                "sdk_session_id": "sdk-1",
+                "session_state": {"status": "completed", "stage_id": "final"},
+                "done": True,
+                "duration_ms": 5,
+                "cost_usd": 0.0005,
+            },
+        ]
+    )
 
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace))
-    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace)
+    )
+    monkeypatch.setattr(
+        runner_batch, "generate_clean_summary", AsyncMock(return_value="summary")
+    )
 
     call_count = {"n": 0}
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _fake_collect(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         call_count["n"] += 1
         # Side-effect: between the first turn (which "completed" but with the
         # file missing) and the second collect, the assistant writes the file.
         if call_count["n"] == 2:
-            (workspace / "output" / "final_report.md").write_text("# final", encoding="utf-8")
+            (workspace / "output" / "final_report.md").write_text(
+                "# final", encoding="utf-8"
+            )
         return next(turns)
 
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
 
     assert call_count["n"] == 2, "expected exactly one retry collect"
@@ -285,7 +345,9 @@ async def test_run_skill_retries_once_when_required_output_missing(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_run_skill_retries_in_conversation_when_output_empty(monkeypatch, tmp_path, tmp_results_dir):
+async def test_run_skill_retries_in_conversation_when_output_empty(
+    monkeypatch, tmp_path, tmp_results_dir
+):
     """Format issue (empty file) triggers the same conversational retry as
     missing files — the LLM gets a `[平台校验]` nudge on the same SDK
     session and overwrites the empty file with real content."""
@@ -312,12 +374,18 @@ async def test_run_skill_retries_in_conversation_when_output_empty(monkeypatch, 
     }
 
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace))
-    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace)
+    )
+    monkeypatch.setattr(
+        runner_batch, "generate_clean_summary", AsyncMock(return_value="summary")
+    )
 
     call_count = {"n": 0}
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _fake_collect(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         call_count["n"] += 1
         if call_count["n"] == 2:
             # Retry round: assistant overwrites the empty file with real content.
@@ -327,7 +395,10 @@ async def test_run_skill_retries_in_conversation_when_output_empty(monkeypatch, 
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
 
     assert call_count["n"] == 2, "platform should re-collect once after the retry nudge"
@@ -339,7 +410,9 @@ async def test_run_skill_retries_in_conversation_when_output_empty(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_run_skill_retry_uses_same_pooled_client(monkeypatch, tmp_path, tmp_results_dir):
+async def test_run_skill_retry_uses_same_pooled_client(
+    monkeypatch, tmp_path, tmp_results_dir
+):
     """Conversational retry must reuse the existing SDK client — that's the
     contract that puts the corrective prompt in the same conversation, not
     a new one. Asserts the cached client receives a second ``query`` call."""
@@ -363,19 +436,30 @@ async def test_run_skill_retry_uses_same_pooled_client(monkeypatch, tmp_path, tm
     }
 
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace))
-    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace)
+    )
+    monkeypatch.setattr(
+        runner_batch, "generate_clean_summary", AsyncMock(return_value="summary")
+    )
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _fake_collect(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         # Second call writes the file so retry succeeds.
         if len(client.queries) == 2:
-            (workspace / "output" / "final_report.md").write_text("# ok", encoding="utf-8")
+            (workspace / "output" / "final_report.md").write_text(
+                "# ok", encoding="utf-8"
+            )
         return completed_turn
 
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
 
     # Exactly one client was instantiated (no second connect for the retry)
@@ -389,7 +473,9 @@ async def test_run_skill_retry_uses_same_pooled_client(monkeypatch, tmp_path, tm
 
 
 @pytest.mark.asyncio
-async def test_run_skill_blocks_when_required_output_still_missing_after_retry(monkeypatch, tmp_path, tmp_results_dir):
+async def test_run_skill_blocks_when_required_output_still_missing_after_retry(
+    monkeypatch, tmp_path, tmp_results_dir
+):
     """If the one nudge doesn't produce the required file either, the platform
     must NOT lock the workflow as complete — that false-complete strands the
     user with no ``role=final`` deliverable (no report, no PPT button). The
@@ -415,12 +501,18 @@ async def test_run_skill_blocks_when_required_output_still_missing_after_retry(m
     }
 
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace))
-    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace)
+    )
+    monkeypatch.setattr(
+        runner_batch, "generate_clean_summary", AsyncMock(return_value="summary")
+    )
 
     call_count = {"n": 0}
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _fake_collect(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         call_count["n"] += 1
         # File never gets written, even on retry.
         return completed_turn
@@ -428,11 +520,16 @@ async def test_run_skill_blocks_when_required_output_still_missing_after_retry(m
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
 
     assert call_count["n"] == 2, "platform should retry exactly once (no auto-loop)"
-    assert result["done"] is False, "must not complete while a required output is missing"
+    assert result["done"] is False, (
+        "must not complete while a required output is missing"
+    )
     assert result["session_state"]["status"] == "blocked"
     assert result["session_state"]["is_final"] is False
     assert "final_report.md" in result["session_state"]["blocking_reason"]
@@ -440,7 +537,9 @@ async def test_run_skill_blocks_when_required_output_still_missing_after_retry(m
 
 
 @pytest.mark.asyncio
-async def test_run_skill_blocks_when_stage_output_missing_at_gate(monkeypatch, tmp_path, tmp_results_dir):
+async def test_run_skill_blocks_when_stage_output_missing_at_gate(
+    monkeypatch, tmp_path, tmp_results_dir
+):
     """Per-step gate guard (batch path): a turn pausing at step1's gate without
     that stage's declared file demotes to blocked — the intermediate artifact
     can't slip past its step narrated only in chat. No retry (a gate hands back
@@ -484,22 +583,33 @@ async def test_run_skill_blocks_when_stage_output_missing_at_gate(monkeypatch, t
     }
 
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace))
-    monkeypatch.setattr(runner_batch, "generate_clean_summary", AsyncMock(return_value="summary"))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", lambda s, p: stub_skill_md(workspace)
+    )
+    monkeypatch.setattr(
+        runner_batch, "generate_clean_summary", AsyncMock(return_value="summary")
+    )
 
     call_count = {"n": 0}
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _fake_collect(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         call_count["n"] += 1
         return gate_turn
 
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
 
-    assert call_count["n"] == 1, "per-gate guard does not nudge (a gate hands back regardless)"
+    assert call_count["n"] == 1, (
+        "per-gate guard does not nudge (a gate hands back regardless)"
+    )
     assert result["done"] is False
     assert result["session_state"]["status"] == "blocked"
     assert "step1-map.html" in result["session_state"]["blocking_reason"]
@@ -507,9 +617,13 @@ async def test_run_skill_blocks_when_stage_output_missing_at_gate(monkeypatch, t
 
 
 @pytest.mark.asyncio
-async def test_run_skill_disconnects_client_even_on_collect_failure(monkeypatch, tmp_path):
+async def test_run_skill_disconnects_client_even_on_collect_failure(
+    monkeypatch, tmp_path
+):
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path)
+    )
 
     async def _boom(*args, **kwargs):
         raise RuntimeError("collect failed")
@@ -518,7 +632,10 @@ async def test_run_skill_disconnects_client_even_on_collect_failure(monkeypatch,
     sid = sessions.new_session_id()
     with pytest.raises(RuntimeError, match="collect failed"):
         await runner.run_skill(
-            session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+            session_id=sid,
+            skill_name="demo",
+            topic="x",
+            project_name="datavibe",
         )
 
     assert _FakeClient.instances, "SDK client was never instantiated"
@@ -536,9 +653,13 @@ async def test_run_skill_warns_when_sdk_session_id_missing(monkeypatch, tmp_path
         "duration_ms": 10,
         "cost_usd": 0.0,
     }
-    _patch_run_dependencies(monkeypatch, collect_result=collect_result, project_root=tmp_path)
+    _patch_run_dependencies(
+        monkeypatch, collect_result=collect_result, project_root=tmp_path
+    )
     sid = sessions.new_session_id()
-    await runner.run_skill(session_id=sid, skill_name="demo", topic="x", project_name="datavibe")
+    await runner.run_skill(
+        session_id=sid, skill_name="demo", topic="x", project_name="datavibe"
+    )
     # Mapping must NOT be written when SDK didn't return a session id.
     assert sessions.get_sdk_session(sid) is None
 
@@ -546,6 +667,7 @@ async def test_run_skill_warns_when_sdk_session_id_missing(monkeypatch, tmp_path
 # ---------------------------------------------------------------------------
 # chat
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_chat_raises_when_session_unknown():
@@ -557,12 +679,15 @@ async def test_chat_raises_when_session_unknown():
 async def test_chat_raises_when_sdk_session_unbound(monkeypatch, tmp_path):
     """A session that started but never produced an SDK session_id can't be resumed."""
     sid = sessions.new_session_id()
-    await sessions.upsert(sid, {
-        "skill_name": "demo",
-        "project_name": "datavibe",
-        "model": None,
-        "workspace_dir": str(tmp_path / sid),
-    })
+    await sessions.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "project_name": "datavibe",
+            "model": None,
+            "workspace_dir": str(tmp_path / sid),
+        },
+    )
     with pytest.raises(ValueError, match="no SDK resume id"):
         await runner.chat(session_id=sid, feedback="hi")
 
@@ -572,19 +697,24 @@ async def test_chat_uses_stored_workspace(monkeypatch, tmp_path):
     sid = sessions.new_session_id()
     workspace = tmp_path / sid
     workspace.mkdir(parents=True)
-    await sessions.upsert(sid, {
-        "skill_name": "demo",
-        "project_name": "datavibe",
-        "model": None,
-        "workspace_dir": str(workspace),
-    })
+    await sessions.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "project_name": "datavibe",
+            "model": None,
+            "workspace_dir": str(workspace),
+        },
+    )
     await sessions.bind_sdk_session(sid, "sdk-xyz")
 
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
 
     captured: dict = {}
 
-    async def _capture(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _capture(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         captured["client_options"] = client.options
         return {
             "message": "ok",
@@ -607,8 +737,11 @@ async def test_chat_uses_stored_workspace(monkeypatch, tmp_path):
 def test_build_resume_nudge_anchors_on_committed_state():
     """A structured prior state is injected as a localisation anchor."""
     nudge = runner._build_resume_nudge(
-        {"status": "waiting_for_confirmation", "stage_id": "research_outline",
-         "gate_id": "gate_summary"},
+        {
+            "status": "waiting_for_confirmation",
+            "stage_id": "research_outline",
+            "gate_id": "gate_summary",
+        },
     )
     assert "interrupted by a platform restart" in nudge
     assert "stage=research_outline" in nudge
@@ -619,7 +752,11 @@ def test_build_resume_nudge_anchors_on_committed_state():
 
 def test_build_resume_nudge_degrades_without_structured_state():
     """No/unstructured state → anchor clause omitted, no noise injected."""
-    for state in (None, {}, {"status": "unstructured", "stage_id": None, "gate_id": None}):
+    for state in (
+        None,
+        {},
+        {"status": "unstructured", "stage_id": None, "gate_id": None},
+    ):
         nudge = runner._build_resume_nudge(state)
         assert "last committed workflow state" not in nudge
         assert "status=unstructured" not in nudge
@@ -680,10 +817,14 @@ async def test_resume_orphaned_turns_reenqueues_with_nudge(monkeypatch, tmp_path
     """resume_orphaned_turns re-enqueues a continuation with the resume nudge
     and bumps the per-session attempt counter (crash-loop cap input)."""
     sid = sessions.new_session_id()
-    await sessions.upsert(sid, {
-        "skill_name": "demo", "project_name": "datavibe",
-        "workspace_dir": str(tmp_path / sid),
-    })
+    await sessions.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "project_name": "datavibe",
+            "workspace_dir": str(tmp_path / sid),
+        },
+    )
     await sessions.bind_sdk_session(sid, "sdk-xyz")
 
     seen: list = []
@@ -704,7 +845,8 @@ async def test_resume_orphaned_turns_reenqueues_with_nudge(monkeypatch, tmp_path
 
     with sessions._connect() as conn:
         row = conn.execute(
-            "SELECT turn_resume_attempts FROM sessions WHERE session_id=?", (sid,),
+            "SELECT turn_resume_attempts FROM sessions WHERE session_id=?",
+            (sid,),
         ).fetchone()
     assert row["turn_resume_attempts"] == 1
 
@@ -722,16 +864,19 @@ async def test_restart_resume_end_to_end(monkeypatch, tmp_path):
     sid = sessions.new_session_id()
     workspace = tmp_path / sid
     stub_skill_md(workspace, skill_name="demo")
-    await sessions.upsert(sid, {
-        "skill_name": "demo",
-        "project_name": "datavibe",
-        "workspace_dir": str(workspace),
-        "session_state": {
-            "status": "waiting_for_confirmation",
-            "stage_id": "research_outline",
-            "gate_id": "gate_summary",
+    await sessions.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "project_name": "datavibe",
+            "workspace_dir": str(workspace),
+            "session_state": {
+                "status": "waiting_for_confirmation",
+                "stage_id": "research_outline",
+                "gate_id": "gate_summary",
+            },
         },
-    })
+    )
     await sessions.bind_sdk_session(sid, "sdk-mid")
     await sessions.set_turn_status(sid, sessions.TurnStatus.RUNNING)
 
@@ -744,7 +889,9 @@ async def test_restart_resume_end_to_end(monkeypatch, tmp_path):
     #    terminal DONE so the resumed turn "finishes" the work.
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _fake_collect(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         return {
             "message": "resumed and finished",
             "skill_loaded": True,
@@ -758,7 +905,9 @@ async def test_restart_resume_end_to_end(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
 
     # 4. Drive the lifespan restart-recovery sequence.
-    resumable = await sessions.reconcile_orphaned_turns(runner._ASYNC_RESUME_MAX_ATTEMPTS)
+    resumable = await sessions.reconcile_orphaned_turns(
+        runner._ASYNC_RESUME_MAX_ATTEMPTS
+    )
     assert resumable == [sid]  # flagged resumable (has sdk_session_id), not errored
     resumed = await runner.resume_orphaned_turns(resumable)
     assert resumed == 1
@@ -780,7 +929,8 @@ async def test_restart_resume_end_to_end(monkeypatch, tmp_path):
     # 5c. Attempt counter bumped (crash-loop accounting input).
     with sessions._connect() as conn:
         row = conn.execute(
-            "SELECT turn_resume_attempts FROM sessions WHERE session_id=?", (sid,),
+            "SELECT turn_resume_attempts FROM sessions WHERE session_id=?",
+            (sid,),
         ).fetchone()
     assert row["turn_resume_attempts"] == 1
 
@@ -793,10 +943,14 @@ async def test_resume_registers_inflight_so_reconnect_conflicts(monkeypatch, tmp
     turn on the same sdk session. Covers BOTH reconnect paths: /chat (same
     registry) and /chat/stream (cross-type guard)."""
     sid = sessions.new_session_id()
-    await sessions.upsert(sid, {
-        "skill_name": "demo", "project_name": "datavibe",
-        "workspace_dir": str(tmp_path / sid),
-    })
+    await sessions.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "project_name": "datavibe",
+            "workspace_dir": str(tmp_path / sid),
+        },
+    )
     await sessions.bind_sdk_session(sid, "sdk-mid")
     await sessions.set_turn_status(sid, sessions.TurnStatus.RUNNING)
     # Simulate restart: in-memory task/status + inflight registries wiped.
@@ -811,7 +965,9 @@ async def test_resume_registers_inflight_so_reconnect_conflicts(monkeypatch, tmp
 
     monkeypatch.setattr(runner, "_async_chat_task", _blocking_chat_task)
 
-    resumable = await sessions.reconcile_orphaned_turns(runner._ASYNC_RESUME_MAX_ATTEMPTS)
+    resumable = await sessions.reconcile_orphaned_turns(
+        runner._ASYNC_RESUME_MAX_ATTEMPTS
+    )
     assert resumable == [sid]
     await runner.resume_orphaned_turns(resumable)
 
@@ -820,14 +976,16 @@ async def test_resume_registers_inflight_so_reconnect_conflicts(monkeypatch, tmp
 
     # /chat reconnect with a (different) user prompt → conflict, factory unran.
     verdict, _ = await runner.inflight.acquire(
-        sid, runner.inflight.fingerprint("a user message"),
+        sid,
+        runner.inflight.fingerprint("a user message"),
         lambda: pytest.fail("must NOT start a second /chat turn during resume"),
     )
     assert verdict == "conflict"
 
     # /chat/stream reconnect → conflict via the cross-type guard.
     sverdict, _ = await runner.inflight.acquire_stream(
-        sid, runner.inflight.fingerprint("a user message"),
+        sid,
+        runner.inflight.fingerprint("a user message"),
         lambda: pytest.fail("must NOT start a second stream turn during resume"),
     )
     assert sverdict == "conflict"
@@ -842,18 +1000,24 @@ async def test_resume_registers_inflight_so_reconnect_conflicts(monkeypatch, tmp
 # Async wrappers
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_start_async_lifecycle_completes(monkeypatch, tmp_path):
     monkeypatch.setattr(
-        runner, "run_skill",
-        AsyncMock(return_value={
-            "session_id": "ignored",
-            "message": "done",
-            "done": True,
-            "session_state": {"status": "completed"},
-        }),
+        runner,
+        "run_skill",
+        AsyncMock(
+            return_value={
+                "session_id": "ignored",
+                "message": "done",
+                "done": True,
+                "session_state": {"status": "completed"},
+            }
+        ),
     )
-    sid = await runner.start_async(skill_name="demo", topic="x", project_name="datavibe")
+    sid = await runner.start_async(
+        skill_name="demo", topic="x", project_name="datavibe"
+    )
     # Wait for the background task to finish.
     for _ in range(50):
         await asyncio.sleep(0.01)
@@ -872,7 +1036,9 @@ async def test_start_async_records_error_on_exception(monkeypatch):
         raise RuntimeError("kaboom")
 
     monkeypatch.setattr(runner, "run_skill", _boom)
-    sid = await runner.start_async(skill_name="demo", topic="x", project_name="datavibe")
+    sid = await runner.start_async(
+        skill_name="demo", topic="x", project_name="datavibe"
+    )
     for _ in range(50):
         await asyncio.sleep(0.01)
         status = sessions.get_turn_status(sid)
@@ -881,7 +1047,12 @@ async def test_start_async_records_error_on_exception(monkeypatch):
     final = sessions.get_turn_status(sid)
     assert final is not None
     assert final["status"] == "error"
-    assert "kaboom" in (final.get("error") or "")
+    # Unclassified (RuntimeError) → masked generic message; the raw exception
+    # text must NOT leak into the polled status (it's logged server-side via
+    # [async-task-failed]). error_code is None (unclassifiable).
+    assert "kaboom" not in (final.get("error") or "")
+    assert final["error"] == "Service temporarily unavailable. Please retry."
+    assert final.get("error_code") is None
 
 
 @pytest.mark.asyncio
@@ -893,6 +1064,7 @@ async def test_continue_async_rejects_unknown_session():
 # ---------------------------------------------------------------------------
 # SDK client pool — best-effort cache around _run_turn
 # ---------------------------------------------------------------------------
+
 
 def _basic_collect_result(sdk_session_id: str = "sdk-pool") -> dict:
     return {
@@ -909,11 +1081,16 @@ def _basic_collect_result(sdk_session_id: str = "sdk-pool") -> dict:
 @pytest.mark.asyncio
 async def test_pool_caches_client_after_successful_run(monkeypatch, tmp_path):
     _patch_run_dependencies(
-        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path,
+        monkeypatch,
+        collect_result=_basic_collect_result(),
+        project_root=tmp_path,
     )
     sid = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
     # First turn populates the pool — client must NOT be disconnected.
     assert sid in runner._pool
@@ -926,11 +1103,16 @@ async def test_pool_caches_client_after_successful_run(monkeypatch, tmp_path):
 async def test_pool_hit_skips_connect_on_chat(monkeypatch, tmp_path):
     """Second turn for the same session reuses the cached client — no second connect()."""
     _patch_run_dependencies(
-        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path,
+        monkeypatch,
+        collect_result=_basic_collect_result(),
+        project_root=tmp_path,
     )
     sid = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
     instances_after_start = len(_FakeClient.instances)
     cached = runner._pool[sid]
@@ -945,18 +1127,25 @@ async def test_pool_hit_skips_connect_on_chat(monkeypatch, tmp_path):
     # ``_run_turn`` appends the <MARKER_REANCHOR> reminder to every turn's
     # prompt, so the forwarded query starts with the feedback rather than
     # equalling it exactly.
-    assert cached.queries[-1].startswith("continue"), "pooled client did not receive the new prompt"
+    assert cached.queries[-1].startswith("continue"), (
+        "pooled client did not receive the new prompt"
+    )
 
 
 @pytest.mark.asyncio
 async def test_pool_evicts_on_query_failure_and_falls_through(monkeypatch, tmp_path):
     """When the cached client errors, drop it and run the cold path."""
     _patch_run_dependencies(
-        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path,
+        monkeypatch,
+        collect_result=_basic_collect_result(),
+        project_root=tmp_path,
     )
     sid = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
     bad = runner._pool[sid]
 
@@ -964,6 +1153,7 @@ async def test_pool_evicts_on_query_failure_and_falls_through(monkeypatch, tmp_p
     # succeed (collect_turn keeps returning the canned result).
     async def _boom(prompt):
         raise RuntimeError("subprocess died")
+
     bad.query = _boom  # type: ignore[method-assign]
 
     await runner.chat(session_id=sid, feedback="continue")
@@ -976,9 +1166,13 @@ async def test_pool_evicts_on_query_failure_and_falls_through(monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_pool_failure_in_cold_path_disconnects_and_does_not_cache(monkeypatch, tmp_path):
+async def test_pool_failure_in_cold_path_disconnects_and_does_not_cache(
+    monkeypatch, tmp_path
+):
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path)
+    )
 
     async def _boom(*args, **kwargs):
         raise RuntimeError("collect failed")
@@ -987,7 +1181,10 @@ async def test_pool_failure_in_cold_path_disconnects_and_does_not_cache(monkeypa
     sid = sessions.new_session_id()
     with pytest.raises(RuntimeError, match="collect failed"):
         await runner.run_skill(
-            session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+            session_id=sid,
+            skill_name="demo",
+            topic="x",
+            project_name="datavibe",
         )
     # Cold-path failure: client must NOT be cached, must BE disconnected.
     assert sid not in runner._pool
@@ -997,11 +1194,16 @@ async def test_pool_failure_in_cold_path_disconnects_and_does_not_cache(monkeypa
 @pytest.mark.asyncio
 async def test_evict_idle_clients_drops_stale(monkeypatch, tmp_path):
     _patch_run_dependencies(
-        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path,
+        monkeypatch,
+        collect_result=_basic_collect_result(),
+        project_root=tmp_path,
     )
     sid = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
     cached = runner._pool[sid]
 
@@ -1016,11 +1218,16 @@ async def test_evict_idle_clients_drops_stale(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_evict_idle_clients_keeps_fresh(monkeypatch, tmp_path):
     _patch_run_dependencies(
-        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path,
+        monkeypatch,
+        collect_result=_basic_collect_result(),
+        project_root=tmp_path,
     )
     sid = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
     n_evicted = await runner.evict_idle_clients()
     assert n_evicted == 0
@@ -1030,16 +1237,24 @@ async def test_evict_idle_clients_keeps_fresh(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_shutdown_pool_disconnects_everything(monkeypatch, tmp_path):
     _patch_run_dependencies(
-        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path,
+        monkeypatch,
+        collect_result=_basic_collect_result(),
+        project_root=tmp_path,
     )
     # Two sessions both populate the pool.
     sid_a = sessions.new_session_id()
     sid_b = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid_a, skill_name="demo", topic="a", project_name="datavibe",
+        session_id=sid_a,
+        skill_name="demo",
+        topic="a",
+        project_name="datavibe",
     )
     await runner.run_skill(
-        session_id=sid_b, skill_name="demo", topic="b", project_name="datavibe",
+        session_id=sid_b,
+        skill_name="demo",
+        topic="b",
+        project_name="datavibe",
     )
     cached_a = runner._pool[sid_a]
     cached_b = runner._pool[sid_b]
@@ -1055,33 +1270,49 @@ async def test_shutdown_pool_disconnects_everything(monkeypatch, tmp_path):
 async def test_pool_reuses_correct_client_per_session(monkeypatch, tmp_path):
     """Two sessions must not share clients — pool is keyed by session_id."""
     _patch_run_dependencies(
-        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path,
+        monkeypatch,
+        collect_result=_basic_collect_result(),
+        project_root=tmp_path,
     )
     sid_a = sessions.new_session_id()
     sid_b = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid_a, skill_name="demo", topic="a", project_name="datavibe",
+        session_id=sid_a,
+        skill_name="demo",
+        topic="a",
+        project_name="datavibe",
     )
     await runner.run_skill(
-        session_id=sid_b, skill_name="demo", topic="b", project_name="datavibe",
+        session_id=sid_b,
+        skill_name="demo",
+        topic="b",
+        project_name="datavibe",
     )
     assert runner._pool[sid_a] is not runner._pool[sid_b]
 
 
 @pytest.mark.asyncio
-async def test_pool_disconnect_failure_during_eviction_does_not_raise(monkeypatch, tmp_path):
+async def test_pool_disconnect_failure_during_eviction_does_not_raise(
+    monkeypatch, tmp_path
+):
     """A pathological client that raises on disconnect must not break the sweep."""
     _patch_run_dependencies(
-        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path,
+        monkeypatch,
+        collect_result=_basic_collect_result(),
+        project_root=tmp_path,
     )
     sid = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
     cached = runner._pool[sid]
 
     async def _bad_disconnect():
         raise RuntimeError("disconnect failed")
+
     cached.disconnect = _bad_disconnect  # type: ignore[method-assign]
     runner._pool_last_use[sid] = 0.0  # force stale
 
@@ -1101,16 +1332,21 @@ async def test_pool_evict_skips_in_use_clients(monkeypatch, tmp_path):
     long datavibe turns (>5 min) get their subprocess disconnected mid-flight.
     """
     _patch_run_dependencies(
-        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path,
+        monkeypatch,
+        collect_result=_basic_collect_result(),
+        project_root=tmp_path,
     )
     sid = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
     cached = runner._pool[sid]
 
     runner._pool_last_use[sid] = 0.0  # force "looks stale"
-    runner._in_use.add(sid)            # but it's mid-turn
+    runner._in_use.add(sid)  # but it's mid-turn
 
     n_evicted = await runner.evict_idle_clients()
     assert n_evicted == 0, "evicted an in-use client — long turns will break"
@@ -1127,11 +1363,16 @@ async def test_pool_evict_skips_in_use_clients(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_pool_in_use_set_cleared_after_successful_turn(monkeypatch, tmp_path):
     _patch_run_dependencies(
-        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path,
+        monkeypatch,
+        collect_result=_basic_collect_result(),
+        project_root=tmp_path,
     )
     sid = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
     )
     assert sid not in runner._in_use, "_in_use must be cleared after turn ends"
 
@@ -1141,7 +1382,9 @@ async def test_pool_in_use_set_cleared_after_failed_turn(monkeypatch, tmp_path):
     """Failure path must still clear _in_use, otherwise the session is stuck
     'in use' forever and never gets evicted."""
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path)
+    )
 
     async def _boom(*args, **kwargs):
         raise RuntimeError("collect failed")
@@ -1150,7 +1393,10 @@ async def test_pool_in_use_set_cleared_after_failed_turn(monkeypatch, tmp_path):
     sid = sessions.new_session_id()
     with pytest.raises(RuntimeError):
         await runner.run_skill(
-            session_id=sid, skill_name="demo", topic="x", project_name="datavibe",
+            session_id=sid,
+            skill_name="demo",
+            topic="x",
+            project_name="datavibe",
         )
     assert sid not in runner._in_use, "_in_use leaked after exception"
 
@@ -1158,6 +1404,7 @@ async def test_pool_in_use_set_cleared_after_failed_turn(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 # Interrupt
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_interrupt_idle_session_is_noop(monkeypatch, tmp_path):
@@ -1216,8 +1463,11 @@ async def test_interrupt_cancels_inflight_task(monkeypatch, tmp_path):
     task = asyncio.create_task(_slow_turn())
     # Hand-craft an inflight entry — bypasses acquire's lock for the test
     import time
+
     inflight._inflight[sid] = inflight.InFlightTurn(
-        prompt_fingerprint="x" * 40, task=task, started_at=time.monotonic(),
+        prompt_fingerprint="x" * 40,
+        task=task,
+        started_at=time.monotonic(),
     )
     await asyncio.wait_for(started.wait(), timeout=1.0)
 
@@ -1235,7 +1485,9 @@ async def test_interrupt_cancels_inflight_task(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_provision_workspace_raises_typed_error_for_missing_project(tmp_path, monkeypatch):
+def test_provision_workspace_raises_typed_error_for_missing_project(
+    tmp_path, monkeypatch
+):
     """If ``projects/<name>`` doesn't exist, ``provision_workspace`` must
     raise ``ProjectNotFoundError`` (mapped to 404 + sanitized message at the
     route layer) instead of the bare ``FileNotFoundError`` from copytree,
@@ -1249,6 +1501,7 @@ def test_provision_workspace_raises_typed_error_for_missing_project(tmp_path, mo
     monkeypatch.setattr(platform_config, "_REPO_ROOT", tmp_path)
     # Redirect results dir so the test doesn't touch the real one.
     from api.storage import cleanup as results_mod
+
     monkeypatch.setattr(results_mod, "RESULTS_DIR", tmp_path / "results")
 
     with pytest.raises(ProjectNotFoundError) as excinfo:
@@ -1350,17 +1603,58 @@ def test_touch_session_noop_on_missing_dir(tmp_path, monkeypatch):
 # per-request upstream threading
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_run_skill_persists_upstream_label(monkeypatch, tmp_path):
     import config
-    monkeypatch.setattr(config, "_metadata_cache",
-                        {"datavibe": {"upstream": "claude-sonnet",
-                                      "upstream_options": ["claude-sonnet", "qwen-max"]}})
+
+    monkeypatch.setattr(
+        config,
+        "_metadata_cache",
+        {
+            "datavibe": {
+                "upstream": "claude-sonnet",
+                "upstream_options": ["claude-sonnet", "qwen-max"],
+            }
+        },
+    )
     monkeypatch.setenv("UPSTREAM_QWEN_MAX_BASE_URL", "http://skill-litellm:4000")
     monkeypatch.setenv("UPSTREAM_QWEN_MAX_AUTH", "sk-noauth")
     monkeypatch.setenv("UPSTREAM_QWEN_MAX_MODEL", "qwen-max")
-    _patch_run_dependencies(monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path)
+    _patch_run_dependencies(
+        monkeypatch, collect_result=_basic_collect_result(), project_root=tmp_path
+    )
     sid = sessions.new_session_id()
-    await runner.run_skill(session_id=sid, skill_name="demo", topic="x",
-                           project_name="datavibe", upstream="qwen-max")
+    await runner.run_skill(
+        session_id=sid,
+        skill_name="demo",
+        topic="x",
+        project_name="datavibe",
+        upstream="qwen-max",
+    )
     assert sessions.get(sid).get("upstream_label") == "qwen-max"
+
+
+# ---------------------------------------------------------------------------
+# async error classification (turn_error_code) — message-leak hardening
+# ---------------------------------------------------------------------------
+
+
+def test_classify_async_error_client_error_keeps_message():
+    """A known client-input error maps to 400 and surfaces its own message
+    (a validation string that's safe to show)."""
+    code, msg = runner._classify_async_error(ValueError("topic too long"))
+    assert code == 400
+    assert msg == "topic too long"
+
+
+def test_classify_async_error_unexpected_is_generic_no_leak():
+    """An unexpected/unclassified exception must NOT surface its raw text
+    (could carry SDK ProcessError / upstream / fs-path / module internals) —
+    poll returns ``turn_error`` verbatim. Expect a generic message + None code."""
+    leaky = RuntimeError("/app/src/secret_module.py boom token=abc123xyz")
+    code, msg = runner._classify_async_error(leaky)
+    assert code is None
+    assert "secret_module" not in msg
+    assert "abc123xyz" not in msg
+    assert msg == "Service temporarily unavailable. Please retry."
