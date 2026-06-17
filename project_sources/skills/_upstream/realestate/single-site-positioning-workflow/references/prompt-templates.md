@@ -10,8 +10,8 @@
 4. 明确区分 `Verified Facts`、`Inferences`、`Open Hypotheses`。
 5. 缺失分两类：硬前置缺失才停下报阻断项；普通数据缺口里，公开可查的自己联网补，只有甲方/用户手上才有的主动向用户索要，不臆断"查不到"就跳过。
 6. 前置步骤已更新时，先判断当前步骤是否需要重跑或改写。
-7. **每个分析步骤都要当场内嵌图表块（数据表 + Mermaid/Unicode 预览 + `figure-spec` JSON），并把 figure-spec 加进 `figures.json`**，见 `report-figure-spec.zh-CN.md` 与 `visualization-spec.zh-CN.md`。
-8. **竞品信息 = 用户已提供竞品 ∪ 自己联网补充**；务必带上用户给的竞品，不得遗漏（Step 4 竞品锚定、Step 5 竞品矩阵都适用）。
+7. **每个分析步骤都要当场出图：`.md` 放"人读三件套"（题注 + 数据表 + Mermaid/Unicode 预览 + 图号），`figure-spec` JSON 写进 `figures.json`（机读图源、必须落盘，不内嵌 .md）**，见 `report-figure-spec.zh-CN.md` 与 `visualization-spec.zh-CN.md`。
+8. **竞品信息 = 用户已提供竞品 ∪ 自己联网穷尽枚举**；务必带上用户给的竞品不得遗漏；竞品发现要穷尽（近身半径 3-5 km 内同级一手逐个枚举 + 列剔除项自检），别搜到几个就收手（Step 4 竞品锚定、Step 5 竞品矩阵都适用）。
 
 ## Step 0
 

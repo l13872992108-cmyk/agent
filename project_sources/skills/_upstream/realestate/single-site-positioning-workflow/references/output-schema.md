@@ -2,6 +2,8 @@
 
 每一步输出都用本结构。
 
+> **强制落盘**：每步按本结构产出的完整内容，必须用 Write 工具落盘到 `outputs/steps/stepN.md`（`Step 0`→`step0.md` … `Step 6`→`step6.md`），该文件是这一步的**唯一事实源**，经本步 gate 用户确认后定稿。母版报告（`outputs/aquria-geo-positioning-report.md`）由 Step 6 读这些 step 文件**确定性组装**而成，不是凭记忆复述。用户改稿 = 回对应 Step 重跑、覆盖该 `stepN.md`、重新确认，绝不在母版里手工补丁。**只在聊天里口述、没落盘 step 文件 = 该步没完成。**
+
 ## 标准小节
 
 ### 1. 步骤头
@@ -28,7 +30,7 @@
 
 - 核心表格
 - 核心发现
-- **图表块清单**：每步必须当场内嵌图表块（数据表 + Mermaid/Unicode 预览 + `figure-spec` JSON），并列出本步 figure id；图表类型用 `visualization-spec.zh-CN.md`，标注数据层（事实/推断/假设）。见 `report-figure-spec.zh-CN.md`。
+- **图表块清单**：每步必须当场在 `.md` 放"人读三件套"（题注 + 数据表 + Mermaid/Unicode 预览 + 图号），并把对应 `figure-spec` 对象写进 `figures.json`（**不内嵌进 .md**）；列出本步 figure id。图表类型用 `visualization-spec.zh-CN.md`，标注数据层（事实/推断/假设）。见 `report-figure-spec.zh-CN.md`。
   - **`external_html` 类型图**（等时圈、高德底图等）走 iframe 嵌入索引页，不走 echarts 渲染；figure-spec 必填 `path`（相对路径）；PPT 落地用截图，不嵌 HTML。详见 `report-figure-spec.zh-CN.md` 末尾「external_html 示例」与 `ppt-step7-spec.zh-CN.md`。
 - 文件清单（如有），含本步加入 `figures.json` 的图
 

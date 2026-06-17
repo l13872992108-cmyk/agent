@@ -61,10 +61,15 @@ Step 1 需要做基于地图的等时通勤圈时，读本文件。
 
 `scripts/build_isochrones.py` 一站式产出三类交付物，全部 GCJ-02 坐标：
 
+> ⚠️ **两种 key 是高德两种不同应用类型，不能混用**：
+> - `AMAP_WEBSERVICE_KEY` = 控制台建「**Web 服务**」应用拿的 key，给后端路径规划/POI 检索用（`restapi.amap.com`）。
+> - `AMAP_JS_KEY` = 控制台另建「**Web 端(JS API)**」应用拿的 key，给 HTML 地图渲染用（`webapi.amap.com/maps`），且 2021 年后**必须**配套「**安全密钥**」`AMAP_JS_SECURITY_CODE`。
+> - **用 Web 服务 key 去渲染 JS 地图 → 报 `USERKEY_PLAT_NOMATCH` / 白图**（脚本会在两者相同时告警）。所以 Step 0 找用户要 key 时，要明确要"两个 key + 一个安全密钥"，不是一个。
+
 ```bash
-export AMAP_WEBSERVICE_KEY=...   # 后端路径规划 key（query 调 API）
-export AMAP_JS_KEY=...           # 前端 JS 地图 key（HTML 内嵌渲染用）
-export AMAP_JS_SECURITY_CODE=... # JS 安全密钥（生产建议必填）
+export AMAP_WEBSERVICE_KEY=...   # 「Web 服务」应用 key（路径规划/POI，调 restapi）
+export AMAP_JS_KEY=...           # 「Web 端(JS API)」应用 key（HTML 地图渲染，调 webapi）—— 与上面不是同一个
+export AMAP_JS_SECURITY_CODE=... # JS 安全密钥（2021 后通常必填，否则地图不渲染）
 
 python3 scripts/build_isochrones.py \
   --config inputs/step1-config.json \

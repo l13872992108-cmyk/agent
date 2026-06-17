@@ -7,6 +7,7 @@ import csv
 import json
 import math
 import os
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -97,7 +98,7 @@ def build_sample_points(origin: dict[str, Any], bearing_step: int, distances_km:
     return points
 
 
-def build_requests(origin: dict[str, Any], targets: list[dict[str, Any]], travel_modes: list[str]) -> list[dict[str, Any]]:
+def build_requests(origin: dict[str, Any], targets: list[dict[str, Any]], travel_modes: list[str], transit_city: str = "110000") -> list[dict[str, Any]]:
     requests_plan = []
     for mode in travel_modes:
         endpoint = MODE_ENDPOINTS.get(mode)
@@ -115,6 +116,7 @@ def build_requests(origin: dict[str, Any], targets: list[dict[str, Any]], travel
                     "sector": target.get("sector", ""),
                     "bearing": target.get("bearing"),
                     "radius_km": target.get("radius_km"),
+                    "transit_city": transit_city,
                 }
             )
     return requests_plan
@@ -139,7 +141,7 @@ def build_manifest(payload: dict[str, Any], bearing_step: int, distances_km: lis
         "sample_distances_km": distances_km,
         "sample_points": sample_points,
         "request_count": len(request_targets) * len(travel_modes),
-        "requests": build_requests(origin, request_targets, travel_modes),
+        "requests": build_requests(origin, request_targets, travel_modes, str(payload.get("transit_city_adcode", "110000"))),
         "notes": [
             "Dry-run only emits a request manifest.",
             "Execute mode requires Amap Web Service routing access.",
@@ -176,7 +178,12 @@ def extract_route_metrics(mode: str, payload: dict[str, Any]) -> tuple[int, int]
         first = transits[0]
     else:
         raise ValueError(f"Unsupported mode: {mode}")
-    return int(float(first["duration"])), int(float(first.get("distance", 0)))
+    # 高德 v5：耗时在 cost.duration（不是顶层 duration）；兼容旧结构作 fallback
+    cost = first.get("cost") if isinstance(first.get("cost"), dict) else {}
+    duration = cost.get("duration", first.get("duration"))
+    if duration is None:
+        raise ValueError(f"No duration in {mode} response")
+    return int(float(duration)), int(float(first.get("distance", 0)))
 
 
 def fetch_route(request_plan: dict[str, Any], api_key: str, mock_payloads: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
@@ -188,10 +195,24 @@ def fetch_route(request_plan: dict[str, Any], api_key: str, mock_payloads: Optio
         "key": api_key,
         "origin": request_plan["origin"],
         "destination": request_plan["destination"],
+        "show_fields": "cost",
     }
-    response = requests.get(request_plan["endpoint"], params=params, timeout=30)
-    response.raise_for_status()
-    return response.json()
+    if request_plan["mode"] == "transit":
+        # 高德 v5 transit/integrated 必填 city1/city2（adcode），否则 MISSING_REQUIRED_PARAMS
+        city = request_plan.get("transit_city", "110000")
+        params["city1"] = city
+        params["city2"] = city
+    # 批量请求对偶发 TLS/连接中断容错：指数退避重试
+    last_err: Optional[Exception] = None
+    for attempt in range(5):
+        try:
+            response = requests.get(request_plan["endpoint"], params=params, timeout=30)
+            response.raise_for_status()
+            return response.json()
+        except (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as err:
+            last_err = err
+            time.sleep(0.6 * (attempt + 1))
+    raise last_err  # type: ignore[misc]
 
 
 def execute_manifest(
@@ -205,11 +226,19 @@ def execute_manifest(
     sample_results: dict[str, list[dict[str, Any]]] = {mode: [] for mode in manifest["travel_modes"]}
     csv_rows = []
 
-    for request_plan in manifest["requests"]:
+    total = len(manifest["requests"])
+    import sys as _sys
+    for idx, request_plan in enumerate(manifest["requests"], 1):
+        print(f"[progress] {idx}/{total} {request_plan['mode']} -> {request_plan['target_name']}", file=_sys.stderr, flush=True)
         payload = fetch_route(request_plan, api_key, mock_payloads)
         if payload is None:
             continue
-        duration_seconds, distance_meters = extract_route_metrics(request_plan["mode"], payload)
+        try:
+            duration_seconds, distance_meters = extract_route_metrics(request_plan["mode"], payload)
+        except ValueError as err:
+            # 单个目的地无路线/异常响应不应中断整批；跳过并告警
+            print(f"[warn] skip {request_plan['mode']} {request_plan['target_name']}: {err}", file=_sys.stderr, flush=True)
+            continue
         band = band_minutes(duration_seconds, thresholds)
         record = {
             "name": request_plan["target_name"],
@@ -399,9 +428,15 @@ AMAP_HTML_TEMPLATE = """<!doctype html>
   .legend-row .sw { width:18px; height:10px; border-radius:2px; }
 </style>
 <script>window._AMapSecurityConfig = { securityJsCode: "__SEC__" };</script>
-<script src="https://webapi.amap.com/maps?v=2.0&key=__KEY__&plugin=AMap.Scale,AMap.ToolBar"></script>
+<script src="https://webapi.amap.com/maps?v=2.0&key=__KEY__&plugin=AMap.Scale,AMap.ToolBar"
+        onerror="document.getElementById('amap-fallback').style.display='block'"></script>
 </head>
 <body>
+<div id="amap-fallback" style="display:none;padding:14px;margin:10px;border:1px solid #e1932a;background:#fff8e6;color:#5c4a1a;font-size:13px;line-height:1.6">
+  ⚠ 高德地图未能加载。常见原因：① 用了「Web 服务」key 而非「Web 端(JS API)」key（两者不同，会报 USERKEY_PLAT_NOMATCH）；
+  ② 缺「安全密钥」securityJsCode；③ 离线/网络不通。请在高德控制台另建「Web 端(JS API)」应用取 key 与安全密钥后重生成本文件。
+  （等时圈的 GeoJSON / 锚点 CSV 不受影响，仍可用。）
+</div>
 <div id="container"></div>
 <div class="panel">
   <h3>__TITLE__</h3>
@@ -542,7 +577,14 @@ def main() -> int:
             if not js_key:
                 print("[warn] --output-html requested but no --amap-js-key / AMAP_JS_KEY set; HTML will contain a __KEY__ placeholder and not render until you fill it in.")
                 js_key = "__KEY__"
+            # B1：高德 JS 地图 key 与 Web 服务(路径规划) key 是两种不同应用类型，不能混用
+            elif js_key == api_key:
+                print("[warn] --amap-js-key 与 Web 服务 key 相同：高德的『Web端(JS API)』key 和『Web服务』key 是两种不同应用，"
+                      "用 Web 服务 key 渲染 JS 地图会报 USERKEY_PLAT_NOMATCH / INVALID_USER_SCOP 而白图。"
+                      "请在高德控制台另建一个『Web端(JS API)』应用，用它的 key 传 --amap-js-key，并配套『安全密钥』传 --amap-js-security-code。")
             sec_code = args.amap_js_security_code or os.getenv("AMAP_JS_SECURITY_CODE") or ""
+            if js_key not in ("__KEY__",) and not sec_code:
+                print("[warn] 未设置 --amap-js-security-code / AMAP_JS_SECURITY_CODE：2021 年后的高德 JS API key 通常必须配安全密钥，否则地图可能不渲染。")
             title = f"{result['origin'].get('name', '地块')} · 等时通勤圈（{','.join(str(t) for t in sorted(result['thresholds_minutes']))} 分钟）"
             html = render_amap_html(geojson, title, js_key, sec_code)
             html_path = Path(args.output_html)
