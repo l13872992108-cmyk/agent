@@ -104,7 +104,7 @@ podman inspect agent-skill-platform --format '{{.ImageDigest}}'
 | `api.minimaxi.com` | 备用摘要模型（`SUMMARY_MODEL=minimax` 时）| `src/api/chat/summary.py` |
 | `dashscope.aliyuncs.com` | 阿里百炼联网搜索后端 | `src/mcp_servers/online_search.py` |
 | `host.containers.internal:9000` | YS 知识库（同宿主机部署）| `src/mcp_servers/knowledge_qa.py`，`.env: YSINSIGHT_KNOWLEDGE_QA_URL` |
-| `restapi.amap.com` | 高德路径规划（通勤圈可达性）| `src/mcp_servers/amap.py`，`.env: AMAP_WEBSERVICE_KEY` |
+| `restapi.amap.com` | 高德路径规划（通勤圈可达性）+ POI 检索（Step 2 板块 POI 底表）| `src/mcp_servers/amap.py`（`commute_reachability` + `poi_search`），`.env: AMAP_WEBSERVICE_KEY` |
 
 > **注**：`online_search.py` 还实现了 `www.bing.com` 作为 dashscope 失败时的 fallback；当前 `deploy/squid.conf` 中已注释（attack surface trade-off）。需要恢复 fallback resilience → 取消那行注释 + 在本表追加一行。
 

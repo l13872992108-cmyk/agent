@@ -4,7 +4,7 @@
 
 为每个模块规定**画什么图**。之前全流程只有 Step 1（地图）和 Step 6（雷达）有具体图表，其余只写"用表格和图表支持决策"这类空话。本文件把每个模块的可视化落到具体图表类型。
 
-> 本文件管"画什么图"；**怎么把图当场内嵌进 MD 报告**见 `report-figure-spec.zh-CN.md`（图表块：数据表 + Mermaid/Unicode 预览 + `figure-spec` JSON，并汇总进 `figures.json`）。两者配套使用。
+> 本文件管"画什么图"；**怎么把图落进报告**见 `report-figure-spec.zh-CN.md`（机器/人读分离：.md 放数据表 + Mermaid/Unicode 预览 + 图号，`figure-spec` JSON 进 `figures.json`、不内嵌 .md）。两者配套使用。
 
 ## 通用原则
 

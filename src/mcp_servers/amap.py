@@ -23,6 +23,7 @@ script already had; the skill calls one tool and gets the table back.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import os
@@ -38,9 +39,16 @@ logger = get_logger(__name__)
 _AMAP_KEY = os.environ.get("AMAP_WEBSERVICE_KEY", "")
 _SERVER_NAME = "amap"
 _TOOL_NAME = "commute_reachability"
+_POI_TOOL_NAME = "poi_search"
 
 # Full tool name(s) the model sees — see ``mcp_servers.ALL_MCP_TOOL_NAMES``.
-TOOL_NAMES: tuple[str, ...] = (f"mcp__{_SERVER_NAME}__{_TOOL_NAME}",)
+# Adding a tool here automatically flows it into ``ALL_MCP_TOOL_NAMES`` →
+# ``config.allowed_tools`` + the output-sanitizer denylist (single source of
+# truth), so no other wiring is needed for the model to call / not-leak it.
+TOOL_NAMES: tuple[str, ...] = (
+    f"mcp__{_SERVER_NAME}__{_TOOL_NAME}",
+    f"mcp__{_SERVER_NAME}__{_POI_TOOL_NAME}",
+)
 
 # Amap Web Service v5 routing endpoints, one per supported travel mode.
 _MODE_ENDPOINTS = {
@@ -52,6 +60,10 @@ _MODE_ENDPOINTS = {
 # codes (``city1``/``city2``), which driving does not. We resolve the origin's
 # city once per call (a commute circle is intra-city) and reuse it for both.
 _REGEO_ENDPOINT = "https://restapi.amap.com/v3/geocode/regeo"
+
+# POI "around" search endpoint (Amap Web Service v5). Same host as routing, so
+# already covered by the deployment squid whitelist (``restapi.amap.com``).
+_POI_AROUND_ENDPOINT = "https://restapi.amap.com/v5/place/around"
 
 # Per-request network timeout. A single call fans out to many requests, so
 # keep each one short; a slow anchor degrades to "unreachable" rather than
@@ -75,6 +87,44 @@ _TOOL_DESCRIPTION = (
     "sample_bearing_step to cut sample requests.\n"
     "3. Coordinates are lng,lat order (Amap GCJ-02). This measures the CURRENT "
     "network only — distinguish planned-network effects yourself."
+)
+
+# Default POI categories → Amap keyword expressions. Used when the caller omits
+# ``categories``. Keyed by the business category name the skill reports under.
+_DEFAULT_POI_CATEGORIES: dict[str, str] = {
+    "学校": "小学|中学|学校",
+    "商业": "购物中心|商场|万象汇|奥莱",
+    "医疗": "医院|三甲医院",
+    "产业就业": "产业园|科技园|写字楼",
+    "轨交": "地铁站",
+}
+
+# POI requests are cheap relative to routing; cap pages so one board×category
+# pull stays bounded (Amap returns up to 25 per page).
+_POI_PAGE_SIZE = 25
+
+# Transient-error retry for a single POI request (ports collect_pois.py). Only
+# transport-level failures are retried; backoff is linear (attempt+1)×base.
+_POI_RETRY_ATTEMPTS = 3
+_POI_RETRY_BACKOFF_S = 0.5
+
+_POI_TOOL_DESCRIPTION = (
+    "Build a structured POI (point-of-interest) base table for a SET of sectors "
+    "(boards), by running Amap 'around' POI search per sector × category. "
+    "Returns deduped POI rows (name, category, sector, type, location, address) "
+    "plus a per-sector category-count summary. Use in Step 2 of single-site "
+    "positioning so each board's schools / retail / medical / employment / "
+    "transit are characterised by an actual category sweep — NOT by reusing the "
+    "dozen hand-picked Step 1 anchors (which samples and misses).\n"
+    "\n"
+    "RULES (violating these wastes API calls and wall-clock):\n"
+    "1. Pass ALL candidate boards for this site in ONE call — the tool batches "
+    "boards × categories internally. Bad: one call per board.\n"
+    "2. Each call fans out to boards × categories POI requests. Keep the board "
+    "list to the actual candidate-board universe and categories focused.\n"
+    "3. Coordinates are lng,lat order (Amap GCJ-02), same system as the Step 1 "
+    "isochrone. Omit `categories` to use the default set "
+    "(学校/商业/医疗/产业就业/轨交)."
 )
 
 
@@ -311,6 +361,122 @@ async def _compute_reachability(
     }
 
 
+# ---------------------------------------------------------------------------
+# POI search (Amap-specific) — Step 2 board POI base table
+# ---------------------------------------------------------------------------
+
+
+async def _fetch_pois(
+    client: httpx.AsyncClient, location: str, keywords: str, radius: int
+) -> list[dict[str, Any]]:
+    """Single Amap 'around' POI request, with transient-error retry.
+
+    Returns the ``pois`` list, or ``[]`` when Amap reports an API-level miss
+    (``status != "1"``, e.g. no results / invalid params) — that is a normal
+    empty result, not an error, so it does not abort the sweep.
+
+    Retries only **transport-level** failures (connect / timeout / SSL) up to
+    ``_POI_RETRY_ATTEMPTS`` with linear backoff — porting the original
+    ``collect_pois.py`` retry loop. HTTP status errors are NOT retried (they
+    propagate → that board×category cell degrades to a recorded error). Unlike
+    ``commute_reachability`` (which single-shots, since a failed anchor only
+    degrades one node), POI search is the Step-2 data backbone where a dropped
+    cell silently understates a board's facilities, so the transient retry is
+    worth the extra robustness.
+    """
+    params = {
+        "key": _AMAP_KEY,
+        "location": location,
+        "keywords": keywords,
+        "radius": str(radius),
+        "page_size": str(_POI_PAGE_SIZE),
+        "page_num": "1",
+    }
+    for attempt in range(_POI_RETRY_ATTEMPTS):
+        try:
+            response = await client.get(
+                _POI_AROUND_ENDPOINT, params=params, timeout=_REQUEST_TIMEOUT_S
+            )
+            response.raise_for_status()
+            data = response.json()
+            if data.get("status") != "1":
+                return []
+            return data.get("pois", []) or []
+        except httpx.TransportError:
+            # On the last attempt let it propagate → the caller records that
+            # board×category cell as an error; otherwise back off and retry.
+            if attempt >= _POI_RETRY_ATTEMPTS - 1:
+                raise
+            await asyncio.sleep(_POI_RETRY_BACKOFF_S * (attempt + 1))
+    return []  # unreachable: the loop above always returns or raises
+
+
+async def _collect_pois(
+    boards: list[dict[str, Any]],
+    categories: dict[str, str],
+    radius: int,
+) -> dict[str, Any]:
+    """Run the full sweep: each board × category → POI rows, deduped + summarized.
+
+    A failed board×category lookup degrades to a recorded error (that cell is
+    empty) rather than aborting the whole table — same shape as the reachability
+    pipeline. Dedup is by (poi name, sector): the same chain in two sectors is
+    kept once per sector, a duplicate within one sector is dropped.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    errors: list[dict[str, str]] = []
+
+    async with httpx.AsyncClient() as client:
+        for board in boards:
+            location = f"{board['lng']},{board['lat']}"
+            sector = str(board.get("name", ""))
+            for category, keywords in categories.items():
+                try:
+                    pois = await _fetch_pois(client, location, keywords, radius)
+                except (httpx.HTTPError, ValueError, KeyError) as exc:
+                    errors.append(
+                        {
+                            "sector": sector,
+                            "category": category,
+                            "error": f"{type(exc).__name__}: {exc}",
+                        }
+                    )
+                    continue
+                for poi in pois:
+                    name = str(poi.get("name", ""))
+                    dedup = (name, sector)
+                    if not name or dedup in seen:
+                        continue
+                    seen.add(dedup)
+                    rows.append(
+                        {
+                            "name": name,
+                            "category": category,
+                            "type": poi.get("type", ""),
+                            "sector": sector,
+                            "location": poi.get("location", ""),
+                            "address": poi.get("address", ""),
+                            "source": "高德 POI around",
+                        }
+                    )
+
+    by_sector: dict[str, dict[str, int]] = {}
+    for row in rows:
+        bucket = by_sector.setdefault(row["sector"], {})
+        bucket[row["category"]] = bucket.get(row["category"], 0) + 1
+
+    return {
+        "radius_meters": radius,
+        "categories": list(categories.keys()),
+        "board_count": len(boards),
+        "poi_count": len(rows),
+        "pois": rows,
+        "by_sector": by_sector,
+        "errors": errors,
+    }
+
+
 # Full JSON Schema (not the ``{name: type}`` shorthand) so only origin + anchors
 # are required; the four tuning params have server-side defaults and stay
 # optional. ``create_sdk_mcp_server`` passes a dict through verbatim when it
@@ -394,8 +560,86 @@ async def commute_reachability(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@tool(
+    _POI_TOOL_NAME,
+    _POI_TOOL_DESCRIPTION,
+    {
+        "type": "object",
+        "properties": {
+            "boards": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": "Candidate boards/sectors to sweep: [{name, lng, lat, sector?}, ...]. lng,lat order (GCJ-02). Pass the full candidate-board universe in ONE call.",
+            },
+            "categories": {
+                "type": "object",
+                "description": 'Map of category name → Amap keyword expression, e.g. {"学校": "小学|中学"}. Omit to use the default set (学校/商业/医疗/产业就业/轨交).',
+            },
+            "radius_meters": {
+                "type": "integer",
+                "description": "POI search radius per board, in meters. Default 3000.",
+            },
+        },
+        "required": ["boards"],
+    },
+)
+async def poi_search(args: dict[str, Any]) -> dict[str, Any]:
+    """Build a per-sector POI base table via Amap 'around' search (Step 2)."""
+    if not _AMAP_KEY:
+        return {
+            "content": [
+                {"type": "text", "text": "Error: AMAP_WEBSERVICE_KEY not configured."}
+            ],
+            "is_error": True,
+        }
+
+    boards = args.get("boards") or []
+    if not isinstance(boards, list) or not boards:
+        return {
+            "content": [
+                {
+                    "type": "text",
+                    "text": "Error: boards must be a non-empty list of {lng, lat, name?}.",
+                }
+            ],
+            "is_error": True,
+        }
+    for board in boards:
+        if not isinstance(board, dict) or "lng" not in board or "lat" not in board:
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Error: each board must be {lng, lat, name?}.",
+                    }
+                ],
+                "is_error": True,
+            }
+
+    categories = args.get("categories")
+    if not isinstance(categories, dict) or not categories:
+        categories = _DEFAULT_POI_CATEGORIES
+    radius = int(args.get("radius_meters") or 3000)
+
+    result = await _collect_pois(boards, categories, radius)
+    logger.info(
+        "[amap-poi] boards=%d categories=%d pois=%d errors=%d",
+        len(boards),
+        len(categories),
+        result["poi_count"],
+        len(result["errors"]),
+    )
+    return {
+        "content": [
+            {"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}
+        ]
+    }
+
+
 def build_amap_server() -> Any:
     """Create the SDK MCP server (``amap``). None when no API key is configured."""
     if not _AMAP_KEY:
         return None
-    return create_sdk_mcp_server(name=_SERVER_NAME, tools=[commute_reachability])
+    return create_sdk_mcp_server(
+        name=_SERVER_NAME, tools=[commute_reachability, poi_search]
+    )

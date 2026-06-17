@@ -1,25 +1,33 @@
-# 报告图表块标准（让 MD 报告自带可视化）
+# 报告图表块标准（机器/人读分离：.md 人读、figures.json 机读）
 
-## 为什么需要这份标准
+## 为什么是这套标准
 
-之前的问题：生成的 `.md` 报告里**没有任何可渲染的图表**，只有文字和数据表，图表只是在 Step 7 里被"口头描述"。结果：
+两个要同时满足、又互相拉扯的目标：
 
-- MD 本身看不到任何图。
-- 下游转 PPT / HTML 时没有确定性的图表来源，只能让模型临场猜，导致**不稳定、经常没有图**。
+1. **下游要有确定性图源**：图表不能只在文字里"口头描述"，否则转 PPT / HTML 时模型临场猜，导致不稳定、经常没图。
+2. **.md 要给人读**：把整块 `figure-spec` JSON 塞进正文，人读 .md 时全是噪音，可读性极差，而且和 `figures.json` 重复存了两遍同一份图谱。
 
-解决办法：**报告里每一个图，都必须以"图表块"的形式当场内嵌**，而不是留到 Step 7 再说。图表块既保证 MD 自带可视化，又给下游一份机器可读的图表规格，使 PPT / HTML 渲染稳定可复现。
+**解决办法——按读者拆成两份产物，用 figure id 绑定：**
+
+| 产物 | 读者 | 装什么 |
+|---|---|---|
+| 母版 `.md` | **人** | 每图：题注 + 数据表 + Mermaid/Unicode 预览 + caption + **figure id 引用**。**不放 figure-spec JSON** |
+| `figures.json` | **机器** | 所有图的 `figure-spec` 规格对象，按 `id` 索引。**唯一图谱源**，必须用 Write 落盘 |
+| 报告 `.html` | **人（客户）** | 由 `.md` 正文 + `figures.json` 渲染合并：文字/表格来自 .md，真实图表（ECharts）来自 figures.json |
+
+绑定机制：**.md 里引用的每个 `fig-x-y` 必须在 `figures.json` 里存在**（交付前自查 cross-check，兜住"臆造图号"）。这样 .md 干净可读、figures.json 给机器确定性渲染、两者不重复、HTML 两边合并。
 
 ## 核心规则
 
-- 凡是 `visualization-spec.zh-CN.md` 要求出图的地方，正文必须当场放一个**图表块**，不能只写"建议用 XX 图"。
-- 一个图表块 = 四件套，缺一不可：
+- 凡是 `visualization-spec.zh-CN.md` 要求出图的地方，**.md 正文当场放"人读三件套 + 图号"**，不能只写"建议用 XX 图"：
   1. **题注**：图号 + 标题（讲人话）+ 数据层标记（事实 / 推断 / 假设）+ 来源
-  2. **数据表**：Markdown 表格，永远可渲染、可审计、可追溯
-  3. **预览块**：Mermaid（支持的类型）或 Unicode 条形（不支持的类型），保证 MD 里能直接看到图形
-  4. **图表规格**：一个 ` ```figure-spec ` 的 JSON 块，供下游 PPT / HTML 确定性渲染真实图表
-- 所有图表块的 JSON 规格还要汇总到一个 `figures.json` 清单，作为最终交付物之一。
+  2. **数据表**：Markdown 表格，永远可渲染、可审计、可追溯（这是 .md"自带可视化"的主力）
+  3. **预览块**：Mermaid（支持的类型）或 Unicode 条形（不支持的类型），让 .md 里能直接看到图形雏形
+  4. **图号**：一行 `→ 图表规格见 figures.json#fig-<章>-<序>`，把机读规格指向 figures.json
+- **同一张图的 `figure-spec` 对象写进 `figures.json`，不内嵌进 .md**。每产出一张图，就把它的 spec 追加进 figures.json 并 Write 落盘（见下"落盘约定"）。
+- 数据一致性：.md 数据表、Mermaid 预览、figures.json 里的 figure-spec，三者数值必须一致。
 
-## 图表块标准模板
+## .md 里的图表块模板（人读，无 JSON）
 
 ````markdown
 **图 4-1　核心客群容量占比**　〔推断〕　来源：Step 3 分板块有效容量表
@@ -40,23 +48,26 @@ pie showData
   "跨区价格外溢" : 13
 ```
 
-```figure-spec
-{
-  "id": "fig-4-1",
-  "title": "核心客群容量占比",
-  "type": "pie",
-  "data_layer": "inference",
-  "source": "Step 3 分板块有效容量表",
-  "unit": "套 / %",
-  "data": [
-    {"name": "地缘改善置换", "value": 4200},
-    {"name": "业缘通勤导入", "value": 3100},
-    {"name": "学缘教育驱动", "value": 2300},
-    {"name": "跨区价格外溢", "value": 1400}
-  ]
-}
-```
+*结论：地缘改善置换占主力（38%），定价与产品须优先承接。→ 图表规格见 `figures.json#fig-4-1`*
 ````
+
+> 注意：模板里**没有 ` ```figure-spec ` 块**。那块规格在 `figures.json` 里（形状见下"figure-spec 对象形状"）。
+
+## figures.json（机读图谱源，必须落盘）
+
+全报告所有图的 figure-spec 收进一个数组，存为 `figures.json`：
+
+```json
+[
+  { "id": "fig-4-1", "type": "pie", "data_layer": "inference", "source": "...", "data": [ ... ] },
+  { "id": "fig-5-2", "type": "scatter", "data_layer": "fact", "source": "...", "...": "..." }
+]
+```
+
+- **落盘约定**：每个分析步骤产出图时，把本步的 figure-spec **追加进 `figures.json` 并用 Write 落盘**（与 `output/steps/stepN.md` 同步产出）。figures.json 是必需交付物，**只在 .md 里画了表、没把 spec 落进 figures.json = 该图没完成**。
+- 用途一：模型据 `figures.json` 把全部图直接渲染成自包含 HTML（ECharts CDN），是稳定的可视化交付基底（本 skill 不跑渲染脚本）。
+- 用途二：Step 7 单份 PPT 取图的唯一图源——每页用图直接引用 `figure id`，不临场造图。
+- 报告 `.html` = `.md` 正文（markdown→HTML、mermaid→SVG）+ figures.json（id→ECharts 真实图表）合并；id 是两边的接缝。
 
 ## 选型规则（先选对图，别一律画条形）
 
@@ -81,9 +92,9 @@ pie showData
 
 ## 图表类型 → 渲染方式映射
 
-下游渲染统一走 **ECharts**（由模型从 figure-spec 块直接生成 ECharts 配置），ECharts 原生支持下列全部类型；MD 预览块按下表选择：
+下游渲染统一走 **ECharts**（由模型从 figure-spec 直接生成 ECharts 配置），ECharts 原生支持下列全部类型；.md 预览块按下表选择：
 
-| 语义/图表 | `type` | MD 预览块 | figure-spec 数据字段 |
+| 语义/图表 | `type` | .md 预览块 | figure-spec 数据字段（在 figures.json 里） |
 |---|---|---|---|
 | 占比 / 构成 | `pie` | mermaid `pie` | `data:[{name,value}]` |
 | 条形（少数类目量级对比） | `bar` | 数据表（mermaid `xychart-beta` 可选） | `categories:[]`, `series:[{name,data:[]}]` |
@@ -101,17 +112,17 @@ pie showData
 
 说明：
 
-- **真正保证"MD 自带可视化"的是数据表 + figure-spec，不是 Mermaid。** Mermaid 只是尽力而为的预览：`pie`/`quadrantChart`/`flowchart` 较稳，`xychart-beta` 仍是实验特性，部分渲染器（含某些 GitHub 场景）可能不显示。真实图由 figure-spec → ECharts 出。
-- 雷达 / 漏斗 / 散点 / 热力 / 瀑布等，MD 里用**数据表**保证可见（不要全用 Unicode 条形，否则报告看起来"全是条形"），真实图由 figure-spec → ECharts 渲染。
-- 偶尔用 Unicode 条形点缀单条量级即可：`地缘改善 ████████░░ 38%`，但不要当成所有图的统一预览。
+- **真正保证".md 自带可视化"的是数据表 + 预览块；真正保证"下游确定性渲染"的是 figures.json。** Mermaid 只是尽力而为的预览：`pie`/`quadrantChart`/`flowchart` 较稳，`xychart-beta` 是实验特性，部分渲染器可能不显示。真实图由 figures.json → ECharts 出。
+- 雷达 / 漏斗 / 散点 / 热力 / 瀑布等，.md 里用**数据表**保证可见，真实图由 figures.json → ECharts 渲染。
+- 偶尔用 Unicode 条形点缀单条量级即可：`地缘改善 ████████░░ 38%`，不要当成所有图的统一预览。
 
-## 新类型示例（heatmap / sankey 数据形状）
+## figure-spec 对象形状（写进 figures.json，不写进 .md）
 
-矩阵类一律用 `heatmap`，`data` 是 `[x下标, y下标, 值]`（下标对应 `xCategories`/`yCategories`）。
+矩阵类一律 `heatmap`，`data` 是 `[x下标, y下标, 值]`（下标对应 `xCategories`/`yCategories`）。
 
-> ⚠️ 字段名**必须**是 `xCategories` / `yCategories`，**不要写成 ECharts 原生的 `xAxis` / `yAxis`**——写错了渲染器会出空白图还不报错。
+> ⚠️ 字段名**必须**是 `xCategories` / `yCategories`，**不要写成 ECharts 原生的 `xAxis` / `yAxis`**——写错渲染器会出空白图还不报错。
 
-```figure-spec
+```json
 {
   "id": "fig-2-3", "title": "驱动力 × 子类 覆盖强度", "type": "heatmap",
   "data_layer": "inference", "source": "Step 2 驱动力映射",
@@ -124,7 +135,7 @@ pie showData
 
 映射/流向用 `sankey`，`links.source/target` 用 `nodes` 里的 `name`：
 
-```figure-spec
+```json
 {
   "id": "fig-2-4", "title": "驱动力 → 核心客群", "type": "sankey",
   "data_layer": "inference", "source": "Step 2 驱动力映射",
@@ -138,7 +149,7 @@ pie showData
 
 等时圈 / 高德底图 / 任何非 echarts 的可视化用 `external_html`，`path` 是相对 `figures.json` 的 HTML 路径，索引页用 iframe 嵌入：
 
-```figure-spec
+```json
 {
   "id": "fig-3-1-isochrone", "title": "等时通勤圈（30/45/60 分钟，自驾+公交）",
   "type": "external_html",
@@ -146,41 +157,26 @@ pie showData
   "data_layer": "fact",
   "source": "高德路径规划 driving + transit · 12 方向 × 5 环采样后线性插值边界",
   "unit": "分钟",
-  "caption": "自驾 30 分钟覆盖 CBD 边缘，公交需 50+ 分钟，锚定自驾客群"
+  "caption": "自驾30分钟覆盖CBD边缘，公交需50+分钟，锚定自驾客群"
 }
 ```
 
 - `path` 必填，相对路径（`output/...`），渲染索引页用 iframe 嵌入。
 - HTML 由 `mcp__amap__commute_reachability` 取数后模型写出，不走 echarts。
-- PPT 引用方式：把 HTML 截图嵌入 PPT 页，或在含交互的交付物里直接 iframe，详见 `ppt-step7-spec.zh-CN.md`。
 - 自查时校验 `path` 字段；缺 path 视为不合格。
 
 ## 数据层标记规范
 
-- 题注用〔事实〕〔推断〕〔假设〕标出该图主体数据的来源层。
-- 在 figure-spec 里用 `"data_layer": "fact|inference|hypothesis"`。
-- 渲染时：事实=实色，推断=半透明/斜纹，假设=虚线/浅色（由渲染脚本按 data_layer 自动着色）。
+- .md 题注用〔事实〕〔推断〕〔假设〕标出该图主体数据来源层。
+- figures.json 里用 `"data_layer": "fact|inference|hypothesis"`。
+- 渲染时：事实=实色，推断=半透明/斜纹，假设=虚线/浅色（渲染脚本按 data_layer 自动着色）。
 - 混合来源的图，在 note 里说明哪部分是推断/假设。
-
-## figures.json 清单（交付物）
-
-把全报告所有图表块的 figure-spec 收进一个数组，存为 `figures.json`：
-
-```json
-[
-  { "id": "fig-4-1", "type": "pie", "...": "..." },
-  { "id": "fig-5-2", "type": "scatter", "...": "..." }
-]
-```
-
-用途：
-
-- 模型从 `figures.json` / 正文 figure-spec 块直接渲染全部图为**自包含 HTML**（ECharts CDN），这就是稳定的 HTML 可视化交付物。
-- 同一份 figures.json 也是 Step 7 单份 PPT 取图的唯一图源——PPT 每页用图直接引用 `figure id`，不再临场造图。
 
 ## 落地约束（必须遵守）
 
-- 每个分析步骤（Step 1-6）和报告每一章，至少内嵌一个图表块，并把其 figure-spec 加进 figures.json。
-- 图号统一为 `图 <章号>-<序号>`，figure-spec 的 `id` 为 `fig-<章号>-<序号>`，两者一一对应。
-- 禁止只在 Step 7 里出现"拟用图表"而正文无图——图必须在产出当步就内嵌。
-- 禁止图表数据与正文数据表对不上：预览块、数据表、figure-spec 三者数值必须一致。
+- 每个分析步骤（Step 1-6）和报告每一章，.md 里至少有一个"人读三件套 + 图号"，**且对应 figure-spec 已写进 figures.json 并落盘**。
+- 图号统一 `图 <章号>-<序号>`，figure-spec 的 `id` 为 `fig-<章号>-<序号>`，.md 引用与 figures.json 注册一一对应。
+- **禁止把 figure-spec JSON 内嵌进 .md**（这是本次修订要消除的旧做法——污染人读版）。
+- **禁止只在 .md 画了数据表、却没把 spec 落进 figures.json**（下游就没图源，等于图没做）。
+- 禁止只在 Step 7 出现"拟用图表"而正文无图。
+- 禁止 .md 数据表 / 预览 / figures.json 三者数值对不上。

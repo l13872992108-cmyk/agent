@@ -41,11 +41,14 @@ async def _list_tools(server_instance: Any) -> list[dict[str, Any]]:
 
 # --- registration contract -------------------------------------------------
 
+def _tool_by_name(tools: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    return next(t for t in tools if t["name"] == name)
+
+
 def test_tool_registers_with_expected_name_and_description(amap_module):
     tools = asyncio.run(_list_tools(amap_module.build_amap_server()["instance"]))
-    assert len(tools) == 1
-    t = tools[0]
-    assert t["name"] == "commute_reachability"
+    assert {t["name"] for t in tools} == {"commute_reachability", "poi_search"}
+    t = _tool_by_name(tools, "commute_reachability")
     desc = t["description"]
     assert "reachability" in desc.lower()
     # Batch directive — keep the "all anchors in one call" rule from gutting.
@@ -54,11 +57,24 @@ def test_tool_registers_with_expected_name_and_description(amap_module):
     assert "10–60s" in desc
 
 
+def test_poi_tool_registers_with_expected_name_and_description(amap_module):
+    tools = asyncio.run(_list_tools(amap_module.build_amap_server()["instance"]))
+    t = _tool_by_name(tools, "poi_search")
+    desc = t["description"]
+    assert "poi" in desc.lower()
+    # Batch directive — all boards in one call.
+    assert "ONE call" in desc
+    schema = t["inputSchema"]
+    assert schema["type"] == "object"
+    assert schema["required"] == ["boards"]
+    assert set(schema["properties"]) == {"boards", "categories", "radius_meters"}
+
+
 def test_input_schema_requires_only_origin_and_anchors(amap_module):
     """Tuning params (thresholds / modes / sampling) have server-side defaults
     and must stay optional, so the model isn't forced to send boilerplate."""
     tools = asyncio.run(_list_tools(amap_module.build_amap_server()["instance"]))
-    schema = tools[0]["inputSchema"]
+    schema = _tool_by_name(tools, "commute_reachability")["inputSchema"]
     assert schema["type"] == "object"
     assert schema["required"] == ["origin", "anchors"]
     assert set(schema["properties"]) == {
@@ -257,3 +273,136 @@ def test_tool_handler_returns_json_text(amap_module, monkeypatch):
     assert "is_error" not in result
     payload = json.loads(result["content"][0]["text"])
     assert payload["summary"]["driving"]["total_anchor_count"] == 2
+
+
+# --- POI search pipeline with the network boundary mocked -------------------
+
+_BOARDS = [
+    {"name": "清河", "lng": 116.3387, "lat": 40.0288, "sector": "海淀北"},
+    {"name": "天通苑", "lng": 116.4163, "lat": 40.0795, "sector": "昌平"},
+]
+
+
+def _make_fake_fetch_pois():
+    """Two POIs per call; ``共用POI`` repeats across categories to exercise the
+    per-(name, sector) dedup."""
+    async def fake(client, location, keywords, radius):  # noqa: ANN001
+        head = keywords.split("|")[0]
+        return [
+            {"name": f"{head}-A", "type": "类型", "location": location, "address": "addr-A"},
+            {"name": "共用POI", "type": "其它", "location": location, "address": "addr-B"},
+        ]
+    return fake
+
+
+def test_collect_pois_dedups_per_sector_and_summarizes(amap_module, monkeypatch):
+    monkeypatch.setattr(amap_module, "_fetch_pois", _make_fake_fetch_pois())
+    res = asyncio.run(
+        amap_module._collect_pois(_BOARDS, {"学校": "小学|中学", "商业": "商场"}, 3000)
+    )
+    # Per sector (keyed by board name): 学校 → 小学-A + 共用POI; 商业 → 商场-A
+    # (共用POI deduped, already seen under 学校). = 3 rows/sector × 2 sectors.
+    assert res["poi_count"] == 6
+    assert res["board_count"] == 2
+    assert res["by_sector"]["清河"] == {"学校": 2, "商业": 1}
+    assert res["errors"] == []
+
+
+def test_collect_pois_degrades_failed_lookup_to_error(amap_module, monkeypatch):
+    import httpx
+
+    async def flaky(client, location, keywords, radius):  # noqa: ANN001
+        if keywords == "boom":
+            raise httpx.ConnectError("boom")
+        return [{"name": "ok-POI", "type": "x", "location": location, "address": "a"}]
+
+    monkeypatch.setattr(amap_module, "_fetch_pois", flaky)
+    res = asyncio.run(
+        amap_module._collect_pois([_BOARDS[0]], {"好": "good", "坏": "boom"}, 3000)
+    )
+    assert res["poi_count"] == 1
+    assert any(e["category"] == "坏" for e in res["errors"])
+
+
+def test_poi_handler_defaults_categories_when_omitted(amap_module, monkeypatch):
+    captured: dict[str, Any] = {}
+
+    async def fake_collect(boards, categories, radius):  # noqa: ANN001
+        captured["categories"] = categories
+        captured["radius"] = radius
+        return {"radius_meters": radius, "categories": list(categories),
+                "board_count": len(boards), "poi_count": 0, "pois": [],
+                "by_sector": {}, "errors": []}
+
+    monkeypatch.setattr(amap_module, "_collect_pois", fake_collect)
+    asyncio.run(amap_module.poi_search.handler({"boards": _BOARDS}))
+    assert set(captured["categories"]) == {"学校", "商业", "医疗", "产业就业", "轨交"}
+    assert captured["radius"] == 3000
+
+
+def test_poi_handler_returns_json_text(amap_module, monkeypatch):
+    monkeypatch.setattr(amap_module, "_fetch_pois", _make_fake_fetch_pois())
+    result = asyncio.run(
+        amap_module.poi_search.handler({"boards": _BOARDS, "categories": {"学校": "小学"}})
+    )
+    assert "is_error" not in result
+    payload = json.loads(result["content"][0]["text"])
+    assert payload["board_count"] == 2
+    assert "by_sector" in payload
+
+
+def test_poi_handler_errors_on_empty_boards(amap_module):
+    result = asyncio.run(amap_module.poi_search.handler({"boards": []}))
+    assert result.get("is_error") is True
+    assert "boards" in result["content"][0]["text"]
+
+
+def test_poi_handler_errors_on_board_missing_coords(amap_module):
+    result = asyncio.run(amap_module.poi_search.handler({"boards": [{"name": "x"}]}))
+    assert result.get("is_error") is True
+
+
+class _FakeResp:
+    def raise_for_status(self):  # noqa: D401
+        return None
+
+    def json(self):
+        return {"status": "1", "pois": [{"name": "X"}]}
+
+
+def test_fetch_pois_retries_transient_then_succeeds(amap_module, monkeypatch):
+    import httpx
+    calls = {"n": 0}
+
+    class _Client:
+        async def get(self, url, params=None, timeout=None):  # noqa: ANN001
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise httpx.ConnectError("transient")
+            return _FakeResp()
+
+    async def _no_sleep(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(amap_module.asyncio, "sleep", _no_sleep)
+    pois = asyncio.run(amap_module._fetch_pois(_Client(), "116,40", "学校", 3000))
+    assert calls["n"] == 3  # retried twice, succeeded on the third
+    assert pois == [{"name": "X"}]
+
+
+def test_fetch_pois_gives_up_after_max_attempts(amap_module, monkeypatch):
+    import httpx
+    calls = {"n": 0}
+
+    class _Client:
+        async def get(self, url, params=None, timeout=None):  # noqa: ANN001
+            calls["n"] += 1
+            raise httpx.ConnectTimeout("down")
+
+    async def _no_sleep(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(amap_module.asyncio, "sleep", _no_sleep)
+    with pytest.raises(httpx.TransportError):
+        asyncio.run(amap_module._fetch_pois(_Client(), "116,40", "学校", 3000))
+    assert calls["n"] == 3  # exhausted _POI_RETRY_ATTEMPTS

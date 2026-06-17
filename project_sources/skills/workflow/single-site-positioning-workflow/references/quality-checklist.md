@@ -53,8 +53,8 @@
 
 ## 可视化检查（关键）
 
-- **报告 MD 本身自带可视化**：每个分析步骤、每一章都当场内嵌了图表块（数据表 + Mermaid/Unicode 预览 + `figure-spec` JSON），不是只在 Step 7 口头描述
-- 所有 figure-spec 已汇总进 `figures.json`
+- **报告 MD 本身自带可视化**：每个分析步骤、每一章都当场在 .md 放了"人读三件套"（题注 + 数据表 + Mermaid/Unicode 预览 + 图号），不是只在 Step 7 口头描述
+- **figure-spec 不内嵌进 .md，全部在 `figures.json`**；.md 引用的每个 figure id 都能在 figures.json 里找到（机器/人读分离）
 - 图表类型取自 `visualization-spec.zh-CN.md`，并标注了数据层（事实/推断/假设）
 - 图表/标签里没有占位或测试串（测试/示例/占位/TODO/demo 等），成品已清理
 - heatmap 用 `xCategories`/`yCategories`（不是 `xAxis`/`yAxis`，否则渲染空白）

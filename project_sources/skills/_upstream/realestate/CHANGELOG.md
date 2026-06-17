@@ -6,6 +6,29 @@
 
 ---
 
+## 2026-06-17（产品引入「每步落盘成果文件 + figures.json 机读图源分离」机制 + 新增 3 个脚本；平台按 Path A 重适配）
+
+产品把报告生产从「最后一步凭记忆组装」改成「每步落盘 `stepN.md` → 母版读文件确定性组装」，并把 figure-spec 从内嵌 .md 拆出到独立 `figures.json`（机读唯一图源、升为必需交付物），新增 3 个 bundled 脚本。平台按 Path A 吸收全部业务方法论，剥离脚本机械层，保留既有不变量。
+
+**产品交付了什么（`_upstream/` 工作树新交付）：**
+
+- **每步落盘成果文件机制**：每个 Step 跑完用 Write 写 `outputs/steps/stepN.md`（唯一事实源、经 gate 定稿）；母版由 Step 6「读 step0-6 文件再确定性组装」，不靠记忆复述；用户改稿 = 回该步重跑覆盖 `stepN.md` 重过 gate。修掉「最终报告没整合全」。各 gate label + `output-schema.md` + `report-figure-spec.zh-CN.md` 同步。
+- **图表机器/人读分离**：`.md` 只放"人读三件套"（题注 + 数据表 + Mermaid/Unicode 预览 + 图号），**figure-spec JSON 不再内嵌 .md**，全部追加进 `figures.json`（升为**必需交付物**，靠 figure id 绑定）。`report-figure-spec.zh-CN.md` 大幅重构。
+- **母版咨询级呈现规范 + 翔实不精简**：结论先行 / 论点-论据-结论链（禁裸表）/ 决策导向；翔实保证数据一条不少（读某章 ≈ 读对应 stepN.md）。`report-skeleton.md` 新增「咨询级呈现规范」节。
+- **联网底数用户确认与替换**：人口/存量/就业/收入/价格/去化/释放率/漏斗系数等列「数值｜来源｜证据层｜as_of｜置信度」确认表，gate 引导用户用内部数据替换、登记为 Locked Input。`evidence-rules.md` / `workflow.md` Step 3 同步。
+- **板块 / 竞品穷尽枚举**：板块装箱穷尽候选全集（锚点≠板块全集）；竞品三类各按"全集网"穷尽 + 列剔除项自检 + 产品维度逐个 dossier（不只汇总表）。`workflow.md` Step 2/5 同步。
+- **新增 3 个 bundled 脚本**：`collect_pois.py`（逐板块×类目高德 POI 检索）、`assign_boards_to_bands.py`（point-in-polygon 板块装箱穷尽性）、`render_report_html.py`（Step 7 母版 .md + figures.json → 单文件 HTML 官方渲染器）；`build_isochrones.py` 对齐高德路径规划 v5。
+
+**平台适配了什么（运行版 `workflow/`，`_upstream/` 不动）：**
+
+- **保留全部既有不变量**：stage/gate id 不变（`step0_initialize…step7_decks` / `gate_step0…gate_step7`、kind 全 `provide_info`）；输出名沿用平台 `positioning-report.md/.html`（非产品 `aquria-geo-positioning-report.*`）；CSIP STATE 纪律 3 段原样；Step 1 通勤走 `mcp__amap__commute_reachability`；runtime 树**零 bundled 脚本**；「收尾+引导」可见回复块；品牌中立。**仅 gate label 文案随产品丰富 + 新增 outputs，非 stage/gate 结构变化，doc-map 无需同步**。
+- **吸收每步落盘机制**：路径 `outputs/steps/stepN.md` → 平台 `output/steps/stepN.md`（写进 `output/` 子目录，平台 `iterdir` 非递归故不污染结果面板、作内部审计链）。**step 文件不声明为 frontmatter output**（子目录违反 basename 规则 + 7 个强制 gate 过重），靠 body「没落盘=没完成」强语言约束（与产品同构）。
+- **figures.json 升为声明 output 决策（推翻 2026-06-10「不声明」旧态）**：产品把它中心化为必需机读图源，且是模型 Write 的纯数据（非脚本），不破坏任何不变量。故声明为 `required: true` output（`stage=step6_fit`，basename `figures.json`，写 `output/`），享 per-gate 强制 + 资源浮现。同步把 SKILL.md 旧说法「不输出 figures.json / 交给下游生成」全部改正。
+- **剥离 3 个新脚本**：① `render_report_html.py` → 模型据 .md 正文 + figures.json 直接渲染（既有「模型直渲 HTML、不跑脚本」不变量）；② `assign_boards_to_bands.py` → 模型把板块中心点对照 Step 1 `output/step1-isochrone.geojson` 做 point-in-polygon，或用 `mcp__amap__commute_reachability` 实测耗时归档；③ `collect_pois.py` → **升为平台工具 `mcp__amap__poi_search`**（见下）。`render_report_figures.py` / `audit_outputs.py` 沿既有适配（模型直渲 / 对照 quality-checklist 自查）。
+- **新增平台 MCP 工具 `mcp__amap__poi_search`**（同次落地，比照 2026-05-26 `build_isochrones.py`→MCP 先例）：把 `collect_pois.py` 的高德 `/v5/place/around` 逐板块×类目 POI 检索搬进平台进程（`src/mcp_servers/amap.py`，与 `commute_reachability` 同 server / 同 `AMAP_WEBSERVICE_KEY` / 同 host `restapi.amap.com`，squid 白名单已含、**无需改 squid**）。厚工具：一次传候选板块全集，内部批量 board×类目、按 (POI 名, 板块) 去重、返回结构化 POI 底表 + 分板块类目计数 + 单格失败降级。加进 `amap.TOOL_NAMES`（自动流入 `ALL_MCP_TOOL_NAMES` → `allowed_tools` + 脱敏 denylist，单一真源，config 无需改）。SKILL.md / workflow.md 的 POI 步骤直接调该工具（不再走 `mcp__online__search` 兜底）。测试 `tests/unit/mcp_servers/test_amap.py` 补 7 项（注册/schema/去重汇总/降级/默认类目/handler/校验）；docs/DEPLOY §1.1 + docs/03 §8.1 同步。**密钥不进沙箱、出网走白名单、返回过 PostToolUse 边界扫描**——纯本地脚本拿不到这三条，故升 MCP 而非留脚本。
+- **`amap-commute.md` 产品改动不适用**：产品这次只在该文件加了高德双 key（Web 服务 key vs JS API key）说明，针对 `build_isochrones.py` 脚本渲染；平台版用 MCP（key 在进程内）+ Leaflet 零 key 栅格瓦片渲染，故跳过、保持平台版不变。
+- 验收：`test_workflow_skills_frontmatter` / `test_csip_frontmatter_strict` / `test_skill_references_resolve` / `test_security_sanitize` 等 237 项全绿；SKILL.md + references 零脚本 / 零产品路径(`outputs/`) / 零品牌(`aquria`)残留（用户项目文件夹模板的 `outputs/stepN/` 与 PPT 负面示例清单除外，属合法保留）。
+
 ## 2026-06-10（产品重构 Step 7 → 附录 E + 图表块体系；平台按 Path A 重适配）
 
 产品把报告体系重构为「figure-spec 图表块为中心 + 9 章 + 附录 A-E」，并把 Step 7 从「直接生成 PPT」改成「把下游 agent 交付指引写进母版报告附录 E、产出 .md + .html 双交付」。平台按 Path A 吸收全部业务方法论，但剥离 bundled 脚本机械层、保留既有平台不变量。
