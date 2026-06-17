@@ -71,12 +71,11 @@ _POI_AROUND_ENDPOINT = "https://restapi.amap.com/v5/place/around"
 _REQUEST_TIMEOUT_S = 15.0
 
 _TOOL_DESCRIPTION = (
-    "Measure commute-circle reachability for ONE origin (a parcel/site) against "
+    "Measure commute-circle reachability for ONE origin location against "
     "a set of anchor nodes, using Amap driving/transit routing. Returns, per "
     "mode, each anchor's travel duration, the threshold band it falls in "
     "(e.g. 30/45/60 min), and a reachability summary; radial sample points "
-    "around the origin are also measured to approximate the circle. Use in "
-    "Step 1 of single-site positioning.\n"
+    "around the origin are also measured to approximate the circle.\n"
     "\n"
     "RULES (violating these wastes API calls and wall-clock):\n"
     "1. ONE origin per call. Pass ALL anchors for that origin in the same call "
@@ -109,22 +108,21 @@ _POI_RETRY_ATTEMPTS = 3
 _POI_RETRY_BACKOFF_S = 0.5
 
 _POI_TOOL_DESCRIPTION = (
-    "Build a structured POI (point-of-interest) base table for a SET of sectors "
-    "(boards), by running Amap 'around' POI search per sector × category. "
-    "Returns deduped POI rows (name, category, sector, type, location, address) "
-    "plus a per-sector category-count summary. Use in Step 2 of single-site "
-    "positioning so each board's schools / retail / medical / employment / "
-    "transit are characterised by an actual category sweep — NOT by reusing the "
-    "dozen hand-picked Step 1 anchors (which samples and misses).\n"
+    "Build a structured POI (point-of-interest) base table for a SET of areas "
+    "(sectors/boards/neighbourhoods), by running Amap 'around' POI search per "
+    "area × category. Returns deduped POI rows (name, category, area, type, "
+    "location, address) plus a per-area category-count summary, so each area's "
+    "facilities (schools / retail / medical / employment / transit, or your own "
+    "categories) are characterised by an actual category sweep rather than a few "
+    "sampled points.\n"
     "\n"
     "RULES (violating these wastes API calls and wall-clock):\n"
-    "1. Pass ALL candidate boards for this site in ONE call — the tool batches "
-    "boards × categories internally. Bad: one call per board.\n"
-    "2. Each call fans out to boards × categories POI requests. Keep the board "
-    "list to the actual candidate-board universe and categories focused.\n"
-    "3. Coordinates are lng,lat order (Amap GCJ-02), same system as the Step 1 "
-    "isochrone. Omit `categories` to use the default set "
-    "(学校/商业/医疗/产业就业/轨交)."
+    "1. Pass ALL areas in ONE call — the tool batches areas × categories "
+    "internally. Bad: one call per area.\n"
+    "2. Each call fans out to areas × categories POI requests. Keep the area "
+    "list and categories focused.\n"
+    "3. Coordinates are lng,lat order (Amap GCJ-02). Omit `categories` to use "
+    "the default set (学校/商业/医疗/产业就业/轨交)."
 )
 
 
@@ -490,7 +488,7 @@ async def _collect_pois(
         "properties": {
             "origin": {
                 "type": "object",
-                "description": "Origin parcel/site: {lng, lat, name?}. lng,lat order (GCJ-02).",
+                "description": "Origin location: {lng, lat, name?}. lng,lat order (GCJ-02).",
             },
             "anchors": {
                 "type": "array",
@@ -584,7 +582,7 @@ async def commute_reachability(args: dict[str, Any]) -> dict[str, Any]:
     },
 )
 async def poi_search(args: dict[str, Any]) -> dict[str, Any]:
-    """Build a per-sector POI base table via Amap 'around' search (Step 2)."""
+    """Build a per-area POI base table via Amap 'around' search."""
     if not _AMAP_KEY:
         return {
             "content": [

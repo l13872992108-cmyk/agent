@@ -22,6 +22,8 @@
 | 工具描述（MCP） | `src/mcp_servers/online_search.py:_TOOL_DESCRIPTION` | search 工具说明 | 英文 | 含 RULES 段：query 风格、40-90s 成本锚、同 message batch、≥`SEARCH_AGENT_THRESHOLD`(默认10) 查询改用 Agent；测试 `test_online_search_schema.py` pin 这三项 |
 | 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_ASK_DESCRIPTION` | KB 查询工具说明 | 英文 | 含 RULES 段：merge-over-split、parallel ≤`KB_MAX_PARALLEL`(默认8)、`database` 必传；是平台内 tool description 的**风格基准** |
 | 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_LIST_DESCRIPTION` | KB 数据库列举工具说明 | 英文 | 简洁说明用途即可 |
+| 工具描述（MCP） | `src/mcp_servers/amap.py:_TOOL_DESCRIPTION` | 高德通勤可达性工具说明 | 英文 | 含 RULES 段：ONE origin/call、扇出成本(10–60s)锚、lng,lat(GCJ-02) 坐标序、只测当前路网；**skill-agnostic**（不写具体 skill/Step，业务流程归 SKILL.md，见下"归属决策树"）；测试 `test_amap.py` pin 工具名/必填项/`ONE origin per call`/`10–60s` |
+| 工具描述（MCP） | `src/mcp_servers/amap.py:_POI_TOOL_DESCRIPTION` | 高德 POI 周边检索工具说明 | 英文 | 含 RULES 段：ALL areas/call、扇出 areas×categories、lng,lat(GCJ-02)、`categories` 可省用默认；**skill-agnostic**（"areas/sectors/boards"通用地理术语，不绑具体 skill/Step）；测试 `test_amap.py` pin 工具名/`boards` 必填/schema/`ONE call` |
 
 ## 新增 prompt 前必须先过的四个门槛（任何一个不过则不加）
 
