@@ -76,7 +76,9 @@ scp deploy/litellm.config.yaml "$REMOTE_HOST:$REMOTE_DIR/deploy/"
 # litellm.config.yaml (callbacks: cache_logger.handler); no secrets, ships
 # alongside the config and is mounted at /app/cache_logger.py.
 scp deploy/cache_logger.py "$REMOTE_HOST:$REMOTE_DIR/deploy/"
-scp scripts/server_load_and_run.sh "$REMOTE_HOST:$REMOTE_DIR/scripts/"
+# server_load_and_run.sh sources _deploy_common.sh (shared squid/litellm/app-run/
+# verify logic) — ship both or the server-side run fails at ``source``.
+scp scripts/server_load_and_run.sh scripts/_deploy_common.sh "$REMOTE_HOST:$REMOTE_DIR/scripts/"
 
 echo "=== Chown uploaded files to ${REMOTE_USER}:${REMOTE_USER} ==="
 # Only chown what we just uploaded — don't sweep the whole dir (could
@@ -86,7 +88,7 @@ echo "=== Chown uploaded files to ${REMOTE_USER}:${REMOTE_USER} ==="
 # Non-recursive chown on ``deploy`` / ``scripts`` covers the dirs themselves
 # (created by ``mkdir -p`` as the login user) without touching any other
 # files that may already live inside them.
-CHOWN_TARGETS="'${TAR_BASENAME}' deploy deploy/squid.conf deploy/litellm.config.yaml deploy/cache_logger.py scripts scripts/server_load_and_run.sh"
+CHOWN_TARGETS="'${TAR_BASENAME}' deploy deploy/squid.conf deploy/litellm.config.yaml deploy/cache_logger.py scripts scripts/server_load_and_run.sh scripts/_deploy_common.sh"
 ssh "$REMOTE_HOST" "
   cd '${REMOTE_DIR}' && \
   ( sudo -n chown ${REMOTE_USER}:${REMOTE_USER} ${CHOWN_TARGETS} 2>/dev/null \
