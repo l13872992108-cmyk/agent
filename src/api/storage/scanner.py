@@ -228,7 +228,8 @@ def collect_declared_outputs(
 class ScannedOutput:
     """A file in ``output/`` the client should be able to see.
 
-    - ``name`` is the basename (used to derive the resource id).
+    - ``name`` is the path relative to ``workspace/output/`` using ``/``
+      separators (used to derive the resource id).
     - ``source_path`` is the absolute path inside ``workspace/output/``.
     - ``media_type`` is the declared type for ``final`` files (or ``None``
       for ``intermediate`` files, letting the registry infer from suffix).
@@ -253,7 +254,7 @@ def scan_output_files(
        ``role="final"`` — included regardless of suffix (declaring is
        opting in) and carrying the declared ``media_type``.
     2. Undeclared eligible files whose suffix is in
-       ``_DISPLAY_WHITELIST_SUFFIXES``, sorted by name, as
+       ``_DISPLAY_WHITELIST_SUFFIXES``, sorted by output-relative path, as
        ``role="intermediate"`` with ``media_type=None`` (registry infers).
 
     Putting finals first means the natural registration/``created_at``
@@ -286,13 +287,14 @@ def scan_output_files(
             )
         )
 
-    # 2) Undeclared whitelisted files (intermediate), sorted by name.
+    # 2) Undeclared whitelisted files (intermediate), sorted by output-relative path.
     try:
-        entries = sorted(base.iterdir(), key=lambda p: p.name)
+        entries = sorted(base.rglob("*"), key=lambda p: p.relative_to(base).as_posix())
     except OSError:
         return scanned
     for path in entries:
-        if path.name in declared_names:
+        rel_name = path.relative_to(base).as_posix()
+        if rel_name in declared_names:
             continue
         if path.suffix.lower() not in _DISPLAY_WHITELIST_SUFFIXES:
             continue
@@ -300,7 +302,7 @@ def scan_output_files(
             continue
         scanned.append(
             ScannedOutput(
-                name=path.name,
+                name=rel_name,
                 source_path=path,
                 media_type=None,
                 role=ROLE_INTERMEDIATE,

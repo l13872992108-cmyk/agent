@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 from api.storage import registry
 
@@ -16,15 +15,17 @@ def _write(path: Path, content: str = "data") -> Path:
 @dataclass
 class _Spec:
     """Stand-in for ``OutputSpec`` used by ``save_result``'s manifest."""
+
     name: str
-    media_type: Optional[str] = None
+    media_type: str | None = None
     required: bool = True
-    description: Optional[str] = None
+    description: str | None = None
 
 
 # ---------------------------------------------------------------------------
 # register_file_resource — copies into results/{sid}/results/{name}
 # ---------------------------------------------------------------------------
+
 
 def test_register_writes_into_session_results_subdir(tmp_results_dir, tmp_path):
     src = _write(tmp_path / "src.md", "# hello")
@@ -36,7 +37,9 @@ def test_register_writes_into_session_results_subdir(tmp_results_dir, tmp_path):
     assert entry.session_id == "sess1"
     assert entry.path.read_text() == "# hello"
     # New layout: results/{sid}/results/{name}, not flat at session root.
-    assert entry.path.parent == tmp_results_dir / "sess1" / registry.SESSION_RESULTS_SUBDIR
+    assert (
+        entry.path.parent == tmp_results_dir / "sess1" / registry.SESSION_RESULTS_SUBDIR
+    )
 
 
 def test_register_skips_missing_file(tmp_results_dir, tmp_path):
@@ -60,7 +63,9 @@ def test_register_honours_media_type_override(tmp_results_dir, tmp_path):
     """Manifest-declared media_type wins over the suffix-inferred one."""
     src = _write(tmp_path / "x.bin", "raw")
     rid = registry.register_file_resource(
-        "sess1", src, media_type_override="application/x-custom",
+        "sess1",
+        src,
+        media_type_override="application/x-custom",
     )
     assert rid is not None
     entry = registry.get_resource_entry(rid)
@@ -87,6 +92,7 @@ def test_resource_id_differs_across_sessions(tmp_results_dir, tmp_path):
 # get_resource_path
 # ---------------------------------------------------------------------------
 
+
 def test_warm_lookup(tmp_results_dir, tmp_path):
     src = _write(tmp_path / "warm.md")
     rid = registry.register_file_resource("sess1", src)
@@ -102,6 +108,7 @@ def test_filesystem_fallback_after_db_wipe(tmp_results_dir, tmp_path):
     assert rid is not None
 
     from api import _db
+
     with _db.connect() as conn:
         conn.execute("DELETE FROM resources")
 
@@ -135,6 +142,7 @@ def test_session_scoped_fallback_rejects_other_session(tmp_results_dir, tmp_path
     assert rid is not None
 
     from api import _db
+
     with _db.connect() as conn:
         conn.execute("DELETE FROM resources")
 
@@ -148,6 +156,7 @@ def test_session_scoped_fallback_rejects_other_session(tmp_results_dir, tmp_path
 # ---------------------------------------------------------------------------
 # Persistence — SQLite-backed
 # ---------------------------------------------------------------------------
+
 
 def test_registry_persists_to_sqlite(tmp_results_dir, tmp_path):
     from api import _db
@@ -194,6 +203,7 @@ def test_concurrent_registration_does_not_lose_entries(tmp_results_dir, tmp_path
 # list_session_resources — DB first, filesystem fallback walks results/ subdir
 # ---------------------------------------------------------------------------
 
+
 def test_list_uses_registry_when_warm(tmp_results_dir, tmp_path):
     src = _write(tmp_path / "a.md")
     registry.register_file_resource("sess1", src, role="artifact")
@@ -225,6 +235,7 @@ def test_list_empty_for_unknown_session(tmp_results_dir):
 # save_result — manifest-driven
 # ---------------------------------------------------------------------------
 
+
 def test_save_result_registers_declared_outputs(tmp_results_dir, tmp_path):
     workspace = tmp_path / "ws"
     out = workspace / "output"
@@ -236,7 +247,10 @@ def test_save_result_registers_declared_outputs(tmp_results_dir, tmp_path):
         _Spec(name="report.html", media_type="text/html"),
     ]
     text, summary = registry.save_result(
-        "sess1", "ignored prose", workspace_dir=str(workspace), outputs=outputs,
+        "sess1",
+        "ignored prose",
+        workspace_dir=str(workspace),
+        outputs=outputs,
     )
     # Text passes through unchanged (no more prose-path → resource:// rewrite).
     assert text == "ignored prose"
@@ -245,7 +259,8 @@ def test_save_result_registers_declared_outputs(tmp_results_dir, tmp_path):
 
 
 def test_save_result_registers_undeclared_whitelisted_as_intermediate(
-    tmp_results_dir, tmp_path,
+    tmp_results_dir,
+    tmp_path,
 ):
     """Undeclared .md/.html files in output/ are now surfaced as intermediate
     resources (display widened from manifest-only on 2026-05-25)."""
@@ -260,8 +275,45 @@ def test_save_result_registers_undeclared_whitelisted_as_intermediate(
         outputs=[_Spec(name="declared.md")],
     )
     assert len(summary.artifacts) == 2
-    listing = {r["filename"]: r["role"] for r in registry.list_session_resources("sess1")}
+    listing = {
+        r["filename"]: r["role"] for r in registry.list_session_resources("sess1")
+    }
     assert listing == {"declared.md": "final", "stray.html": "intermediate"}
+
+
+def test_save_result_registers_subdirectory_outputs_without_flattening(
+    tmp_results_dir,
+    tmp_path,
+):
+    workspace = tmp_path / "ws"
+    _write(workspace / "output" / "root.md", "root")
+    _write(workspace / "output" / "steps" / "root.md", "step")
+
+    _, summary = registry.save_result(
+        "sess1",
+        "",
+        workspace_dir=str(workspace),
+        outputs=[_Spec(name="root.md")],
+    )
+
+    assert len(summary.artifacts) == 2
+    listing = registry.list_session_resources("sess1")
+    by_name = {r["filename"]: r for r in listing}
+    assert sorted(by_name) == ["root.md", "steps/root.md"]
+    assert by_name["root.md"]["role"] == "final"
+    assert by_name["steps/root.md"]["role"] == "intermediate"
+    assert by_name["root.md"]["resource_id"] != by_name["steps/root.md"]["resource_id"]
+
+    step_entry = registry.get_resource_entry(by_name["steps/root.md"]["resource_id"])
+    assert step_entry is not None
+    assert step_entry.path == (
+        tmp_results_dir
+        / "sess1"
+        / registry.SESSION_RESULTS_SUBDIR
+        / "steps"
+        / "root.md"
+    )
+    assert step_entry.path.read_text(encoding="utf-8") == "step"
 
 
 def test_save_result_skips_undeclared_non_whitelisted_files(tmp_results_dir, tmp_path):
@@ -291,7 +343,10 @@ def test_save_result_records_missing_required(tmp_results_dir, tmp_path):
         _Spec(name="optional_absent.md", required=False),
     ]
     _, summary = registry.save_result(
-        "sess1", "", workspace_dir=str(workspace), outputs=outputs,
+        "sess1",
+        "",
+        workspace_dir=str(workspace),
+        outputs=outputs,
     )
     assert summary.missing_required == ["absent.md"]
     assert summary.artifacts == []
@@ -303,7 +358,10 @@ def test_save_result_no_op_when_manifest_empty(tmp_results_dir, tmp_path):
     _write(workspace / "output" / "stray.md")  # exists but no manifest
 
     _, summary = registry.save_result(
-        "sess1", "", workspace_dir=str(workspace), outputs=[],
+        "sess1",
+        "",
+        workspace_dir=str(workspace),
+        outputs=[],
     )
     assert summary.artifacts == []
     assert summary.missing_required == []

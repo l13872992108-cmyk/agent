@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 from api.storage import scanner
 
@@ -22,14 +21,15 @@ class _Spec:
     """
 
     name: str
-    media_type: Optional[str] = None
+    media_type: str | None = None
     required: bool = True
-    description: Optional[str] = None
+    description: str | None = None
 
 
 # ---------------------------------------------------------------------------
 # output_dir / collect_declared_outputs
 # ---------------------------------------------------------------------------
+
 
 def test_output_dir_returns_workspace_output_subdir(tmp_path):
     assert scanner.output_dir(tmp_path) == tmp_path / scanner.OUTPUT_SUBDIR
@@ -104,12 +104,13 @@ def test_collect_skips_specs_without_name(tmp_path):
 # scan_output_files — output/-wide display scan (declared=final, else=intermediate)
 # ---------------------------------------------------------------------------
 
+
 def test_scan_classifies_declared_as_final_undeclared_as_intermediate(tmp_path):
     workspace = tmp_path / "ws"
     out = workspace / "output"
     _write(out / "report.html", "<html/>")
     _write(out / "final_report.md", "# report")
-    _write(out / "product_innovation.html", "<html/>")   # undeclared, whitelisted
+    _write(out / "product_innovation.html", "<html/>")  # undeclared, whitelisted
 
     specs = [
         _Spec(name="final_report.md", media_type="text/markdown"),
@@ -139,7 +140,9 @@ def test_scan_lists_finals_first_in_manifest_order(tmp_path):
     scanned = scanner.scan_output_files(workspace, specs)
     # finals first (manifest order), then intermediates (sorted) — not alpha overall
     assert [s.name for s in scanned] == [
-        "final_report.md", "report.html", "aaa_intermediate.md",
+        "final_report.md",
+        "report.html",
+        "aaa_intermediate.md",
     ]
 
 
@@ -147,8 +150,8 @@ def test_scan_skips_non_whitelisted_undeclared_files(tmp_path):
     workspace = tmp_path / "ws"
     out = workspace / "output"
     _write(out / "report.html")
-    _write(out / "data.json", "{}")      # undeclared, NOT whitelisted
-    _write(out / "chart.png", "x")       # undeclared, NOT whitelisted
+    _write(out / "data.json", "{}")  # undeclared, NOT whitelisted
+    _write(out / "chart.png", "x")  # undeclared, NOT whitelisted
 
     scanned = scanner.scan_output_files(workspace, [_Spec(name="report.html")])
     assert [s.name for s in scanned] == ["report.html"]
@@ -164,7 +167,8 @@ def test_scan_includes_declared_output_with_non_whitelisted_suffix(tmp_path):
     _write(out / "SKILL.md.patched", "patched")
 
     scanned = scanner.scan_output_files(
-        workspace, [_Spec(name="SKILL.md.patched", media_type="text/markdown")],
+        workspace,
+        [_Spec(name="SKILL.md.patched", media_type="text/markdown")],
     )
     assert [s.name for s in scanned] == ["SKILL.md.patched"]
     assert scanned[0].role == scanner.ROLE_FINAL
@@ -211,9 +215,24 @@ def test_scan_intermediate_only_when_no_declared_match(tmp_path):
     }
 
 
+def test_scan_includes_whitelisted_files_in_output_subdirectories(tmp_path):
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    _write(out / "steps" / "step1.md")
+    _write(out / "steps" / "step2.html")
+    _write(out / "steps" / "raw.json", "{}")
+
+    scanned = scanner.scan_output_files(workspace, [])
+
+    assert [s.name for s in scanned] == ["steps/step1.md", "steps/step2.html"]
+    assert all(s.role == scanner.ROLE_INTERMEDIATE for s in scanned)
+    assert scanned[0].source_path == out / "steps" / "step1.md"
+
+
 # ---------------------------------------------------------------------------
 # missing_required
 # ---------------------------------------------------------------------------
+
 
 def test_missing_required_returns_only_required_misses(tmp_path):
     workspace = tmp_path / "ws"
@@ -232,6 +251,7 @@ def test_missing_required_returns_only_required_misses(tmp_path):
 # ---------------------------------------------------------------------------
 # Format checks — empty / invalid_utf8 for text-typed outputs
 # ---------------------------------------------------------------------------
+
 
 def test_collect_flags_empty_file_with_format_issue(tmp_path):
     workspace = tmp_path / "ws"
@@ -252,7 +272,8 @@ def test_collect_flags_invalid_utf8_for_text_media(tmp_path):
     (out / "broken.md").write_bytes(b"\xff\xfe\x00bad bytes")  # not UTF-8
 
     [c] = scanner.collect_declared_outputs(
-        workspace, [_Spec(name="broken.md", media_type="text/markdown")],
+        workspace,
+        [_Spec(name="broken.md", media_type="text/markdown")],
     )
     assert c.exists is True
     assert c.format_issue == "invalid_utf8"
@@ -266,7 +287,8 @@ def test_collect_does_not_check_utf8_for_binary_media(tmp_path):
     (out / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 200)
 
     [c] = scanner.collect_declared_outputs(
-        workspace, [_Spec(name="chart.png", media_type="image/png")],
+        workspace,
+        [_Spec(name="chart.png", media_type="image/png")],
     )
     assert c.exists is True
     assert c.format_issue is None
@@ -283,10 +305,10 @@ def test_required_issues_distinguishes_reasons(tmp_path):
 
     specs = [
         _Spec(name="good.md", media_type="text/markdown"),
-        _Spec(name="missing.md"),                              # absent
+        _Spec(name="missing.md"),  # absent
         _Spec(name="empty.md", media_type="text/markdown"),
         _Spec(name="broken.md", media_type="text/markdown"),
-        _Spec(name="optional_missing.md", required=False),     # ignored
+        _Spec(name="optional_missing.md", required=False),  # ignored
     ]
     issues = scanner.required_issues(scanner.collect_declared_outputs(workspace, specs))
     issue_map = dict(issues)

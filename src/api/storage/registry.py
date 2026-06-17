@@ -67,6 +67,13 @@ def _make_resource_id(session_id: str, filename: str) -> str:
     return hashlib.sha256(f"{session_id}:{filename}".encode()).hexdigest()[:16]
 
 
+def _safe_relative_filename(filename: str) -> Path | None:
+    rel = Path(filename)
+    if rel.is_absolute() or ".." in rel.parts or "." in rel.parts or not rel.parts:
+        return None
+    return rel
+
+
 def _hash_file(path: Path) -> tuple[str, int]:
     """Return ``(sha256_hex, byte_size)`` for ``path``.
 
@@ -197,13 +204,14 @@ def register_file_resource(
     *,
     role: str = "artifact",
     media_type_override: str | None = None,
+    filename_override: str | None = None,
 ) -> str | None:
     """Copy ``source_path`` into ``results/{session_id}/results/`` and register it.
 
-    The destination is always at the basename level inside the fixed
-    ``SESSION_RESULTS_SUBDIR`` — manifest entries are basenames by
-    schema, so flatten copy keeps the resource URL stable
-    (``/api/v1/sessions/{sid}/resources/{rid}``).
+    ``filename_override`` lets the output scanner preserve paths relative
+    to ``workspace/output/`` (for example ``steps/report.md``) while direct
+    callers keep the historical basename behavior. The resource URL stays
+    opaque (``/api/v1/sessions/{sid}/resources/{rid}``).
 
     Returns the ``resource_id``, or ``None`` when the source is missing or
     located inside a blocked path.
@@ -216,8 +224,13 @@ def register_file_resource(
         return None
 
     dest_dir = _session_results_dir(session_id)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = dest_dir / source_path.name
+    filename = filename_override or source_path.name
+    rel_dest = _safe_relative_filename(filename)
+    if rel_dest is None:
+        logger.warning("[resource-skip] unsafe filename=%s", filename)
+        return None
+    dest_path = dest_dir / rel_dest
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source_path, dest_path)
 
     # Hash the canonical copy (not the source) so the row reflects what
@@ -232,13 +245,13 @@ def register_file_resource(
         )
         content_hash, byte_size = None, 0
 
-    rid = _make_resource_id(session_id, source_path.name)
-    mime = media_type_override or media_type(source_path.name)
+    rid = _make_resource_id(session_id, filename)
+    mime = media_type_override or media_type(filename)
     _insert_resource(
         resource_id=rid,
         session_id=session_id,
         role=role,
-        filename=source_path.name,
+        filename=filename,
         path=dest_path,
         mime=mime,
         byte_size=byte_size,
@@ -248,7 +261,7 @@ def register_file_resource(
         "[resource-registered] role=%s rid=%s file=%s",
         role,
         rid,
-        source_path.name,
+        filename,
     )
     return rid
 
@@ -293,18 +306,23 @@ def get_resource_path(resource_id: str, session_id: str | None = None) -> Path |
         deliverables_dir = session_dir / SESSION_RESULTS_SUBDIR
         if not deliverables_dir.is_dir():
             continue
-        for fp in deliverables_dir.iterdir():
+        for fp in deliverables_dir.rglob("*"):
             if (
                 fp.is_file()
-                and _make_resource_id(session_dir.name, fp.name) == resource_id
+                and _make_resource_id(
+                    session_dir.name,
+                    fp.relative_to(deliverables_dir).as_posix(),
+                )
+                == resource_id
             ):
+                filename = fp.relative_to(deliverables_dir).as_posix()
                 _insert_resource(
                     resource_id=resource_id,
                     session_id=session_dir.name,
                     role="artifact",
-                    filename=fp.name,
+                    filename=filename,
                     path=fp,
-                    mime=media_type(fp.name),
+                    mime=media_type(filename),
                 )
                 return fp
     return None
@@ -362,9 +380,10 @@ def list_session_resources(session_id: str) -> list[dict]:
     if not (deliverables_dir.exists() and deliverables_dir.is_dir()):
         return []
     fallback = []
-    for fp in deliverables_dir.iterdir():
+    for fp in deliverables_dir.rglob("*"):
         if not fp.is_file():
             continue
+        filename = fp.relative_to(deliverables_dir).as_posix()
         # FS fallback runs when the DB row was evicted (post session-TTL).
         # Hashing every file on every request would punch through the
         # endpoint's 100/min rate limit on cold polling clients, so
@@ -382,10 +401,10 @@ def list_session_resources(session_id: str) -> list[dict]:
             file_size = 0
         fallback.append(
             _entry(
-                resource_id=_make_resource_id(session_id, fp.name),
+                resource_id=_make_resource_id(session_id, filename),
                 role="artifact",
-                filename=fp.name,
-                mime=media_type(fp.name),
+                filename=filename,
+                mime=media_type(filename),
                 byte_size=file_size,
                 content_hash=None,
             )
@@ -459,6 +478,7 @@ def _save_result_impl(
             scanned.source_path,
             role=scanned.role,
             media_type_override=scanned.media_type,
+            filename_override=scanned.name,
         )
         if rid and rid not in summary.artifacts:
             summary.artifacts.append(rid)
