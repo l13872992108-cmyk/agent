@@ -16,6 +16,8 @@
 
 `squid` 是 egress proxy，强制所有出网走白名单——所以**新增 skill 带 HTTP 调用时，必须先更新白名单，否则部署后该调用会被静默拒绝（squid 返回 403）**。
 
+> **两条部署路必须保持对齐（硬约束）**：本地路 `server_load_and_run.sh`（`podman load` tar）和 GHCR 路 `server_deploy.sh`（`podman pull`，见 §4.1）**共用 `scripts/_deploy_common.sh`**——squid / litellm / app `podman run` / VERSION 写入 / health+egress 自检全在那一份里。两个入口脚本只保留"取镜像方式"的差异（`podman load` vs `podman pull` + 镜像引用），其余按相同顺序调用 `dc_*` 函数。**改部署行为只改 `_deploy_common.sh`，不要在入口脚本里加 `podman run` 或新步骤**（历史上 litellm 块、VERSION 写入只加在本地路，导致 GHCR 路会漏起网关）。`tests/unit/test_deploy_scripts_aligned.py` 机械锁死这条：两入口 source 同一公共文件、`dc_*` 调用序列一致、入口无 `podman run`——漂移即 pre-commit 红灯。新增部署步骤后该测试报哪条违反 + 怎么修。`local_build_upload.sh` 必须同时上传 `_deploy_common.sh`（本地路 source 依赖它）。
+
 > 前置：podman ≥ 4.0、`platform` 用户的 `~/.config/containers/containers.conf` 已 pin `network_backend = "netavark"`、`.env` 已经在 `/home/platform/svr/agent-skill-platform/` 上。新机器先走 `DEPLOY-env.md`。
 
 ---
