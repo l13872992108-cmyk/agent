@@ -203,6 +203,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
                 main_channel=entry.channel,
                 thinking_channel=thinking_channel,
                 upstream=req.upstream,
+                attachments=req.attachments,
             )
         )
 

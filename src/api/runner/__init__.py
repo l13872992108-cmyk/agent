@@ -232,6 +232,7 @@ async def _async_run_task(
     topic: str,
     project_name: str,
     upstream: str | None = None,
+    attachments: list | None = None,
 ) -> None:
     try:
         await sessions.set_turn_status(session_id, sessions.TurnStatus.RUNNING)
@@ -241,6 +242,7 @@ async def _async_run_task(
             topic=topic,
             project_name=project_name,
             upstream=upstream,
+            attachments=attachments,
         )
         await sessions.set_turn_status(
             session_id, sessions.TurnStatus.DONE, result=result
@@ -480,7 +482,12 @@ async def resume_orphaned_turns(session_ids: list[str]) -> int:
 
 
 async def start_async(
-    *, skill_name: str, topic: str, project_name: str, upstream: str | None = None
+    *,
+    skill_name: str,
+    topic: str,
+    project_name: str,
+    upstream: str | None = None,
+    attachments: list | None = None,
 ) -> str:
     """Allocate a session_id, schedule the background run, return immediately."""
     session_id = sessions.new_session_id()
@@ -495,7 +502,9 @@ async def start_async(
         },
     )
     task = asyncio.create_task(
-        _async_run_task(session_id, skill_name, topic, project_name, upstream)
+        _async_run_task(
+            session_id, skill_name, topic, project_name, upstream, attachments
+        )
     )
     await sessions.register_task(session_id, task)
     logger.info("[async-skill-queued] skill=%s project=%s", skill_name, project_name)

@@ -35,6 +35,7 @@ from security import (
 from .. import csip, sessions
 from . import pool as pool
 from . import workspace as ws
+from .attachments import write_attachments
 
 # Facade re-export: ``test_runner_stream.test_classify_terminal_reason_unit_cases``
 # accesses this symbol via ``api.runner.stream._classify_terminal_reason``. The
@@ -343,6 +344,7 @@ async def _run_skill_stream_producer(
     main_channel,
     thinking_channel,
     upstream: str | None = None,
+    attachments: list | None = None,
 ) -> None:
     """Streaming counterpart of :func:`runner_batch.run_skill`."""
     set_session(session_id)
@@ -386,6 +388,7 @@ async def _run_skill_stream_producer(
         await check_prompt_injection(topic)
 
         workspace = ws.provision_workspace(session_id, project_name)
+        attachments_note = write_attachments(workspace, attachments)
         options = csip.build_options(
             project_name,
             cwd_override=str(workspace),
@@ -405,6 +408,12 @@ async def _run_skill_stream_producer(
             str(workspace),
             session_id=session_id,
         )
+        # Attachment handling is orthogonal to CSIP prompt construction: write
+        # the seeded files and append their skill-neutral manifest to the built
+        # prompt. No-op when there are no attachments, so conversational skills
+        # are unaffected.
+        if attachments_note:
+            skill_prompt.prompt = f"{skill_prompt.prompt}\n\n{attachments_note}"
         catalog = skill_prompt.catalog
         register_skill_content(session_id, skill_prompt.raw_content)
         timeout = get_request_timeout(project_name)

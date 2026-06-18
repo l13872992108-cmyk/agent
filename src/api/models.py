@@ -4,7 +4,7 @@ Contract aligned with docs/02.csip-protocol.md and docs/06.api-integration-guide
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -33,6 +33,62 @@ def _reject_blank(v: str) -> str:
 # the real outer bound is ``API_MAX_BODY_BYTES`` (1 MiB).
 _TOPIC_MAX_CHARS_ABS = 50_000
 
+# Attachment caps. These are framework backstops only — the real outer bound on
+# the aggregate payload is ``API_MAX_BODY_BYTES`` (1 MiB, middleware). The
+# per-file char cap is generous enough for a full report markdown or a figures
+# JSON while still rejecting an obviously-runaway single field with a clean 422
+# instead of a blunt 413. ``base64`` content inflates ~33% but stays bounded by
+# the same body limit.
+_ATTACH_MAX_COUNT = 8
+_ATTACH_NAME_MAX = 128
+_ATTACH_CONTENT_MAX_CHARS = 500_000
+
+
+class Attachment(BaseModel):
+    """A reference file a caller seeds into the run's working directory.
+
+    Deliberately content-agnostic: the platform makes **no** assumption about
+    the file's name, type, or purpose — it only lands the bytes and tells the
+    model where they are (see ``runner.attachments``). All business semantics
+    (which files, what they mean) live in the caller's ``topic`` and the
+    optional per-file ``description``.
+    """
+
+    name: str = Field(
+        ...,
+        min_length=1,
+        max_length=_ATTACH_NAME_MAX,
+        description="附件文件名(仅 basename);平台落盘到运行目录,不接受路径分隔符",
+    )
+    content: str = Field(
+        ...,
+        max_length=_ATTACH_CONTENT_MAX_CHARS,
+        description="文件内容;encoding=base64 时为 base64 字符串,否则按 UTF-8 文本写入",
+    )
+    encoding: Literal["utf-8", "base64"] = Field(
+        default="utf-8",
+        description="content 的编码:文本用 utf-8(默认),二进制用 base64",
+    )
+    description: str | None = Field(
+        default=None,
+        max_length=200,
+        description="可选:附件用途说明,平台据此在 prompt 中告知模型这是什么文件",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _safe_name(cls, v: str) -> str:
+        # Reject anything that isn't a bare filename: a caller-supplied name is
+        # written to disk, so path separators / traversal / NUL must never get
+        # through. The runner double-guards at write time, but failing fast here
+        # gives a clean 422 at the API boundary.
+        name = v.strip()
+        if name in ("", ".", ".."):
+            raise ValueError("附件文件名非法")
+        if "/" in name or "\\" in name or "\x00" in name:
+            raise ValueError("附件文件名不能包含路径分隔符")
+        return name
+
 
 class SkillRunRequest(BaseModel):
     topic: str = Field(
@@ -45,6 +101,14 @@ class SkillRunRequest(BaseModel):
         default=None,
         max_length=64,
         description="可选:本请求使用的上游 label(须在项目 upstream_options 内);省略=项目默认",
+    )
+    attachments: list[Attachment] | None = Field(
+        default=None,
+        max_length=_ATTACH_MAX_COUNT,
+        description=(
+            "可选:随本次任务附带的参考文件。平台落盘到运行目录并在 prompt 中告知"
+            "模型其路径;与具体业务/文件类型无关,模型按需读取参考"
+        ),
     )
 
     _validate_topic = field_validator("topic")(_reject_blank)
@@ -64,6 +128,14 @@ class AsyncStartRequest(BaseModel):
         default=None,
         max_length=64,
         description="可选:本请求使用的上游 label(须在项目 upstream_options 内);省略=项目默认",
+    )
+    attachments: list[Attachment] | None = Field(
+        default=None,
+        max_length=_ATTACH_MAX_COUNT,
+        description=(
+            "可选:随本次任务附带的参考文件。平台落盘到运行目录并在 prompt 中告知"
+            "模型其路径;与具体业务/文件类型无关,模型按需读取参考"
+        ),
     )
 
     _validate_topic = field_validator("topic")(_reject_blank)

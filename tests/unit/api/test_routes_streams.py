@@ -298,7 +298,8 @@ async def test_start_stream_happy_path_yields_sse(monkeypatch):
     captured_sid: dict[str, str] = {}
 
     async def fake_producer(*, session_id, skill_name, topic, project_name,
-                             lang, main_channel, thinking_channel, upstream=None):
+                             lang, main_channel, thinking_channel, upstream=None,
+                             attachments=None):
         captured_sid["sid"] = session_id
         await main_channel.publish({
             "event": "turn_start",

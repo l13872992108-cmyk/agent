@@ -44,6 +44,7 @@ from .. import csip, sessions, storage
 from ..chat import collect_turn, generate_clean_summary
 from . import pool as pool
 from . import workspace as ws
+from .attachments import write_attachments
 from .stream_classify import (
     demote_gate_state_if_stage_outputs_missing,
     demote_terminal_state_if_outputs_missing,
@@ -551,6 +552,7 @@ async def run_skill(
     topic: str,
     project_name: str,
     upstream: str | None = None,
+    attachments: list | None = None,
 ) -> dict:
     """Start a fresh skill run bound to ``session_id`` (caller must allocate).
 
@@ -596,6 +598,7 @@ async def run_skill(
         await check_prompt_injection(topic)
 
         workspace = ws.provision_workspace(session_id, project_name)
+        attachments_note = write_attachments(workspace, attachments)
         options = csip.build_options(
             project_name,
             cwd_override=str(workspace),
@@ -617,6 +620,11 @@ async def run_skill(
             str(workspace),
             session_id=session_id,
         )
+        # Attachment handling stays out of CSIP prompt construction: append the
+        # seeded files' skill-neutral manifest to the built prompt. No-op when
+        # there are no attachments (conversational skills unaffected).
+        if attachments_note:
+            skill_prompt.prompt = f"{skill_prompt.prompt}\n\n{attachments_note}"
         catalog = skill_prompt.catalog
         register_skill_content(session_id, skill_prompt.raw_content)
 

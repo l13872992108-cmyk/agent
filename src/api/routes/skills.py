@@ -82,6 +82,7 @@ async def _execute_sync(
             topic=req.topic,
             project_name=project,
             upstream=req.upstream,
+            attachments=req.attachments,
         )
     except ProjectNotFoundError as exc:
         raise http_error(request_id, 404, str(exc)) from exc
@@ -111,6 +112,7 @@ async def _execute_async(
         topic=req.topic,
         project_name=project,
         upstream=req.upstream,
+        attachments=req.attachments,
     )
     return AsyncStartResponse(
         session_id=session_id, status=sessions.TurnStatus.QUEUED.value
