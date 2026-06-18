@@ -40,6 +40,7 @@ from . import injection_classifier
 from .audit import get_audit_logger, record_injection_review
 from .bash_policy import (
     PolicyViolation,
+    audit_interpreter_runs,
     evaluate_bash_command,
     is_path_inside_workspace,
 )
@@ -698,6 +699,17 @@ def make_hook_bash_policy(workspace: Path | str):
         command = input_data.get("tool_input", {}).get("command", "")
         violation = evaluate_bash_command(command, workspace_path)
         if violation is None:
+            # Non-blocking audit: an allowed python/node script run is legal
+            # but worth flagging — a skill may have a platform MCP tool that
+            # should have done this instead of a sandboxed script. Log, don't
+            # deny; reviewers grep BASH_INTERPRETER_RUN to judge after the fact.
+            for interpreter, script in audit_interpreter_runs(command):
+                _audit.info(
+                    "BASH_INTERPRETER_RUN interpreter=%s script=%s command_snippet=%s",
+                    interpreter,
+                    script,
+                    command[:200],
+                )
             return {}
         _audit.warning(
             "BASH_DENIED reason=%s argv0=%s path=%s command_snippet=%s",

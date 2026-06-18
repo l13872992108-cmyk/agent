@@ -423,3 +423,33 @@ def evaluate_bash_command(command: str, workspace: Path) -> PolicyViolation | No
             if violation is not None:
                 return violation
     return None
+
+
+def audit_interpreter_runs(command: str) -> list[tuple[str, str | None]]:
+    """Return ``(interpreter, script_path)`` for each python/node invocation.
+
+    Audit-only signal for the Bash hook: the policy *allows* an interpreter
+    when it carries a workspace-rooted script path (see ``_check_command``),
+    but a skill author may want that running-a-script behaviour flagged for
+    later review (e.g. "should this step have used an MCP tool instead?").
+    This extracts the interpreter calls so the hook can log them **without
+    blocking**. Never raises — a command that reached here already parsed in
+    ``evaluate_bash_command``; on any re-parse hiccup we return ``[]`` (lose
+    the audit line, never break the call).
+    """
+    if not command:
+        return []
+    try:
+        trees = bashlex.parse(_normalise_for_parser(command))
+    except (bashlex.errors.ParsingError, NotImplementedError, IndexError):
+        return []
+    runs: list[tuple[str, str | None]] = []
+    for tree in trees:
+        for cmd_node in _iter_command_nodes(tree):
+            argv, _ = _extract_argv_and_redirects(cmd_node)
+            if not argv or argv[0] is None:
+                continue
+            if os.path.basename(argv[0]) in BASH_INTERPRETER_SCRIPT_ARG:
+                script = argv[1] if len(argv) > 1 and argv[1] is not None else None
+                runs.append((os.path.basename(argv[0]), script))
+    return runs

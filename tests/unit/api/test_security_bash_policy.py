@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from security.bash_policy import (
+    audit_interpreter_runs,
     evaluate_bash_command,
     is_path_inside_workspace,
 )
@@ -624,3 +625,27 @@ async def test_sensitive_files_factory_blocks_ssh_outside_workspace(workspace: P
         "id-1", None,
     )
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# ---------------------------------------------------------------------------
+# audit_interpreter_runs — non-blocking audit signal (does not affect deny)
+# ---------------------------------------------------------------------------
+
+def test_audit_interpreter_runs_flags_python_script():
+    runs = audit_interpreter_runs("python3 build_isochrone.py --out x")
+    assert runs == [("python3", "build_isochrone.py")]
+
+
+def test_audit_interpreter_runs_ignores_non_interpreter():
+    assert audit_interpreter_runs("cat report.md | grep python") == []
+
+
+def test_audit_interpreter_runs_catches_each_in_pipeline_and_list():
+    runs = audit_interpreter_runs("python a.py && node b.js")
+    assert ("python", "a.py") in runs
+    assert ("node", "b.js") in runs
+
+
+def test_audit_interpreter_runs_never_raises_on_garbage():
+    assert audit_interpreter_runs("`") == []
+    assert audit_interpreter_runs("") == []
