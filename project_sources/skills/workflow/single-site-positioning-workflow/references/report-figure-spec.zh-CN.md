@@ -102,6 +102,73 @@ pie showData
 
 > 铁律：**模型禁止逐图手写 `echarts.init` / `setOption` / option 构造代码**——历史 bug（雷达 `indicator` 挂错对象 → `Cannot read properties of undefined (reading 'push')`）就出在手写映射。所有 figure→option 映射只由 canonical 渲染器负责，并由 `validate_figures` 在交付前把关。
 
+## 报告 HTML 必须带固定导航栏（PPT 汇报式阅读）
+
+报告是给甲方决策层单文件审阅的长报告（第 1-9 章 + 附录 A-E），必须能像 PPT 汇报一样**一键跳章、随时知道看到哪了**。所以写报告 HTML 时，除图表渲染外，**统一套用下面这套 canonical 导航壳**（别自己另写一套交互），与图表渲染并存：
+
+1. **每章 / 每附录包成带稳定 id 的 `<section>`**：章用 `id="ch-1"…"ch-9"`，附录用 `id="app-a"…"app-e"`。id 照抄、别改名（导航锚点靠它跳）；每个 section 顶部放 `<h2>` 章标题。
+2. **顶部固定导航栏**：`<nav class="report-nav">` 内按顺序列**全部**章 + 附录的锚点链接（`<a href="#ch-1">1 摘要</a>` …），`position:sticky;top:0`，横向排列、窄屏可横向滚动，点击平滑滚动到对应 section。
+3. **滚动高亮当前章（scrollspy）**：用 `IntersectionObserver` 监听各 section，进入视口时给对应导航链接加 `.active` 高亮。
+4. **顶部细进度条**：随滚动反映阅读进度，增强"汇报进度感"。
+5. 锚点跳转必须留出固定栏高度：`section{scroll-margin-top:64px}`，否则章标题被导航栏盖住。
+
+**结构是铁律，配色不是**：下面骨架里的颜色（`#0f172a` / `#2563eb` 等）只是占位示例——真正必须照搬的是**结构与交互**（sticky `<nav>`、`<section>` 稳定 id、scrollspy `.active`、进度条、`scroll-margin-top`）。**视觉跟随报告自身主题自适应**：导航栏背景/高亮色、字体、圆角应与报告正文已用的配色协调（深色正文配深色栏、浅色正文配浅色栏；有品牌色就用品牌色）。推荐用 CSS 变量把主题色抽出来，导航壳引用变量而非写死，换主题时只改变量。
+
+canonical 导航壳骨架（结构原样套用、颜色按报告主题替换；导航文字与正文章标题逐字一致；图表容器照常放进各 `<section>` 内）：
+
+```html
+<style>
+  html{scroll-behavior:smooth}
+  .report-nav{position:sticky;top:0;z-index:50;display:flex;gap:.25rem;overflow-x:auto;
+    padding:.5rem .75rem;background:#0f172a;border-bottom:1px solid #1e293b}
+  .report-nav a{flex:0 0 auto;color:#cbd5e1;text-decoration:none;padding:.35rem .6rem;
+    border-radius:6px;font-size:.85rem;white-space:nowrap}
+  .report-nav a:hover{background:#1e293b;color:#fff}
+  .report-nav a.active{background:#2563eb;color:#fff}
+  .report-progress{position:fixed;top:0;left:0;height:3px;width:0;background:#2563eb;z-index:60}
+  main{max-width:960px;margin:0 auto;padding:1.5rem}
+  section{scroll-margin-top:64px;padding:1.5rem 0;border-bottom:1px solid #eee}
+</style>
+
+<div class="report-progress" id="progress"></div>
+<nav class="report-nav" id="nav">
+  <a href="#ch-1">1 执行摘要</a>
+  <a href="#ch-2">2 通勤可达</a>
+  <!-- 章 3-9 + 附录 A-E 全列，文字与正文章标题一致 -->
+  <a href="#app-e">附录E 交付指引</a>
+</nav>
+
+<main>
+  <section id="ch-1"><h2>第 1 章 执行摘要</h2> …正文 + <div data-fig-id="…" class="chart-box"></div>… </section>
+  <section id="ch-2"><h2>第 2 章 …</h2> … </section>
+  <!-- 章 3-9 + 附录 A-E 各一个 section -->
+  <section id="app-e"><h2>附录 E 下游 agent 交付指引</h2> … </section>
+</main>
+
+<script>
+  // scrollspy + 进度条（原样套用，别改）
+  const links = [...document.querySelectorAll('.report-nav a')];
+  const map = new Map(links.map(a => [a.getAttribute('href').slice(1), a]));
+  const io = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) {
+    links.forEach(a => a.classList.remove('active'));
+    map.get(e.target.id)?.classList.add('active');
+  }}), { rootMargin: '-40% 0px -55% 0px' });
+  document.querySelectorAll('main section').forEach(s => io.observe(s));
+  addEventListener('scroll', () => {
+    const h = document.documentElement;
+    document.getElementById('progress').style.width =
+      (h.scrollTop / (h.scrollHeight - h.clientHeight) * 100) + '%';
+  });
+</script>
+```
+
+铁律：
+- ✅ 必须照搬的是**结构与交互**（sticky 导航栏 + section 稳定 id + scrollspy 高亮 + 进度条 + `scroll-margin-top`）；**配色 / 字体 / 圆角跟随报告自身主题自适应，不写死骨架里的示例色**。
+- ✅ 导航栏锚点必须覆盖**全部**章 + 附录，文字与正文章标题一致；`section` id 照抄、与锚点 `href` 一一对应。
+- ✅ 这套导航壳与图表渲染（`figure-render.js` + `data-fig-id` 容器 + 末尾 `renderAllFigures`）**并存不冲突**：图表容器照常嵌进各 `<section>`。
+- ✅ `external_html`（等时圈地图）的 `<iframe srcdoc>` 照常嵌在所属章的 section 内。
+- ❌ **不做全屏翻页 / 幻灯片切片**——会把长报告内容切碎、压缩，与"翔实不精简"冲突。保持单页长报告 + 固定导航，正文一字不删。
+
 ## 图表类型 → 渲染方式映射
 
 下游渲染统一走 **ECharts**，由 canonical 渲染器 `figure-render.js` 据 figure-spec 装配 option（模型不手写）；ECharts 原生支持下列全部类型；.md 预览块按下表选择：

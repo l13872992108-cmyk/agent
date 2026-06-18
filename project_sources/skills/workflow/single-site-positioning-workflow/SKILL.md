@@ -54,11 +54,6 @@ csip:
         label: "完整母版报告（.md + .html）已用 Write 工具落盘到 `output/` —— **请重点确认：两份文件都真实存在（不是聊天里口述）、.html 双击能打开且图表都渲染了、全文说人话无技术术语**，再输入\"确认交付\"或指定要重做的 Step"
         kind: provide_info
   outputs:
-    - name: step1-isochrone.html
-      type: text/html
-      required: true
-      stage: step1_commute
-      description: 自含 Leaflet 等时圈地图（高德栅格瓦片底图、前端零 key、自驾/公交可切换 3 档 legend），Step 1 产出。骨架照抄 `references/amap-commute.md`，作为 external_html 登记进母版报告附录 C
     - name: positioning-report.md
       type: text/markdown
       required: true
@@ -73,7 +68,7 @@ csip:
       type: text/html
       required: true
       stage: step7_decks
-      description: 母版报告的 HTML 版（人类阅读 / 客户审阅 / 单文件转发用，与 .md + figures.json 同源同内容）。Step 7 由模型据 `.md` 正文（markdown→HTML、mermaid→SVG）合并渲染；图表部分**由 canonical 渲染器 `references/figure-render.js` 原样内嵌后据 `figures.json` 渲染（`data-fig-id` 容器 + `renderAllFigures`），模型不逐图手写 ECharts**；`external_html`→iframe；附录 E 完整保留。**写 HTML 前必须先 `mcp__figures__validate_figures` 自检 figures.json 到 `ok=true`**（详见 `references/report-figure-spec.zh-CN.md`「报告 HTML 怎么渲染」）。该 HTML 自包含（CSS + JS 内嵌或 CDN，单文件可双击直接浏览器打开），与 .md + figures.json 内容**严格一致**，客户不需任何工具就能审阅
+      description: 母版报告的 HTML 版（人类阅读 / 客户审阅 / 单文件转发用，与 .md + figures.json 同源同内容）。Step 7 由模型据 `.md` 正文（markdown→HTML、mermaid→SVG）合并渲染；图表部分**由 canonical 渲染器 `references/figure-render.js` 原样内嵌后据 `figures.json` 渲染（`data-fig-id` 容器 + `renderAllFigures`），模型不逐图手写 ECharts**；`external_html`→iframe；附录 E 完整保留。**写 HTML 前必须先 `mcp__figures__validate_figures` 自检 figures.json 到 `ok=true`**（详见 `references/report-figure-spec.zh-CN.md`「报告 HTML 怎么渲染」）。**HTML 必须套用 canonical 导航壳**（顶部 sticky 导航栏 + 全章节/附录锚点 + 滚动高亮 + 进度条，PPT 汇报式一键跳章；骨架见 `references/report-figure-spec.zh-CN.md`「报告 HTML 必须带固定导航栏」，每章包成带稳定 id 的 `<section>`、不切幻灯片不删正文）。该 HTML 自包含（CSS + JS 内嵌或 CDN，单文件可双击直接浏览器打开），与 .md + figures.json 内容**严格一致**，客户不需任何工具就能审阅
 ---
 
 # 单地块定位工作流
@@ -163,7 +158,7 @@ csip:
 - `Step 4` 从子类池筛选保留目标子类，聚成 3-4 核心客群，经支付/竞品/地块素质测算单价，并建客群需求→产品要素映射。
 - `Step 5` 跑土地约束与竞品压力测试，强制联网核实竞品（含产品维度对标）并显式分析空白带。
 - `Step 6` 经四维评分、四端建议、四情景价格压力测试得出地客适配判断（**定价必须显式纳入 Step 0 锁定的拿地价格 / 楼面价**作为底层锚点，缺失则不动手），并整合产品定位输入包（项目调性 + 分面积段定位卡 + 货值配比 + 改善要素优先级）给设计院；本步结束前**用 Write 工具**把 `output/steps/step0.md`…`step6.md` **读文件再组装**（不是凭记忆复述）成母版级完整 MD 报告，落盘到 `output/positioning-report.md`（含第 1-9 章 + 附录 A-D，每章内嵌"人读三件套"，figure-spec 在 figures.json；附录 A 收录 `output/steps/*.md` 作数据源/审计链），并合并/校验全量 `output/figures.json`。**组装须达咨询级**（结论先行 + 论点论据结论链 + 决策导向，见 report-skeleton 咨询级呈现规范），**翔实不精简**。**没落盘、或母版漏掉某个 step 文件的内容、或母版做成无观点的数据表堆、或 .md 引用的 figure id 不在 figures.json = 没完成**。
-- `Step 7` 把下游 agent 交付指引**直接写进主报告的附录 E**（PPT 结构规格 + 图表生成要求 + 调性约束 + 对外交付 PPT 写作规范），**用 Write 工具产出交付三件套**：① **Write 更新** `output/positioning-report.md`（追加附录 E；机器/下游 agent 读，正文只放人读三件套、不内嵌 figure-spec）② **Write 校验** `output/figures.json`（机读图谱源，.md 引用的 figure id 全在此）③ 由模型据母版 `.md` 正文全文 + `output/figures.json` 直接渲染为 **Write 写出** `output/positioning-report.html`（人类阅读 / 客户审阅 / 单文件转发用，mermaid→SVG、figure id→内嵌真实 ECharts、`external_html`→iframe），**不跑渲染脚本**。本 skill **不另出独立 brief 文件、不直接生成 PPT**（PPT 由下游 agent 凭附录 E + figures.json 生成）。
+- `Step 7` 把下游 agent 交付指引**直接写进主报告的附录 E**（PPT 结构规格 + 图表生成要求 + 调性约束 + 对外交付 PPT 写作规范），**用 Write 工具产出交付三件套**：① **Write 更新** `output/positioning-report.md`（追加附录 E；机器/下游 agent 读，正文只放人读三件套、不内嵌 figure-spec）② **Write 校验** `output/figures.json`（机读图谱源，.md 引用的 figure id 全在此）③ 由模型据母版 `.md` 正文全文 + `output/figures.json` 直接渲染为 **Write 写出** `output/positioning-report.html`（人类阅读 / 客户审阅 / 单文件转发用，mermaid→SVG、figure id→内嵌真实 ECharts、`external_html`→iframe），**不跑渲染脚本**；**HTML 套用 canonical 导航壳**（每章/附录包成带稳定 id 的 `<section>` + 顶部 sticky 导航栏覆盖全章节锚点 + 滚动高亮 + 进度条，PPT 汇报式一键跳章，骨架见 `references/report-figure-spec.zh-CN.md`「报告 HTML 必须带固定导航栏」；保持单页长报告、不切幻灯片不删正文）。本 skill **不另出独立 brief 文件、不直接生成 PPT**（PPT 由下游 agent 凭附录 E + figures.json 生成）。
 
 ## 必需参考
 
