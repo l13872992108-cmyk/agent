@@ -8,6 +8,21 @@
 
 ---
 
+## 2026-06-18（平台适配，无 upstream 重拉）
+
+- **触发**：线上 single-site 定位报告 PPT 第 16/29 页散点图空白。根因：模型把 SCATTER 当 BUBBLE 写（X 进 `values`、Y 塞进 `sizes` 的单 series），pptxgenjs 静默生成零数据点空白图。
+- **平台适配（应用到 `workflow/`，见 ADAPTATIONS.md 不变量 5）**：
+  1. `references/pptxgenjs.md` 加 SCATTER/BUBBLE 数据形态子节 + Common Pitfalls 第 9 条。
+  2. （非本套件，配套）`src/mcp_servers/pptx.py` `validate_deck` 新增 `empty_chart` FAIL：下钻 `chart*.xml`，`<c:ser>`=0 即拦——通用兜底，不止散点。
+- **未动 upstream 快照**：本次纯平台适配，`_upstream/pptx/pptx-generator/` 不变。
+
+### 追加（同日）：文字溢出遮挡（第 34 页类）
+
+- **触发**：定位卡值格两段式串折行，第二行溢出压住下一行 → 文字遮挡 / 截断。
+- **平台适配（见 ADAPTATIONS.md 不变量 6）**：
+  1. `references/pitfalls.md` 把 `fit:"shrink"` 从「仅长标题」扩成「任何会折行的文本框」；`slide-types.md` Dense 段补「密集卡值格必须开 shrink-to-fit」。
+  2. （配套）`validate_deck` 把 overflow 警告拆成 `overflow_no_autofit`（高信号，无 shrink-to-fit）vs `overflow`，均不阻断（溢出估算模糊，提失败会不收敛）。
+
 ## 2026-05-27（首次 vendored，Phase 1）
 
 - **upstream 来源**：`github.com/MiniMax-AI/skills` 的 `skills/pptx-generator`，license **MIT**。拉取日期 2026-05-27（经 `~/programming/github/ppt-tools/` 中转）。

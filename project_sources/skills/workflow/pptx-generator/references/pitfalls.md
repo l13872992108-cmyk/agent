@@ -47,15 +47,32 @@ shadow: { color: "00000020" }              // CORRUPTS FILE
 shadow: { color: "000000", opacity: 0.12 } // CORRECT
 ```
 
-### Prevent text wrapping in titles
+### Shrink-to-fit any box whose text can wrap (not just titles)
+
+PowerPoint does NOT clip a text box — text longer than the box **spills past its
+bottom edge and covers whatever sits below it** (the row beneath, the next card).
+This is the #1 cause of "text is cut off / overlapping" decks. Any box holding
+text that might wrap to a 2nd line — long titles, **data-card value cells**,
+captions, table-like rows — must carry `fit: "shrink"` so the font auto-shrinks
+to fit instead of overflowing.
 
 ```javascript
-// Use fit:'shrink' for long titles
-slide.addText("Long Title Here", {
-  x: 0.5, y: 2, w: 9, h: 1,
-  fontSize: 48, fit: "shrink"
+// Long title
+slide.addText("Long Title Here", { x: 0.5, y: 2, w: 9, h: 1, fontSize: 48, fit: "shrink" });
+
+// Dense positioning-card value cell — a 2-clause string like
+// "三居两卫/南北通透/三朝南面宽" wraps to 2 lines in a narrow cell.
+// WITHOUT fit:"shrink" the 2nd line spills onto the row below it.
+slide.addText("三居两卫/南北通透/三朝南面宽", {
+  x: 1.05, y: 2.16, w: 1.5, h: 0.25,
+  fontSize: 10, fit: "shrink", valign: "top"   // shrinks to stay inside h
 });
 ```
+
+Rule of thumb: if a box's text could ever be longer than one line at the chosen
+font, add `fit: "shrink"`. The cost (slightly smaller text) is always better than
+text bleeding over its neighbour. For grids of equal cards, also give the value
+cells enough `h` (≥0.33in for a 2-clause line at ~10pt) so shrink rarely triggers.
 
 ### NEVER reuse option objects across calls
 

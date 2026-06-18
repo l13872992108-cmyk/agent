@@ -25,3 +25,15 @@ upstream 原样快照在本目录（`_upstream/pptx/pptx-generator/`）；下面
 
 ### 4. 无 persona 前缀（若 upstream 引入）
 - 平台 prompt 规范要求 declarative，禁「你是 X」。upstream 当前无此问题，重新同步时核对。
+
+### 5. `references/pptxgenjs.md` 必带 SCATTER/BUBBLE 数据形态段
+- **为什么**：upstream 的 Charts 段只演示 BAR/LINE/PIE（`{name, labels, values}` 类目型），对 SCATTER/BUBBLE 只在 Quick Reference 列了名、零格式说明。实际生产里模型把 SCATTER 当 BUBBLE 写（X 进 `values`、Y 塞进 `sizes` 的单 series），pptxgenjs 不报错、静默生成只有 X 轴、零数据点的**空白图**（线上 single-site 报告第 16/29 页散点图空白即此因）。
+- **改**：`workflow/pptx-generator/references/pptxgenjs.md` 在 Charts 段加「SCATTER & BUBBLE — a different data shape」子节（首 series = 共享 X 轴、后续每 series = 自己的 Y；`sizes` 仅 BUBBLE；附 `[[x,y,size]]` 点阵 → 转置成 series 的指引），并在 Common Pitfalls 加第 9 条。
+- **验证**：`grep -niE "SCATTER & BUBBLE|first series.*X|sizes.*BUBBLE" workflow/pptx-generator/references/pptxgenjs.md` 命中。
+- **配套硬防线**：`src/mcp_servers/pptx.py` 的 `validate_deck` 对 `<c:ser>`=0 的图报 `empty_chart` FAIL（不依赖 skill 文档，任何空图都拦）。
+
+### 6. `references/pitfalls.md` + `slide-types.md` 必带「会折行的文本框默认 shrink-to-fit」
+- **为什么**：upstream 只在「长标题」场景提 `fit:"shrink"`。密集数据卡 / 定位卡的值格放两段式串（如「三居两卫/南北通透/三朝南面宽」）会在窄格里折成 2 行，PowerPoint 不裁剪文本框 → 第二行溢出压住下一行，视觉上文字互相遮住 / 被截（线上 single-site 报告第 34 页即此因）。
+- **改**：`pitfalls.md` 把「Prevent text wrapping in titles」扩成「Shrink-to-fit any box whose text can wrap」——凡可能折行的文本框（标题、卡片值格、caption、表格式行）默认加 `fit:"shrink"`，附密集卡片示例 + 值格 `h≥0.33in` 建议；`slide-types.md` 的「Content Volume: Dense」补硬指引：密集卡值格必须开 shrink-to-fit。
+- **验证**：`grep -niE "Shrink-to-fit any box|fit: ?\"shrink\".*cell|value cell.*shrink" workflow/pptx-generator/references/` 命中。
+- **配套软信号**：`validate_deck` 把 overflow 警告按 autofit 有无拆成 `overflow_no_autofit`（无 shrink-to-fit，真会溢出遮挡，高信号可执行）vs `overflow`（autofit 可能缩放）。两者都不阻断——溢出是无字体度量的模糊估算，提成失败会让 must-fix 循环永不收敛。

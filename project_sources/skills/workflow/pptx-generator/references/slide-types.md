@@ -305,7 +305,7 @@ Pick a subtype based on the content. Each content slide belongs to exactly ONE s
 ### Design Decisions
 
 1. **Subtype**: Determine first — drives the entire layout
-2. **Content Volume**: Dense → multi-column or smaller font; Light → larger elements with more whitespace
+2. **Content Volume**: Dense → multi-column or smaller font; Light → larger elements with more whitespace. For dense data cards / positioning grids, every value cell holding a multi-clause string MUST set `fit: "shrink"` (see pitfalls "Shrink-to-fit any box whose text can wrap") — otherwise a 2-line value spills onto the row below and covers it.
 3. **Data vs Narrative**: Data-heavy → charts + stat callouts; Story-driven → images + quotes
 4. **Variety**: Each content slide should use a different layout from the previous one
 5. **Consistency**: Typography, colors, and spacing must match the rest of the presentation

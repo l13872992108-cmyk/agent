@@ -17,18 +17,23 @@ standard library, so this server never self-disables.
 
 Severity split (tuned on real decks — see the design notes in the PR):
   * **failure** (block; the skill must fix before delivering): off-slide,
-    text-on-text overlap, placeholder text. These are zero-false-positive on a
-    real deck — every hit is genuinely invisible/broken content.
+    text-on-text overlap, placeholder text, empty charts (a chart part with
+    zero data series). These are zero-false-positive on a real deck — every hit
+    is genuinely invisible/broken content.
   * **warning** (advisory only): text overflow and text-on-shape overlap.
     PowerPoint does not clip text boxes, so an overflowing single line spills
     harmlessly; box-overflow estimation is inherently fuzzy (no font metrics),
     so it informs but never blocks — otherwise a must-pass loop never converges.
+    Overflow is split by shrink-to-fit: ``overflow_no_autofit`` (no
+    ``fit:"shrink"`` → text really spills and covers what is below; the
+    actionable, higher-signal case) vs ``overflow`` (autofit may rescale it).
 """
 
 from __future__ import annotations
 
 import json
 import math
+import posixpath
 import re
 import zipfile
 from pathlib import Path
@@ -54,6 +59,8 @@ _DEFAULT_DECK = "output/presentation.pptx"
 
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
 _NS = {"a": _A, "p": _P}
 
 _EMU_PER_INCH = 914400
@@ -86,8 +93,12 @@ _TOOL_DESCRIPTION = (
     "failures:[...], warnings:[...]}}. FAILURES block delivery — they are content "
     "the viewer cannot see or read: `off_slide` (a shape/text extends past the "
     "slide canvas), `overlap_text` (two text boxes stack on each other), "
-    "`placeholder` (lorem/TODO/xxxx left in). WARNINGS are advisory (`overflow`: "
-    "text may spill its box) — review but they do not block."
+    "`placeholder` (lorem/TODO/xxxx left in), `empty_chart` (a chart with no "
+    "data series — it renders blank; usually a wrong addChart() data shape, e.g. "
+    "a SCATTER built like a BUBBLE). WARNINGS are advisory and do not block: "
+    '`overflow_no_autofit` (text exceeds its box and has no `fit:"shrink"`, so it '
+    "spills over and covers what is below — add shrink-to-fit or enlarge the box) "
+    "and `overflow` (exceeds the box but autofit may rescale it)."
 )
 
 
@@ -170,6 +181,53 @@ def _shapes(sptree: ET.Element | None) -> list[dict[str, Any]]:
                 }
             )
     return out
+
+
+def _slide_chart_parts(z: zipfile.ZipFile, slide_name: str) -> list[str]:
+    """Chart XML part names (``ppt/charts/chartN.xml``) referenced by a slide.
+
+    Charts live in their own OOXML part and are wired to the slide through its
+    ``_rels`` file; the slide XML only carries an ``r:id``. We resolve those
+    relationships so an empty chart can be reported against the slide it sits on.
+    """
+    rels_name = posixpath.join(
+        posixpath.dirname(slide_name), "_rels", posixpath.basename(slide_name) + ".rels"
+    )
+    try:
+        rels = xml_fromstring(z.read(rels_name))
+    except (KeyError, ET.ParseError):
+        return []
+    parts: list[str] = []
+    for rel in rels.findall(f"{{{_REL}}}Relationship"):
+        if not (rel.get("Type") or "").endswith("/chart"):
+            continue
+        target = rel.get("Target") or ""
+        # Targets are absolute ("/ppt/charts/chart6.xml") or relative to the
+        # slide dir ("../charts/chart6.xml"); normalise both to a zip part name.
+        if target.startswith("/"):
+            parts.append(target.lstrip("/"))
+        else:
+            parts.append(
+                posixpath.normpath(
+                    posixpath.join(posixpath.dirname(slide_name), target)
+                )
+            )
+    return parts
+
+
+def _chart_series_count(z: zipfile.ZipFile, part: str) -> int | None:
+    """Number of ``<c:ser>`` series in a chart part. None if it can't be read.
+
+    A chart with zero series renders as a blank frame — the most common cause is
+    feeding ``addChart()`` the wrong data shape (e.g. a SCATTER built with a
+    single series + a ``sizes`` field, which pptxgenjs silently drops). This is
+    invisible to the geometry checks because the frame itself is positioned fine.
+    """
+    try:
+        root = xml_fromstring(z.read(part))
+    except (KeyError, ET.ParseError):
+        return None
+    return len(root.findall(f".//{{{_C}}}ser"))
 
 
 # ── checks ─────────────────────────────────────────────────────────────────
@@ -290,6 +348,25 @@ def validate_deck_file(path: Path) -> dict[str, Any]:
                 continue
             shapes = _shapes(root.find(".//p:cSld/p:spTree", _NS))
 
+            # Empty charts — a chart part with zero data series renders as a
+            # blank frame. Geometry checks miss it (the frame is positioned
+            # fine), so descend into the referenced chart parts here.
+            for part in _slide_chart_parts(z, n):
+                if _chart_series_count(z, part) == 0:
+                    failures.append(
+                        {
+                            "slide": sidx,
+                            "kind": "empty_chart",
+                            "name": posixpath.basename(part),
+                            "detail": (
+                                "chart has no data series — it renders blank. "
+                                "Check the data passed to addChart(): a SCATTER "
+                                "needs separate X and Y value series, not one "
+                                "series with a `sizes` field (that is BUBBLE)."
+                            ),
+                        }
+                    )
+
             for s in shapes:
                 # off-slide — area-based, not edge-based. A small overhang is
                 # intentional design (full-bleed backgrounds, decorative shapes
@@ -319,25 +396,45 @@ def validate_deck_file(path: Path) -> dict[str, Any]:
                                 "detail": f"placeholder text {m.group(0)!r} in {t[:40]!r}",
                             }
                         )
-                # overflow (advisory)
+                # overflow (advisory). Split by autofit: a box with shrink-to-fit
+                # (`fit:"shrink"`) will be rescaled by PowerPoint, so its overflow
+                # is benign; a box WITHOUT it genuinely spills past its edge and
+                # covers whatever sits below — higher signal, distinct kind so the
+                # model knows the actionable fix (add fit:"shrink"). Both stay
+                # warnings: the estimate is fuzzy (no font metrics), so blocking on
+                # it would fight legitimate single-overhang text and never converge.
                 est = _overflow_ratio(s)
                 if (
                     est is not None
                     and est["lines"] >= _OVERFLOW_MIN_LINES
                     and est["ratio"] > _OVERFLOW_MIN_RATIO
                 ):
-                    warnings.append(
-                        {
-                            "slide": sidx,
-                            "kind": "overflow",
-                            "name": s["name"],
-                            "detail": (
-                                f"~{est['lines']} lines at {est['font_pt']}pt, "
-                                f"~{est['ratio']}x the box height"
-                                + (" (autofit may shrink)" if est["autofit"] else "")
-                            ),
-                        }
+                    base = (
+                        f"~{est['lines']} lines at {est['font_pt']}pt, "
+                        f"~{est['ratio']}x the box height"
                     )
+                    if est["autofit"]:
+                        warnings.append(
+                            {
+                                "slide": sidx,
+                                "kind": "overflow",
+                                "name": s["name"],
+                                "detail": base + " (autofit may shrink)",
+                            }
+                        )
+                    else:
+                        warnings.append(
+                            {
+                                "slide": sidx,
+                                "kind": "overflow_no_autofit",
+                                "name": s["name"],
+                                "detail": (
+                                    base + " — no shrink-to-fit, so the text spills "
+                                    "past the box and covers what is below; add "
+                                    '`fit:"shrink"` or enlarge the box.'
+                                ),
+                            }
+                        )
 
             # Text-on-text overlap only. Text-on-shape (text over a background
             # card) is the dominant *legitimate* PPT pattern — on a real deck it

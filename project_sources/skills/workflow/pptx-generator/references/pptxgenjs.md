@@ -306,6 +306,38 @@ slide.addChart(pres.charts.PIE, [{
 }], { x: 7, y: 1, w: 5, h: 4, showPercent: true });
 ```
 
+### SCATTER & BUBBLE — a different data shape (read before using)
+
+BAR/LINE/PIE take **category** data (`{name, labels, values}`). SCATTER and BUBBLE
+take **X/Y** data, and the format is NOT the same: the **first series carries the
+shared X-axis values**, and **each following series carries its own Y values**.
+A single series with everything in `values` produces a chart with no plottable
+points — it renders as a **blank frame** (pptxgenjs throws no error).
+
+```javascript
+// SCATTER — first series = X axis, each next series = that series' Y values.
+slide.addChart(pres.charts.SCATTER, [
+  { name: "X-Axis",   values: [13, 20, 38, 45, 60] },        // shared X
+  { name: "板块",      values: [0.5, 0.4, 0.8, 0.9, 0.7] },   // Y for these points
+], { x: 0.5, y: 1, w: 6, h: 4, lineSize: 0, showLegend: true });
+
+// BUBBLE — like SCATTER but each Y series ALSO takes `sizes` (the 3rd dimension).
+slide.addChart(pres.charts.BUBBLE, [
+  { name: "X-Axis",   values: [5.58, 6.48, 6.30] },                 // X (price)
+  { name: "竞品",      values: [4, 5, 3], sizes: [900, 600, 1200] }, // Y + bubble size
+], { x: 0.5, y: 1, w: 6, h: 4 });
+```
+
+- `sizes` belongs to **BUBBLE only** — SCATTER silently ignores it. Putting the
+  Y values in `sizes` of a single SCATTER series (the classic mistake) leaves the
+  Y axis empty → blank chart. If you want bubble size, use `pres.charts.BUBBLE`.
+- Converting from `[ [x, y, size?, label?], ... ]` point arrays (the figure-spec /
+  ECharts shape): transpose them — collect all `x` into the first series'
+  `values`, all `y` into the next series' `values`, all `size` into `sizes`.
+  Point labels aren't a SCATTER data field; overlay them with `addText` if needed.
+- After compiling, run `mcp__pptx__validate_deck` — it now FAILs on any chart with
+  zero data series, which is exactly what this mistake produces.
+
 ### Better-Looking Charts
 
 Default charts look dated. Apply these options for a modern, clean appearance:
@@ -407,6 +439,23 @@ These issues cause file corruption, visual bugs, or broken output. Avoid them.
    // CORRECT: Use RECTANGLE for clean alignment
    slide.addShape(pres.shapes.RECTANGLE, { x: 1, y: 1, w: 3, h: 1.5, fill: { color: "FFFFFF" } });
    slide.addShape(pres.shapes.RECTANGLE, { x: 1, y: 1, w: 0.08, h: 1.5, fill: { color: "0891B2" } });
+   ```
+
+9. **Don't build a SCATTER like a BUBBLE** - SCATTER/BUBBLE use X/Y series, not
+   `{name, labels, values}`. The first series is the shared X axis; each later
+   series is its Y values. `sizes` is BUBBLE-only. A single series with Y stuffed
+   into `values`/`sizes` renders a **blank chart** (no error thrown). See
+   "SCATTER & BUBBLE" under [Charts](#charts), and run `mcp__pptx__validate_deck`
+   (it FAILs on zero-series charts).
+   ```javascript
+   // WRONG: Y values hidden in `sizes` → SCATTER ignores them → blank
+   slide.addChart(pres.charts.SCATTER, [{ name: "板块", values: [13,20,38], sizes: [50,40,80] }], {...});
+
+   // CORRECT: X is the first series, Y is the next series
+   slide.addChart(pres.charts.SCATTER, [
+     { name: "X-Axis", values: [13,20,38] },
+     { name: "板块",    values: [50,40,80] },
+   ], {...});
    ```
 
 ---

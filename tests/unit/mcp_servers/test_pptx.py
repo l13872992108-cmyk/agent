@@ -20,15 +20,20 @@ EMU = 914400
 SW, SH = 9144000, 5143500
 
 
-def _sp(x_in, y_in, w_in, h_in, text="", font_pt=None, name="Text 1"):
-    """One <p:sp> with an explicit transform; optional text run + font size."""
+def _sp(x_in, y_in, w_in, h_in, text="", font_pt=None, name="Text 1", autofit=False):
+    """One <p:sp> with an explicit transform; optional text run + font size.
+
+    ``autofit=True`` adds <a:normAutofit/> (the OOXML form of ``fit:"shrink"``),
+    which PowerPoint uses to rescale text to fit the box.
+    """
     off = f'<a:off x="{int(x_in * EMU)}" y="{int(y_in * EMU)}"/>'
     ext = f'<a:ext cx="{int(w_in * EMU)}" cy="{int(h_in * EMU)}"/>'
     body = ""
     if text:
         sz = f' sz="{int(font_pt * 100)}"' if font_pt else ""
+        bodypr = "<a:bodyPr><a:normAutofit/></a:bodyPr>" if autofit else "<a:bodyPr/>"
         body = (
-            "<p:txBody><a:bodyPr/>"
+            f"<p:txBody>{bodypr}"
             f"<a:p><a:r><a:rPr{sz}/><a:t>{text}</a:t></a:r></a:p>"
             "</p:txBody>"
         )
@@ -47,17 +52,76 @@ def _slide(shapes_xml: str) -> str:
     )
 
 
-def _deck(tmp: Path, slides: list[str], sw: int = SW, sh: int = SH) -> Path:
+def _chart_xml(n_series: int) -> str:
+    """A chart part with ``n_series`` data series (0 = empty/blank chart)."""
+    sers = "".join(
+        f'<c:ser><c:idx val="{i}"/><c:order val="{i}"/>'
+        "<c:val><c:numRef><c:numCache>"
+        f'<c:pt idx="0"><c:v>{i + 1}</c:v></c:pt>'
+        "</c:numCache></c:numRef></c:val></c:ser>"
+        for i in range(n_series)
+    )
+    return (
+        '<?xml version="1.0"?>'
+        '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+        f"<c:chart><c:plotArea><c:barChart>{sers}</c:barChart></c:plotArea></c:chart>"
+        "</c:chartSpace>"
+    )
+
+
+def _rels(targets: list[str]) -> str:
+    """A slide ``_rels`` file wiring chart relationships to part targets."""
+    rels = "".join(
+        f'<Relationship Id="rId{j}" Type="http://schemas.openxmlformats.org/'
+        f'officeDocument/2006/relationships/chart" Target="{t}"/>'
+        for j, t in enumerate(targets, 1)
+    )
+    return (
+        '<?xml version="1.0"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+        f'relationships">{rels}</Relationships>'
+    )
+
+
+def _deck(
+    tmp: Path,
+    slides: list[str],
+    sw: int = SW,
+    sh: int = SH,
+    charts: dict[int, list[int]] | None = None,
+    chart_target_abs: bool = False,
+) -> Path:
+    """Build a fixture deck.
+
+    ``charts`` maps a 1-based slide index → a list of per-chart series counts;
+    each entry becomes a chart part plus the slide rels that reference it.
+    ``chart_target_abs`` writes absolute targets ("/ppt/charts/...") as pptxgenjs
+    does, exercising the other branch of the rels-target resolver.
+    """
     pres = (
         '<?xml version="1.0"?>'
         '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
         f'<p:sldSz cx="{sw}" cy="{sh}"/></p:presentation>'
     )
     path = tmp / "deck.pptx"
+    chart_k = 0
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("ppt/presentation.xml", pres)
         for i, body in enumerate(slides, 1):
             z.writestr(f"ppt/slides/slide{i}.xml", _slide(body))
+            specs = (charts or {}).get(i)
+            if not specs:
+                continue
+            targets: list[str] = []
+            for n_series in specs:
+                chart_k += 1
+                z.writestr(f"ppt/charts/chart{chart_k}.xml", _chart_xml(n_series))
+                targets.append(
+                    f"/ppt/charts/chart{chart_k}.xml"
+                    if chart_target_abs
+                    else f"../charts/chart{chart_k}.xml"
+                )
+            z.writestr(f"ppt/slides/_rels/slide{i}.xml.rels", _rels(targets))
     return path
 
 
@@ -120,15 +184,67 @@ def test_placeholder_text_is_failure(tmp_path):
     assert any(f["kind"] == "placeholder" for f in res["failures"])
 
 
+# ── empty charts (block) — the slide-16/29 blank-scatter regression ──────────
+
+
+def test_empty_chart_is_failure(tmp_path):
+    # A chart part with zero <c:ser> renders blank — geometry is fine, so only
+    # descending into the chart catches it. This is the slide-16/29 bug shape.
+    res = _validate(tmp_path, [_sp(0.5, 2, 9, 1, "图")], charts={1: [0]})
+    assert res["ok"] is False
+    ec = [f for f in res["failures"] if f["kind"] == "empty_chart"]
+    assert len(ec) == 1
+    assert ec[0]["slide"] == 1
+    assert ec[0]["name"] == "chart1.xml"
+
+
+def test_chart_with_series_passes(tmp_path):
+    # A populated chart must not trip the empty-chart check (zero false positives).
+    res = _validate(tmp_path, [_sp(0.5, 2, 9, 1, "图")], charts={1: [2]})
+    assert not any(f["kind"] == "empty_chart" for f in res["failures"])
+
+
+def test_empty_chart_pinpoints_the_blank_one(tmp_path):
+    # Two charted slides; only the second chart is empty → flag slide 2 only.
+    res = _validate(
+        tmp_path,
+        [_sp(0.5, 2, 9, 1, "甲"), _sp(0.5, 2, 9, 1, "乙")],
+        charts={1: [3], 2: [0]},
+    )
+    ec = [f for f in res["failures"] if f["kind"] == "empty_chart"]
+    assert [f["slide"] for f in ec] == [2]
+
+
+def test_empty_chart_absolute_target_resolves(tmp_path):
+    # Real pptxgenjs decks write absolute rels targets ("/ppt/charts/..."); the
+    # resolver must handle that form too, not just the relative "../charts/...".
+    res = _validate(
+        tmp_path, [_sp(0.5, 2, 9, 1, "图")], charts={1: [0]}, chart_target_abs=True
+    )
+    assert any(f["kind"] == "empty_chart" for f in res["failures"])
+
+
 # ── warnings (advisory, must NOT block) ──────────────────────────────────
 
 
-def test_multiline_overflow_is_warning_not_failure(tmp_path):
-    # Long text in a short, narrow box → wraps to many lines, exceeds height.
+def test_multiline_overflow_without_autofit_is_warning(tmp_path):
+    # Long text in a short, narrow box with NO shrink-to-fit → it really spills
+    # and covers what's below: the higher-signal `overflow_no_autofit` warning.
     long = "这是一段很长很长的中文文字会换很多行从而撑爆这个又矮又窄的文本框" * 2
     res = _validate(tmp_path, [_sp(1, 1, 2.0, 0.3, long, font_pt=18)])
     assert res["ok"] is True  # overflow never blocks
+    assert any(w["kind"] == "overflow_no_autofit" for w in res["warnings"])
+    assert not any(w["kind"] == "overflow" for w in res["warnings"])
+
+
+def test_multiline_overflow_with_autofit_is_plain_overflow(tmp_path):
+    # Same box but with fit:"shrink" (normAutofit) → PowerPoint rescales it, so
+    # it downgrades to the benign `overflow` kind, not `overflow_no_autofit`.
+    long = "这是一段很长很长的中文文字会换很多行从而撑爆这个又矮又窄的文本框" * 2
+    res = _validate(tmp_path, [_sp(1, 1, 2.0, 0.3, long, font_pt=18, autofit=True)])
+    assert res["ok"] is True
     assert any(w["kind"] == "overflow" for w in res["warnings"])
+    assert not any(w["kind"] == "overflow_no_autofit" for w in res["warnings"])
 
 
 def test_single_line_does_not_overflow(tmp_path):
