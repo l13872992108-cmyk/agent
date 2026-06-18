@@ -37,6 +37,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from _logging import get_logger
+
+logger = get_logger(__name__)
+
 # ``OutputSpec`` lives in ``api.csip``; importing it here would create a
 # cycle (csip.py is at the api package root and is imported widely). The
 # runner passes the spec list in instead, and we work against the public
@@ -182,6 +186,74 @@ def _detect_format_issue(path: Path, media_type: str | None) -> str | None:
     return None
 
 
+# Size caps for the content gate. The validators read the whole artifact on the
+# event-loop sync path (figures → 30s node SSR; pptx → OOXML parse, zip members
+# decompressed in-memory), so a pathologically large own-session artifact could
+# stall its own request. Over the cap → fail open (skip validation), same stance
+# as any other "can't validate cleanly". Generous vs real deliverables (reports
+# carry tens of figures ~tens of KB; real decks 1-3 MB).
+_FIGURES_MAX_BYTES = 8 * 1024 * 1024
+_PPTX_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _over_size_cap(path: Path, cap: int) -> bool:
+    try:
+        too_big = path.stat().st_size > cap
+    except OSError:
+        return True  # can't stat → treat as "skip" (fail open)
+    if too_big:
+        logger.warning(
+            "[content-gate] %s over %d-byte cap — skipping validation", path.name, cap
+        )
+    return too_big
+
+
+def _detect_content_issue(path: Path, name: str, media_type: str | None) -> str | None:
+    """Deep content validation for outputs the platform can verify. Returns issue id or None.
+
+    Unlike :func:`_detect_format_issue` (cheap, universal), this dispatches to a
+    type-specific validator and is intentionally narrow — the two deliverables
+    the platform can SSR/static-analyse, reusing the same checks the
+    ``validate_figures`` / ``validate_deck`` MCP tools expose:
+
+    - ``figures.json`` → ECharts SSR (``invalid_figures``)
+    - ``*.pptx``       → OOXML layout static analysis (``invalid_deck``)
+
+    It is the platform's hard gate: the model may skip the tool or ship despite
+    failures, but a declared deliverable that fails its own validator can't pass
+    its gate. Both validators fail open (return None here) when they cannot run
+    cleanly, so infrastructure gaps / validator bugs never block a delivery on
+    something other than an unambiguous content defect.
+    """
+    from mcp_servers.figures import FIGURES_JSON_BASENAME, validate_figures_file
+
+    if name == FIGURES_JSON_BASENAME and _is_text_media(media_type):
+        if _over_size_cap(path, _FIGURES_MAX_BYTES):
+            return None
+        if validate_figures_file(path) is False:
+            return "invalid_figures"
+        return None
+
+    if name.endswith(".pptx"):
+        if _over_size_cap(path, _PPTX_MAX_BYTES):
+            return None
+        from mcp_servers.pptx import validate_deck_file
+
+        try:
+            verdict = validate_deck_file(path)
+        except Exception:
+            # A validator bug must never brick delivery — fail open on anything
+            # unexpected (validate_deck_file already returns ok=False, not raises,
+            # for a genuinely broken/unreadable deck).
+            logger.warning("[content-gate] validate_deck_file raised; failing open")
+            return None
+        if verdict.get("ok") is False:
+            return "invalid_deck"
+        return None
+
+    return None
+
+
 def collect_declared_outputs(
     workspace: Path,
     outputs: Iterable[object],
@@ -210,6 +282,10 @@ def collect_declared_outputs(
         media_type = getattr(spec, "media_type", None)
         exists = _is_eligible_file(source_path)
         format_issue = _detect_format_issue(source_path, media_type) if exists else None
+        # Cheap checks first; only run the expensive type-specific content
+        # validator when the file is present and structurally sound.
+        if exists and format_issue is None:
+            format_issue = _detect_content_issue(source_path, name, media_type)
         collected.append(
             CollectedOutput(
                 name=name,

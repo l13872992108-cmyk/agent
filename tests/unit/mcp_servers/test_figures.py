@@ -82,6 +82,80 @@ def test_build_server_none_without_node(monkeypatch):
     assert figmod.build_figures_server() is None
 
 
+# --- validate_figures_file: sync file validator used by the per-gate hard gate ---
+
+
+class _FakeCompleted:
+    """Stand-in for subprocess.run result: canned stdout/stderr."""
+
+    def __init__(self, stdout: bytes, stderr: bytes = b""):
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = 0
+
+
+def _patch_run(monkeypatch, stdout: bytes):
+    """Make node available + renderer present + subprocess.run return canned JSON."""
+    monkeypatch.setattr(figmod.shutil, "which", lambda _n: "/usr/bin/node")
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+    monkeypatch.setattr(
+        figmod.subprocess, "run", lambda *_a, **_k: _FakeCompleted(stdout)
+    )
+
+
+def _figures_file(tmp_path: Path, figures) -> Path:
+    p = tmp_path / "figures.json"
+    p.write_text(json.dumps(figures), encoding="utf-8")
+    return p
+
+
+def test_validate_file_returns_false_on_real_failures(monkeypatch, tmp_path):
+    payload = {
+        "ok": False,
+        "total": 1,
+        "failures": [{"id": "fig-x", "type": "sankey", "error": "node not in nodes[]"}],
+    }
+    _patch_run(monkeypatch, json.dumps(payload).encode())
+    f = _figures_file(tmp_path, [{"id": "fig-x", "type": "sankey", "nodes": ["a"]}])
+    assert figmod.validate_figures_file(f) is False
+
+
+def test_validate_file_returns_true_when_ok(monkeypatch, tmp_path):
+    payload = {"ok": True, "total": 1, "checked": 1, "failures": []}
+    _patch_run(monkeypatch, json.dumps(payload).encode())
+    f = _figures_file(tmp_path, [{"id": "a", "type": "pie"}])
+    assert figmod.validate_figures_file(f) is True
+
+
+def test_validate_file_fails_open_on_harness_error(monkeypatch, tmp_path):
+    """echarts-missing / infra problems must NOT block delivery."""
+    payload = {"ok": False, "harness_error": "echarts not available in Node runtime"}
+    _patch_run(monkeypatch, json.dumps(payload).encode())
+    f = _figures_file(tmp_path, [{"id": "a", "type": "pie"}])
+    assert figmod.validate_figures_file(f) is None
+
+
+def test_validate_file_fails_open_without_node(monkeypatch, tmp_path):
+    monkeypatch.setattr(figmod.shutil, "which", lambda _n: None)
+    f = _figures_file(tmp_path, [{"id": "a", "type": "pie"}])
+    assert figmod.validate_figures_file(f) is None
+
+
+def test_validate_file_blocks_malformed_json(monkeypatch, tmp_path):
+    """A figures.json that isn't valid JSON / isn't an array is a definite defect."""
+    monkeypatch.setattr(figmod.shutil, "which", lambda _n: "/usr/bin/node")
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+    bad = tmp_path / "figures.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert figmod.validate_figures_file(bad) is False
+
+
+def test_validate_file_fails_open_on_unparseable_output(monkeypatch, tmp_path):
+    _patch_run(monkeypatch, b"not json at all")
+    f = _figures_file(tmp_path, [{"id": "a", "type": "pie"}])
+    assert figmod.validate_figures_file(f) is None
+
+
 # --- integration: real Node + echarts SSR (skips when echarts unavailable) ---
 
 

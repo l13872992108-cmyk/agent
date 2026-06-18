@@ -1331,6 +1331,78 @@ def test_demote_gate_state_if_stage_outputs_missing(tmp_path):
     assert out3 is terminal
 
 
+def test_demote_gate_blocks_on_invalid_figures_content(tmp_path, monkeypatch):
+    """Hard gate: a figures.json present-but-SSR-invalid blocks its stage gate.
+
+    The model can skip ``validate_figures`` or ship despite failures, but a
+    declared figures.json that fails the platform's SSR check can't pass its
+    ``stage=step6_fit`` gate — control returns to the user as ``blocked/retry``.
+    """
+    import json as _json
+    from types import SimpleNamespace
+
+    import mcp_servers.figures as figmod
+
+    demote = runner_stream.demote_gate_state_if_stage_outputs_missing
+    ws = tmp_path / "ws"
+    (ws / "output").mkdir(parents=True)
+    (ws / "output" / "figures.json").write_text(
+        _json.dumps([{"id": "fig-x", "type": "sankey", "nodes": ["a", "b"]}]),
+        encoding="utf-8",
+    )
+    outputs = [
+        SimpleNamespace(
+            name="figures.json",
+            required=True,
+            media_type="application/json",
+            description=None,
+            stage="step6_fit",
+        ),
+    ]
+    gate = {
+        "status": "waiting_for_input",
+        "is_final": False,
+        "stage_id": "step6_fit",
+        "gate_id": "gate_step6",
+    }
+
+    # Node faked present + renderer is a real committed file; only the SSR
+    # subprocess result is canned.
+    monkeypatch.setattr(figmod.shutil, "which", lambda _n: "/usr/bin/node")
+
+    class _Done:
+        def __init__(self, stdout):
+            self.stdout = stdout
+            self.stderr = b""
+            self.returncode = 0
+
+    # Genuine figure failure (no harness_error) → block.
+    monkeypatch.setattr(
+        figmod.subprocess,
+        "run",
+        lambda *_a, **_k: _Done(
+            _json.dumps(
+                {"ok": False, "failures": [{"id": "fig-x", "error": "node not in nodes[]"}]}
+            ).encode()
+        ),
+    )
+    demoted, issues = demote(gate, str(ws), outputs)
+    assert ("figures.json", "invalid_figures") in issues
+    assert demoted["status"] == "blocked"
+    assert demoted["user_action_required"] == "retry"
+    assert "figures.json" in demoted["blocking_reason"]
+
+    # Valid figures.json → gate unchanged.
+    monkeypatch.setattr(
+        figmod.subprocess,
+        "run",
+        lambda *_a, **_k: _Done(_json.dumps({"ok": True, "failures": []}).encode()),
+    )
+    same, issues2 = demote(gate, str(ws), outputs)
+    assert issues2 == []
+    assert same is gate
+
+
 class _CollectChannel:
     """Minimal channel: collect published frames for assertions."""
 

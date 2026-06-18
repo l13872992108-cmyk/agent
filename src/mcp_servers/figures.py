@@ -24,6 +24,7 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,12 @@ _SERVER_NAME = "figures"
 _TOOL_NAME = "validate_figures"
 
 TOOL_NAMES: tuple[str, ...] = (f"mcp__{_SERVER_NAME}__{_TOOL_NAME}",)
+
+# Platform figure-spec convention: skills write their figure-spec array to this
+# basename under ``output/``. Single source of truth for the per-gate content
+# gate (``api.storage.scanner``) so it triggers on the same file the model is
+# told to write and ``validate_figures`` checks — no skill-specific patching.
+FIGURES_JSON_BASENAME = "figures.json"
 
 # The Node SSR harness (ships next to this module) and the canonical renderer
 # it loads (the single source of truth the report HTML also embeds — keeping
@@ -79,6 +86,74 @@ def build_figures_server() -> Any:
         logger.info("[figures] node not on PATH — validate_figures disabled")
         return None
     return create_sdk_mcp_server(name=_SERVER_NAME, tools=[validate_figures])
+
+
+def validate_figures_file(path: Path) -> bool | None:
+    """SSR-validate a ``figures.json`` FILE synchronously, for the per-gate hard gate.
+
+    The MCP ``validate_figures`` tool is model-invoked and async; this is its
+    sync sibling the platform calls itself during the per-gate output scan, so a
+    malformed figures.json is caught even when the model skips the tool or ships
+    despite failures. Returns a verdict rather than MCP content:
+
+    - ``True``  — every figure renders (harness ``ok``).
+    - ``False`` — a definite defect to BLOCK on: non-JSON / non-array content, or
+      a figure that fails SSR (the string-node sankey / out-of-range heatmap
+      class the browser would blank on).
+    - ``None``  — could not validate; **FAIL OPEN** (never block delivery on
+      infrastructure): node/renderer absent, echarts missing (``harness_error``),
+      spawn/timeout failure, or unparseable harness output.
+
+    Fail-open is deliberate: blocking a valid report because echarts isn't in
+    some runtime would be worse than letting a rare bad figure through; the
+    block path fires only on an unambiguous figure-spec defect.
+    """
+    node = shutil.which("node")
+    if node is None or not _RENDERER.is_file():
+        return None
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return None  # unreadable → fail open (cheap exists/empty checks own this)
+    try:
+        figures = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False  # a figures.json that isn't valid JSON is a definite defect
+    if not isinstance(figures, list):
+        return False  # must be the figure-spec array
+
+    tmp = tempfile.NamedTemporaryFile(  # noqa: SIM115 — closed explicitly below
+        "w", suffix=".json", encoding="utf-8", delete=False
+    )
+    try:
+        json.dump(figures, tmp, ensure_ascii=False)
+        tmp.close()
+        proc = subprocess.run(  # noqa: S603 — argv are platform constants (_HARNESS/_RENDERER) + our own tempfile; no untrusted input
+            [node, str(_HARNESS), str(_RENDERER), tmp.name],
+            capture_output=True,
+            timeout=_VALIDATE_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("[figures] sync validate spawn failed: %s", exc)
+        return None
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp.name)
+
+    try:
+        result = json.loads(proc.stdout.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        logger.warning("[figures] sync validate: unparseable harness output")
+        return None
+    if result.get("harness_error"):
+        return None  # echarts missing / renderer load failure → fail open
+    ok = bool(result.get("ok"))
+    if not ok:
+        logger.info(
+            "[figures] gate validate failures=%d", len(result.get("failures") or [])
+        )
+    return ok
 
 
 @tool(
