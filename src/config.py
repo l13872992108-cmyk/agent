@@ -205,6 +205,12 @@ from mcp_servers.figures import (
 from mcp_servers.figures import (
     build_figures_server,
 )
+from mcp_servers.html_check import (
+    TOOL_NAMES as _HTML_TOOL_NAMES,
+)
+from mcp_servers.html_check import (
+    build_html_server,
+)
 from mcp_servers.knowledge_qa import (
     TOOL_NAMES as _KB_TOOL_NAMES,
 )
@@ -216,6 +222,12 @@ from mcp_servers.online_search import (
 )
 from mcp_servers.online_search import (
     build_online_search_server,
+)
+from mcp_servers.pptx import (
+    TOOL_NAMES as _PPTX_TOOL_NAMES,
+)
+from mcp_servers.pptx import (
+    build_pptx_server,
 )
 
 # Repo root is owned by ``paths`` so security and config don't duplicate the
@@ -811,6 +823,14 @@ def build_agent_options(
     amap_enabled = amap_server is not None
     figures_server = build_figures_server() if "figures" in enabled_mcps else None
     figures_enabled = figures_server is not None
+    # Confined to this session's workspace (captures runner_cwd) — the tool reads
+    # the compiled deck from disk, so it needs the boundary the Write/Edit hooks
+    # also enforce. Pure stdlib, so it never self-disables.
+    pptx_server = build_pptx_server(runner_cwd) if "pptx" in enabled_mcps else None
+    pptx_enabled = pptx_server is not None
+    # Report-HTML static check (no browser/network). Workspace-confined like pptx.
+    html_server = build_html_server(runner_cwd) if "html" in enabled_mcps else None
+    html_enabled = html_server is not None
     # platform server is *always* mounted — it carries CSIP state reporting
     # (``mcp__platform__report_state``) which every CSIP skill needs. Gating
     # it per-project would mean every new project must remember to opt in,
@@ -845,6 +865,10 @@ def build_agent_options(
         allowed_tools.extend(_AMAP_TOOL_NAMES)
     if figures_enabled:
         allowed_tools.extend(_FIGURES_TOOL_NAMES)
+    if pptx_enabled:
+        allowed_tools.extend(_PPTX_TOOL_NAMES)
+    if html_enabled:
+        allowed_tools.extend(_HTML_TOOL_NAMES)
     if extra_allowed_tools:
         allowed_tools.extend(extra_allowed_tools)
 
@@ -857,6 +881,10 @@ def build_agent_options(
         mcp_servers["amap"] = amap_server
     if figures_server:
         mcp_servers["figures"] = figures_server
+    if pptx_server:
+        mcp_servers["pptx"] = pptx_server
+    if html_server:
+        mcp_servers["html"] = html_server
     if extra_mcp_servers:
         mcp_servers.update(extra_mcp_servers)
 

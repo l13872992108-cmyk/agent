@@ -56,6 +56,10 @@ _EXAMPLE_HOSTS = frozenset({
     "app.example.com",
     "kb.example.com",
     "localhost",        # skill_hub_pull.py docstring config example (SKILL_HUB_URL)
+    # XML namespace URIs — identifiers, not network calls. The OOXML
+    # (.pptx) schema namespaces appear as literals in mcp_servers/pptx.py for
+    # ElementTree namespace matching; nothing ever fetches them.
+    "schemas.openxmlformats.org",
     # SSRF / private-range test fixtures
     "1.2.3.4",
     "10.0.0.1",

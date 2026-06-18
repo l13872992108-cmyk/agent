@@ -66,8 +66,18 @@ claude = "claude/conversation.md"
 skills = [
     "skills/workflow/single-site-positioning-workflow",
 ]
-mcp_servers = ["online", "amap", "figures"]
-extra_prompt = "本项目固定研究单一地块：其经纬度和地址在 Step 0 作为研究输入确定后即锁定，整个会话内不更换为其他地块；需要研究新地块时另开会话。"
+# html = 报告 HTML 静态自检（写完报告 HTML 后、收尾前,抓装配错导致的"报告空白"；纯静态,无浏览器/网络,补在 figures SSR 之后）。
+mcp_servers = ["online", "amap", "figures", "html"]
+extra_prompt = """
+本项目固定研究单一地块：其经纬度和地址在 Step 0 作为研究输入确定后即锁定，整个会话内不更换为其他地块；需要研究新地块时另开会话。
+
+## 报告 HTML 写完后静态自检（必做）
+
+写出报告 `.html` 后、收尾前,**必须**调 `mcp__html__check`（参数 `path` = 该 HTML 文件相对 workspace 的路径）。它纯静态(无浏览器/网络)抓"装配错导致报告空白"这一类——和 `mcp__figures__validate_figures`(校图表 spec)互补,这一步校"整页装配对不对"。
+
+- `failures` 非空就必须修,改好重新自检,**直到 `ok=true`**:`script_syntax_error`(内嵌 JS 语法错,如 figure-render.js 被改坏或 `window.__FIGURES__` 注入坏)、`figure_no_container`(某图无对应 `data-fig-id` 容器→空白)、`missing_render_call`/`renderer_not_embedded`(图根本不画)、`iframe_src_path`(external_html 用了 `src=本地路径` 而非 `srcdoc`→空白)。
+- `warnings` 为提示不阻断。
+"""
 
 [project.pptx]
 name = "pptx"
@@ -78,7 +88,8 @@ claude = "claude/conversation.md"
 skills = [
     "skills/workflow/pptx-generator",
 ]
-mcp_servers = []
+# pptx = 编译后的 .pptx 版式静态校验（compile 出 deck 后、收尾前自检，抓越界/文字重叠/占位符）。
+mcp_servers = ["pptx"]
 # 单次式 PPT 生成是高工具量串行工作流（逐页 Write + node compile），耗时可达
 # ~20 min。给它独立放宽两条默认上限，避免长任务被砍/截断（见 docs/06 §1.1 异步接入）：
 #   request_timeout_seconds：单 turn 墙钟超时（默认 1800s）→ 3600s
@@ -88,3 +99,22 @@ max_turns = 300
 # 放开输入上限（默认 4000 字符）→ 50000，让业务能传完整 markdown 大纲/要点；
 # 其它项目保持 4000（仅本项目放开）。绝对上限仍受模型层 50000 + body 1 MiB 兜底。
 topic_max_chars = 50000
+# 版式校验闭环：通过 extra_prompt 注入到运行环境（合并进项目 CLAUDE.md），
+# 不改 vendored 的 pptx-generator/SKILL.md。校验只标记观众看不见/读不了的硬伤
+# （元素大幅移出画布 / 文字框互相重叠 / 残留占位符），都能靠调坐标·尺寸·拆页·精简
+# 内容消除，因此 must-pass 循环可收敛；max_turns=300 兜底。
+extra_prompt = """
+## 出片前版式校验（必做）
+
+`node compile.js` 编译出 `output/presentation.pptx` 后、本轮收尾前，**必须**调用
+`mcp__pptx__validate_deck`（参数 `path` 缺省即该文件）做版式自检——这一步抓的是
+"打开才发现、生成时无人反馈"的版式硬伤。
+
+- 返回 `{ok, failures:[...], warnings:[...]}`。
+- **`failures` 非空就必须修**：定位对应 `slide-NN.js`、改好、重新 `node compile.js`、
+  再次校验，**直到 `ok=true` 才算完成本轮**。failures 都是观众看不见/读不了的内容：
+  `off_slide`（元素大幅移出画布）、`overlap_text`（两个文字框叠在一起）、
+  `placeholder`（残留 lorem/TODO/xxxx）。均可通过调整坐标/尺寸、拆页、精简内容消除。
+- **`warnings` 是提示、不阻断**（`overflow`：文字可能撑出文本框）——扫一眼按需处理即可，
+  不必为消除 warning 反复返工。
+"""
