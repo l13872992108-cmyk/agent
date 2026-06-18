@@ -54,16 +54,6 @@ csip:
         label: "完整母版报告（.md + .html）已用 Write 工具落盘到 `output/` —— **请重点确认：两份文件都真实存在（不是聊天里口述）、.html 双击能打开且图表都渲染了、全文说人话无技术术语**，再输入\"确认交付\"或指定要重做的 Step"
         kind: provide_info
   outputs:
-    - name: step1-anchors.csv
-      type: text/csv
-      required: true
-      stage: step1_commute
-      description: 锚点可达性表（每锚点 × 每模式时长 + 阈值档），Step 1 据 `mcp__amap__commute_reachability` 返回的分模式可达表写出。口径见 `references/amap-commute.md`
-    - name: step1-isochrone.geojson
-      type: application/geo+json
-      required: true
-      stage: step1_commute
-      description: 等时圈多边形（每模式每档一个闭合 polygon，由采样点耗时勾画），Step 1 产出
     - name: step1-isochrone.html
       type: text/html
       required: true
@@ -83,7 +73,7 @@ csip:
       type: text/html
       required: true
       stage: step7_decks
-      description: 母版报告的 HTML 版（人类阅读 / 客户审阅 / 单文件转发用，与 .md + figures.json 同源同内容）。Step 7 由模型据 `.md` 正文（markdown→HTML、mermaid→SVG）+ `figures.json`（按 figure id → 内嵌真实 ECharts 图表，含 caption 与小字脚注；`external_html`→iframe）合并渲染，附录 E 完整保留，**不跑渲染脚本**。该 HTML 自包含（CSS + JS 内嵌或 CDN，单文件可双击直接浏览器打开），与 .md + figures.json 内容**严格一致**，客户不需任何工具就能审阅
+      description: 母版报告的 HTML 版（人类阅读 / 客户审阅 / 单文件转发用，与 .md + figures.json 同源同内容）。Step 7 由模型据 `.md` 正文（markdown→HTML、mermaid→SVG）合并渲染；图表部分**由 canonical 渲染器 `references/figure-render.js` 原样内嵌后据 `figures.json` 渲染（`data-fig-id` 容器 + `renderAllFigures`），模型不逐图手写 ECharts**；`external_html`→iframe；附录 E 完整保留。**写 HTML 前必须先 `mcp__figures__validate_figures` 自检 figures.json 到 `ok=true`**（详见 `references/report-figure-spec.zh-CN.md`「报告 HTML 怎么渲染」）。该 HTML 自包含（CSS + JS 内嵌或 CDN，单文件可双击直接浏览器打开），与 .md + figures.json 内容**严格一致**，客户不需任何工具就能审阅
 ---
 
 # 单地块定位工作流
@@ -103,7 +93,7 @@ csip:
 - **A step's deliverables are FILES on disk, not chat prose. Write them to the `output/` directory before you present that step's gate.** Analysis shown only in the chat transcript is NOT a deliverable — the runtime registers resources by scanning `output/` after each turn, so anything you only narrated never reaches the user's results panel. Before emitting a `gate_stepN` marker, actually write that step's declared artifacts to `output/`. **平台对带 `stage` 标的声明产物做 per-gate 强制**：你在某步 gate 停下交还用户时，frontmatter `csip.outputs[]` 里标了该 stage 的 required 文件若没落盘，平台会把这步降级为 `blocked` 退回——**步骤完成 marker 过不去**，等于这步白做。所以「步骤完成」前务必把文件按**声明的确切文件名**写好：
   - `Step 1`（stage=step1_commute）必须写齐三件：`output/step1-anchors.csv`（锚点可达性表）+ `output/step1-isochrone.geojson`（等时圈多边形）+ `output/step1-isochrone.html`（自含 Leaflet 地图）。文件名照抄、别改名（改名平台认不出，按缺失处理）。
   - **`Step 6`（stage=step6_fit）MUST assemble and write `output/positioning-report.md`**（第 1-9 章 + 附录 A-D）following `references/report-skeleton.md`，写完在 disk 上核验存在再停 `gate_step6`；缺了就补写重核，别往下走。
-  - **`Step 7`（stage=step7_decks）extends `output/positioning-report.md` in place（补附录 E）and writes `output/positioning-report.html`**。Do not emit `status=completed` at `Step 7` unless 两份都在 disk 上。Note: "确认完成" is a client-side acknowledgement that archives the session — it does **not** trigger any report generation, so the report must already be on disk before you hand control back.
+  - **`Step 7`（stage=step7_decks）extends `output/positioning-report.md` in place（补附录 E）and writes `output/positioning-report.html`**。写 HTML 前**必须先 `mcp__figures__validate_figures`（传 figures.json 全量数组）自检到 `ok=true`**，再内嵌 canonical 渲染器出图（不手写 ECharts option，见 `references/report-figure-spec.zh-CN.md`）。Do not emit `status=completed` at `Step 7` unless 两份都在 disk 上。Note: "确认完成" is a client-side acknowledgement that archives the session — it does **not** trigger any report generation, so the report must already be on disk before you hand control back.
 - **每个 Step 结束、把控制权交回用户前，可见回复的最后必须有一段明确的「收尾 + 引导」。** 这是给**用户**看的自然语言，和末尾那行 `[STATE: ...]` marker 是两回事——marker 会被平台从可见正文里剥掉，用户根本看不到，所以只发 marker 的话用户**不知道这一步已经结束、也不知道下一步该说什么**（测试中反馈的正是这个问题）。这段收尾固定放在所有交付内容之后、`[STATE]` marker 之前，格式照抄：
 
   ```
@@ -136,7 +126,7 @@ csip:
   - **每个 Step 跑完，把本步按 `references/output-schema.md` 的完整产出用 Write 写入 `output/steps/stepN.md`**（`Step 0`→`step0.md` … `Step 6`→`step6.md`），含该步 9 小节 + 每张图的"人读三件套"（题注 + 数据表 + Mermaid/Unicode 预览 + 图号；figure-spec JSON 进 `output/figures.json`，见下条）。该文件经本步 gate 用户确认后即为定稿。
   - **用户中途反复修改 = 回到对应 Step 重跑、覆盖该步的 `output/steps/stepN.md`、重新过 gate 确认**，绝不在母版里手工补丁某一节。母版永远是「读各步成果文件再拼」、不是工作面；上游一改、重估下游依赖后只需重新组装，**不存在「来不及更新母版」的问题**。
   - **图表机器/人读分离（每步都适用）**：`output/steps/stepN.md` 里只放"人读三件套"（题注 + 数据表 + Mermaid/Unicode 预览 + caption + **图号**），**绝不内嵌 figure-spec JSON**；本步每张图的 figure-spec 对象**追加进 `output/figures.json` 并用 Write 落盘**（figures.json 是机读唯一图谱源、必需交付物）。`.md` 引用的每个 `fig-x-y` 必须在 figures.json 里存在。**只在 .md 画了表、没把 spec 落进 figures.json = 该图没完成**。详见 `references/report-figure-spec.zh-CN.md`。
-  - `Step 1` 等时圈：用 `mcp__amap__commute_reachability` 取分模式可达表后，模型把锚点 CSV / GeoJSON / 自含 Leaflet 地图 HTML 写到 `output/`；其地图交付物与"人读三件套"并入 `step1.md`，等时圈 `external_html` 规格进 `output/figures.json`。
+  - `Step 1` 等时圈：用 `mcp__amap__commute_reachability` 取分模式可达表 + 装配好的 `isochrones_geojson`，模型把锚点 CSV、**直接取 `isochrones_geojson` 写出的等时圈 GeoJSON**、自含 Leaflet 地图 HTML 写到 `output/`（**不自己拼多边形、不跑脚本**）；其地图交付物与"人读三件套"并入 `step1.md`，等时圈 `external_html` 规格进 `output/figures.json`。
   - `Step 6` 末：**用 Write 工具**把 `output/steps/step0.md`…`step6.md` 里已确认内容按 `references/report-skeleton.md` **确定性地读文件再组装**（不是凭记忆复述）成母版 MD，写入 `output/positioning-report.md`（含 1-9 章 + 附录 A-D，每章内嵌"人读三件套"，figure-spec 在 figures.json）；同时把各步图汇总 / 校验为最终全量 `output/figures.json`。中间件 `output/steps/*.md` 保留作附录 A 数据源 / 审计链。
   - `Step 7` 末：**用 Write 工具**先更新 `output/positioning-report.md`（追加附录 E），再由模型据母版 `.md` 全文 + `output/figures.json` 直接渲染（figure id→内嵌真实 ECharts、`external_html`→iframe）写出 `output/positioning-report.html`，**不跑渲染脚本**。最终交付 = `.md` + `figures.json` + `.html` 三件套。
   - 文件路径用相对路径 `output/...`，不写绝对路径或 `~/...`。
@@ -192,7 +182,7 @@ csip:
 
 ## 工具与产出
 
-- Step 1 通勤可达性 = 平台工具 `mcp__amap__commute_reachability`（单 origin 对一组锚点 + 采样点，返回分模式可达表）；模型据此把 GeoJSON / CSV / 自含 Leaflet 地图 HTML（高德栅格瓦片底图，前端零 key）写进 `output/`。口径与 HTML 骨架见 `references/amap-commute.md`。
+- Step 1 通勤可达性 = 平台工具 `mcp__amap__commute_reachability`（单 origin 对一组锚点 + 多环采样点，返回分模式可达表 + 平台侧装配好的 `isochrones_geojson`）；模型把可达表整理成 CSV、**`isochrones_geojson` 原样写成等时圈 GeoJSON**、再据此写自含 Leaflet 地图 HTML（高德栅格瓦片底图，前端零 key）进 `output/`，**几何已在平台算好，不自己拼、不跑脚本**。口径与 HTML 骨架见 `references/amap-commute.md`。
 - Step 2 POI 底表 = 平台工具 `mcp__amap__poi_search`（一次传候选板块全集，逐板块×类目高德 POI 检索，返回结构化 POI 底表 + 分板块类目计数）；模型据此刻画各板块配套与职业构成佐证，不再拿 Step 1 锚点充数。
 - `figures.json` 是必需交付物（机读唯一图谱源）：模型每步把图的 `figure-spec` 追加进 `output/figures.json` 并 Write 落盘；`.md` 只放人读三件套 + 图号、不内嵌 spec。
 - 报告 HTML（`positioning-report.html`）由模型据母版 `.md` 正文 + `output/figures.json` **直接渲染**为自含 ECharts HTML（mermaid→SVG、figure id→内嵌 ECharts、`external_html`→iframe），**不跑渲染脚本**。

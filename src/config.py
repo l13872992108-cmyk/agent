@@ -199,6 +199,12 @@ from mcp_servers.csip_state import (
 from mcp_servers.csip_state import (
     build_platform_server,
 )
+from mcp_servers.figures import (
+    TOOL_NAMES as _FIGURES_TOOL_NAMES,
+)
+from mcp_servers.figures import (
+    build_figures_server,
+)
 from mcp_servers.knowledge_qa import (
     TOOL_NAMES as _KB_TOOL_NAMES,
 )
@@ -803,6 +809,8 @@ def build_agent_options(
     knowledge_qa_enabled = knowledge_qa_server is not None
     amap_server = build_amap_server() if "amap" in enabled_mcps else None
     amap_enabled = amap_server is not None
+    figures_server = build_figures_server() if "figures" in enabled_mcps else None
+    figures_enabled = figures_server is not None
     # platform server is *always* mounted — it carries CSIP state reporting
     # (``mcp__platform__report_state``) which every CSIP skill needs. Gating
     # it per-project would mean every new project must remember to opt in,
@@ -835,6 +843,8 @@ def build_agent_options(
         allowed_tools.extend(_KB_TOOL_NAMES)
     if amap_enabled:
         allowed_tools.extend(_AMAP_TOOL_NAMES)
+    if figures_enabled:
+        allowed_tools.extend(_FIGURES_TOOL_NAMES)
     if extra_allowed_tools:
         allowed_tools.extend(extra_allowed_tools)
 
@@ -845,6 +855,8 @@ def build_agent_options(
         mcp_servers["knowledge_qa"] = knowledge_qa_server
     if amap_server:
         mcp_servers["amap"] = amap_server
+    if figures_server:
+        mcp_servers["figures"] = figures_server
     if extra_mcp_servers:
         mcp_servers.update(extra_mcp_servers)
 

@@ -65,7 +65,7 @@ pie showData
 ```
 
 - **落盘约定**：每个分析步骤产出图时，把本步的 figure-spec **追加进 `figures.json` 并用 Write 落盘**（与 `output/steps/stepN.md` 同步产出）。figures.json 是必需交付物，**只在 .md 里画了表、没把 spec 落进 figures.json = 该图没完成**。
-- 用途一：模型据 `figures.json` 把全部图直接渲染成自包含 HTML（ECharts CDN），是稳定的可视化交付基底（本 skill 不跑渲染脚本）。
+- 用途一：报告 HTML 用 **canonical 渲染器**（`references/figure-render.js`）把 `figures.json` 渲染成自包含 ECharts 图（详见下方「报告 HTML 怎么渲染」）。**模型不再逐图手写 ECharts option**——历史上手写映射出过严重 bug（雷达 `indicator` 放错位置 → ECharts 抛错、且无 try/catch 时第一个崩图把后面所有图一起带空白）。
 - 用途二：Step 7 单份 PPT 取图的唯一图源——每页用图直接引用 `figure id`，不临场造图。
 - 报告 `.html` = `.md` 正文（markdown→HTML、mermaid→SVG）+ figures.json（id→ECharts 真实图表）合并；id 是两边的接缝。
 
@@ -90,9 +90,21 @@ pie showData
 
 > 自检：如果一份报告里 `bar` 超过全部图的 ~30%，几乎可以肯定有"该用 heatmap/sankey/scatter/treemap/地图/表格的内容被错画成了条形"，回头改。
 
+## 报告 HTML 怎么渲染（**必须用 canonical 渲染器 + 渲染前先校验**）
+
+报告 HTML 的图表渲染**统一由 `references/figure-render.js` 这一个 canonical 渲染器负责**，模型只准备数据，不写一行 ECharts option：
+
+1. **写 `figures.json`**（声明式 figure-spec 数组，字段见下表）。
+2. **调 `mcp__figures__validate_figures`**（参数 `figures` = figures.json 全量数组）做 SSR 自检。**必须等到 `ok=true` 才能往下**；`failures[]` 里每个 `{id, type, stage, error}` 都要回去把对应 figure 改对（缺字段 / 数据下标越界 / 选错 type 都会在这里现形）。这一步顶替了"生成后人工打开浏览器看有没有崩图"。
+3. **写报告 HTML**：① `<head>` 引 ECharts CDN；② **原样内嵌 `references/figure-render.js`**（`<script>…</script>`，别改、别自己另写一套）；③ 把 figures.json 内容注入为 `<script>window.__FIGURES__ = <figures.json 数组>;</script>`；④ 每个图位放一个容器 `<div data-fig-id="fig-3-2" class="chart-box"></div>`（`data-fig-id` 与 figure 的 `id` 精确对应）；⑤ 末尾 `<script>FigureRender.renderAllFigures(window.__FIGURES__);</script>`。
+   - 渲染器**每图独立 try/catch**：万一某个图仍渲染失败，只该图位显示一行错误占位，**不会**再把整页其它图带崩。
+   - `external_html` 类型不走 ECharts，由渲染器跳过；它的地图由模型用 **`<iframe srcdoc="…完整 HTML 内联…">`** 真嵌入报告（**不是** `src=path`、**不是**占位文字，见下文「external_html 在报告 HTML 里必须真嵌入」）。
+
+> 铁律：**模型禁止逐图手写 `echarts.init` / `setOption` / option 构造代码**——历史 bug（雷达 `indicator` 挂错对象 → `Cannot read properties of undefined (reading 'push')`）就出在手写映射。所有 figure→option 映射只由 canonical 渲染器负责，并由 `validate_figures` 在交付前把关。
+
 ## 图表类型 → 渲染方式映射
 
-下游渲染统一走 **ECharts**（由模型从 figure-spec 直接生成 ECharts 配置），ECharts 原生支持下列全部类型；.md 预览块按下表选择：
+下游渲染统一走 **ECharts**，由 canonical 渲染器 `figure-render.js` 据 figure-spec 装配 option（模型不手写）；ECharts 原生支持下列全部类型；.md 预览块按下表选择：
 
 | 语义/图表 | `type` | .md 预览块 | figure-spec 数据字段（在 figures.json 里） |
 |---|---|---|---|
@@ -161,9 +173,29 @@ pie showData
 }
 ```
 
-- `path` 必填，相对路径（`output/...`），渲染索引页用 iframe 嵌入。
+- `path` 必填，相对路径（`output/...`），指向已写出的自包含 HTML（如等时圈地图）。
 - HTML 由 `mcp__amap__commute_reachability` 取数后模型写出，不走 echarts。
 - 自查时校验 `path` 字段；缺 path 视为不合格。
+
+### external_html 在报告 HTML 里**必须真嵌入，不许放占位文字**
+
+报告是**单文件自包含交付物**，客户什么都不懂、不会去"打开另一个文件再截图"。所以渲染报告 HTML 时，每个 `external_html` figure **必须把 `path` 指向的那份 HTML 的完整内容内联进一个隔离 iframe**：
+
+```html
+<figure>
+  <iframe srcdoc="<!doctype html>…（step1-isochrone.html 的完整内容，把 &quot; 等转义）…"
+          style="width:100%;height:520px;border:1px solid #eee;border-radius:6px"
+          loading="lazy"></iframe>
+  <figcaption>图3-1 等时通勤圈（30/45/60 分钟，自驾+公交）</figcaption>
+</figure>
+```
+
+铁律：
+- ✅ 用 **`<iframe srcdoc="…完整 HTML…">`** 把地图 HTML 内容**内联**进来——报告单文件双击即可看到地图，零依赖、零外部文件。
+- ❌ **绝不**写"请在浏览器打开 output/xxx.html 后截图嵌入"这类占位文字（客户做不到，等于没图）。
+- ❌ **绝不**用 `<iframe src="output/xxx.html">` 相对路径——报告作为单文件下载 / 经后端按 resource_id 提供时，该相对路径都解析不到，照样空白。
+- canonical 渲染器（`figure-render.js`）只管 echarts 图、对 `external_html` 返回 null **跳过**；iframe 的 `srcdoc` 内联由模型在写报告 HTML 时直接产出。
+- 截图入 PPT 是**下游 PPT agent**的事（附录 E 指引），与本报告 HTML 的自包含嵌入是两回事，别混。
 
 ## 数据层标记规范
 

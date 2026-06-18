@@ -9,11 +9,12 @@ RUN pip install --no-cache-dir uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --no-dev
 
-# Node dependency stage — install pptxgenjs with the official node toolchain.
-# Isolated here so the final image never needs npm or the Debian nodejs apt
-# tree (~370 micro-packages, slow + mirror-flaky). pptxgenjs is pure JS.
+# Node dependency stage — install pptxgenjs + echarts with the official node
+# toolchain. Isolated here so the final image never needs npm or the Debian
+# nodejs apt tree (~370 micro-packages, slow + mirror-flaky). Both are pure JS.
+# echarts powers the figures.validate_figures MCP tool's headless SSR render.
 FROM node:22-bookworm-slim AS nodedeps
-RUN npm install -g --prefix /opt/node pptxgenjs
+RUN npm install -g --prefix /opt/node pptxgenjs echarts@5.5.0
 
 FROM python:3.12-slim-bookworm
 
@@ -46,7 +47,16 @@ ENV NODE_PATH=/usr/local/lib/node_modules
 
 # Copy source code + skill assets
 COPY src/ ./src/
-COPY project_sources/ ./project_sources/
+# Only runtime-needed project assets: project config + CLAUDE template +
+# the runnable workflow skills. ``skills/_upstream`` (vendored snapshots)
+# and ``skills/_shared`` (canonical sync source) are dev/build-time only —
+# workflow skills carry their own copies of _shared assets (CI-validated by
+# test_skill_shared_assets.py), and nothing reads _upstream/_shared at
+# runtime. Excluding them keeps non-runnable skill material out of the
+# image so a misbehaving agent can't even read it off /app.
+COPY project_sources/metadata.toml ./project_sources/metadata.toml
+COPY project_sources/claude/ ./project_sources/claude/
+COPY project_sources/skills/workflow/ ./project_sources/skills/workflow/
 
 # uvicorn imports ``api.main`` but the package lives under /app/src — without
 # PYTHONPATH the import fails before app.py's own sys.path bootstrap can run.

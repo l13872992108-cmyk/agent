@@ -62,10 +62,11 @@ claude = "claude/conversation.md"
 # 房地产单地块定位套件（产品交付原始快照见 skills/_upstream/realestate/）：
 #   入口 CSIP 工作流 = single-site-positioning-workflow（手动逐 Step 工作流，8 个 provide_info 门）
 # 强制现场核验类事实走 online 搜索；Step 1 通勤圈走 amap（高德路径规划）；不依赖 knowledge_qa 知识库。
+# figures = 报告图表 SSR 校验（Step 7 写 figures.json 后、出 HTML 前自检，防图表崩）。
 skills = [
     "skills/workflow/single-site-positioning-workflow",
 ]
-mcp_servers = ["online", "amap"]
+mcp_servers = ["online", "amap", "figures"]
 extra_prompt = "本项目固定研究单一地块：其经纬度和地址在 Step 0 作为研究输入确定后即锁定，整个会话内不更换为其他地块；需要研究新地块时另开会话。"
 
 [project.pptx]
