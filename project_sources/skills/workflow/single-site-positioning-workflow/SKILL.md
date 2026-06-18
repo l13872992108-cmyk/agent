@@ -68,7 +68,7 @@ csip:
       type: text/html
       required: true
       stage: step7_decks
-      description: 母版报告的 HTML 版（人类阅读 / 客户审阅 / 单文件转发用，与 .md + figures.json 同源同内容）。Step 7 由模型据 `.md` 正文（markdown→HTML、mermaid→SVG）合并渲染；图表部分**由 canonical 渲染器 `references/figure-render.js` 原样内嵌后据 `figures.json` 渲染（`data-fig-id` 容器 + `renderAllFigures`），模型不逐图手写 ECharts**；`external_html`→iframe；附录 E 完整保留。**写 HTML 前必须先 `mcp__figures__validate_figures` 自检 figures.json 到 `ok=true`**（详见 `references/report-figure-spec.zh-CN.md`「报告 HTML 怎么渲染」）。**HTML 必须套用 canonical 导航壳**（顶部 sticky 导航栏 + 全章节/附录锚点 + 滚动高亮 + 进度条，PPT 汇报式一键跳章；骨架见 `references/report-figure-spec.zh-CN.md`「报告 HTML 必须带固定导航栏」，每章包成带稳定 id 的 `<section>`、不切幻灯片不删正文）。该 HTML 自包含（CSS + JS 内嵌或 CDN，单文件可双击直接浏览器打开），与 .md + figures.json 内容**严格一致**，客户不需任何工具就能审阅
+      description: 母版报告的 HTML 版（人类阅读 / 客户审阅 / 单文件转发用，与 .md + figures.json 同源同内容）。Step 7 由模型据 `.md` 正文（markdown→HTML、mermaid→SVG）合并渲染；图表部分**由 canonical 渲染器 `references/figure-render.js` 原样内嵌后据 `figures.json` 渲染（`data-fig-id` 容器 + `renderAllFigures`），模型不逐图手写 ECharts**；`external_html`→iframe；附录 E 完整保留。**写 HTML 前必须先 `mcp__figures__validate_figures` 自检 figures.json 到 `ok=true`**（详见 `references/report-figure-spec.zh-CN.md`「报告 HTML 怎么渲染」）。**HTML 必须套用 canonical 导航壳**（顶部 sticky 导航栏：最左品牌 logo「悦数洞察 YS Insight」+ 全章节/附录锚点 + 滚动高亮 + 进度条，PPT 汇报式一键跳章；骨架见 `references/report-figure-spec.zh-CN.md`「报告 HTML 必须带固定导航栏」，每章包成带稳定 id 的 `<section>`、不切幻灯片不删正文）。该 HTML 自包含（CSS + JS 内嵌或 CDN，单文件可双击直接浏览器打开），与 .md + figures.json 内容**严格一致**，客户不需任何工具就能审阅
 ---
 
 # 单地块定位工作流
