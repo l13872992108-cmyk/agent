@@ -78,8 +78,8 @@ def test_input_schema_requires_only_origin_and_anchors(amap_module):
     assert schema["type"] == "object"
     assert schema["required"] == ["origin", "anchors"]
     assert set(schema["properties"]) == {
-        "origin", "anchors", "thresholds_minutes",
-        "travel_modes", "sample_bearing_step", "sample_distance_km",
+        "origin", "anchors", "thresholds_minutes", "travel_modes",
+        "sample_bearing_step", "sample_distances_km", "sample_distance_km",
     }
 
 
@@ -115,6 +115,71 @@ def test_destination_point_projects_along_bearing(amap_module):
     p = amap_module._destination_point(116.0, 40.0, 10.0, 0.0)
     assert p["lat"] > 40.0
     assert abs(p["lng"] - 116.0) < 1e-3
+
+
+# --- isochrone polygon assembly (the geometry moved off the sandbox) --------
+
+def test_build_sample_points_multi_ring_carries_bearing_and_radius(amap_module):
+    pts = amap_module._build_sample_points(
+        {"lng": 116.0, "lat": 40.0}, bearing_step=90, distances_km=[4.0, 12.0]
+    )
+    # 4 bearings × 2 rings = 8 points, each tagged with its (bearing, radius).
+    assert len(pts) == 8
+    assert {p["bearing"] for p in pts} == {0, 90, 180, 270}
+    assert {p["radius_km"] for p in pts} == {4.0, 12.0}
+
+
+def test_interpolate_boundary_radius_between_rings(amap_module):
+    # 4 km @ 20 min, 12 km @ 40 min → 30 min boundary is halfway: 8 km.
+    samples = [
+        {"radius_km": 4.0, "duration_minutes": 20.0},
+        {"radius_km": 12.0, "duration_minutes": 40.0},
+    ]
+    r = amap_module._interpolate_boundary_radius(samples, 30.0)
+    assert abs(r - 8.0) < 1e-6
+
+
+def test_interpolate_boundary_radius_clamps_when_all_reachable(amap_module):
+    samples = [{"radius_km": 4.0, "duration_minutes": 10.0},
+               {"radius_km": 12.0, "duration_minutes": 25.0}]
+    # 60 min threshold exceeds the outermost ring's time → clamp to 12 km.
+    assert amap_module._interpolate_boundary_radius(samples, 60.0) == 12.0
+
+
+def test_build_isochrone_polygons_closed_ring_per_threshold(amap_module):
+    origin = {"lng": 116.0, "lat": 40.0}
+    # 4 bearings, each with two rings bracketing the 30-min boundary.
+    sample_results = {"driving": []}
+    for bearing in (0, 90, 180, 270):
+        sample_results["driving"] += [
+            {"bearing": bearing, "radius_km": 4.0, "duration_minutes": 20.0},
+            {"bearing": bearing, "radius_km": 12.0, "duration_minutes": 40.0},
+        ]
+    polys = amap_module._build_isochrone_polygons(sample_results, [30], origin)
+    ring = polys["driving"][30]
+    assert len(ring) == 5  # 4 bearings + closing point
+    assert ring[0] == ring[-1]  # closed
+
+
+def test_compute_reachability_emits_isochrone_geojson(amap_module, monkeypatch):
+    monkeypatch.setattr(amap_module, "_fetch_route", _make_fake_fetch())
+    monkeypatch.setattr(amap_module, "_resolve_citycode", _fake_resolve_citycode)
+    result = asyncio.run(
+        amap_module._compute_reachability(
+            origin={"name": "新都路地块", "lng": 116.3585, "lat": 40.0445},
+            thresholds=[30, 45, 60],
+            travel_modes=["driving"],
+            anchors=_ANCHORS,
+            bearing_step=90,
+            distances_km=[4.0, 8.0, 12.0],
+        )
+    )
+    gj = result["isochrones_geojson"]
+    assert gj["type"] == "FeatureCollection"
+    roles = [f["properties"]["role"] for f in gj["features"]]
+    assert "origin" in roles and "anchor" in roles and "isochrone" in roles
+    iso = [f for f in gj["features"] if f["properties"]["role"] == "isochrone"]
+    assert all(f["geometry"]["type"] == "Polygon" for f in iso)
 
 
 # --- full pipeline with the network boundary mocked -------------------------
@@ -156,7 +221,7 @@ def test_compute_reachability_bands_anchors_per_mode(amap_module, monkeypatch):
             travel_modes=["driving", "transit"],
             anchors=_ANCHORS,
             bearing_step=90,
-            distance_km=12.0,
+            distances_km=[12.0],
         )
     )
     assert result["anchor_results"]["driving"]["上地"]["band_minutes"] == 30
@@ -182,7 +247,7 @@ def test_compute_reachability_degrades_failed_lookup_to_error(amap_module, monke
             travel_modes=["driving"],
             anchors=_ANCHORS,
             bearing_step=120,
-            distance_km=12.0,
+            distances_km=[12.0],
         )
     )
     # 上地 still banded; 中关村 absent from results but recorded as an error.
@@ -226,7 +291,7 @@ def test_pipeline_sends_show_fields_and_transit_city(amap_module, monkeypatch):
     asyncio.run(amap_module._compute_reachability(
         origin={"lng": 116.0, "lat": 40.0}, thresholds=[30],
         travel_modes=["driving", "transit"], anchors=[{"name": "a", "lng": 116.1, "lat": 40.1}],
-        bearing_step=180, distance_km=5.0,
+        bearing_step=180, distances_km=[5.0],
     ))
     driving = [e for ep, e in calls if "transit" not in ep]
     transit = [e for ep, e in calls if "transit" in ep]
@@ -250,7 +315,7 @@ def test_transit_degrades_when_city_resolution_fails(amap_module, monkeypatch):
     res = asyncio.run(amap_module._compute_reachability(
         origin={"lng": 116.0, "lat": 40.0}, thresholds=[30],
         travel_modes=["driving", "transit"], anchors=[{"name": "a", "lng": 116.1, "lat": 40.1}],
-        bearing_step=180, distance_km=5.0,
+        bearing_step=180, distances_km=[5.0],
     ))
     assert res["anchor_results"]["driving"]["a"]["reachable"] is True
     assert res["summary"]["transit"]["total_anchor_count"] == 0

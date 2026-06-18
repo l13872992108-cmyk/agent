@@ -22,7 +22,7 @@ Step 1 需要做基于地图的等时通勤圈时，读本文件。
 - 不要假设存在直接的公开"等时圈 API"，除非运行时重新核实确认。
 - 推荐做法：
   - driving / transit 可达性由 `mcp__amap__commute_reachability` 一次性返回（高德 `transit` 已含地铁+公交，合并返回）
-  - 用 12 方向 × 多环采样点的行程时长（同一工具返回）勾画等时圈多边形
+  - **等时圈多边形也由同一工具直接装配好返回**（多环采样 + 逐方向阈值插值在平台侧完成），结果里带 `isochrones_geojson` 字段——模型**直接写出**，不要自己拼几何、更不要写脚本算
 
 ## 推荐流程
 
@@ -33,7 +33,7 @@ Step 1 需要做基于地图的等时通勤圈时，读本文件。
 5. 按阈值分档归组。
 6. 生成：
    - 可达性表（CSV）
-   - 等时圈多边形（GeoJSON，每个时间档一个 polygon）
+   - 等时圈多边形（GeoJSON）—— **直接取工具返回的 `isochrones_geojson` 写出**，每模式每档已是一个闭合 polygon
    - 自含 Leaflet 地图（HTML，高德栅格瓦片底图，前端零 key，可交互、可切换模式）
 
 ## 必需区分
@@ -59,13 +59,13 @@ Step 1 需要做基于地图的等时通勤圈时，读本文件。
 
 ## 用工具产出 Step 1 交付物
 
-`mcp__amap__commute_reachability` 返回锚点 + 采样点的分模式可达表（GCJ-02 坐标）。拿到表后由模型把三类交付物写进 `output/`：
+`mcp__amap__commute_reachability` 返回锚点 + 采样点的分模式可达表 **以及装配好的 `isochrones_geojson`**（GCJ-02 坐标）。模型把三类交付物写进 `output/`：
 
-- 锚点可达性表（CSV）—— 每锚点 × 每模式时长 + 阈值档
-- 等时圈多边形（GeoJSON，每模式每档一个闭合 polygon，由采样点耗时勾画）
-- 自含 **Leaflet** 地图（HTML，**高德栅格瓦片**底图，自驾 / 公交可切换、3 档颜色 legend），直接浏览器打开
+- 锚点可达性表（CSV）—— 每锚点 × 每模式时长 + 阈值档（由返回的 `anchor_results` 整理）
+- 等时圈多边形（GeoJSON）—— **把返回的 `isochrones_geojson` 原样写进 `output/step1-isochrone.geojson`**。它已是 FeatureCollection（origin + anchors 点 + 每模式每档一个闭合 Polygon）。**禁止**自己用采样点耗时重算多边形，**禁止**写 `python`/`node` 脚本拼几何——平台侧已经算好。
+- 自含 **Leaflet** 地图（HTML，**高德栅格瓦片**底图，自驾 / 公交可切换、3 档颜色 legend），直接浏览器打开；地图的 polygon 直接读上面那份 `isochrones_geojson`。
 
-> 工具在平台进程内读高德 key、出网走平台白名单；skill 自身不跑脚本、不碰 key。所有坐标须 GCJ-02（见上文坐标系一节）。
+> 工具在平台进程内读高德 key、出网走平台白名单；**等时圈几何也在平台侧装配**，skill 自身不跑脚本、不碰 key、不自己算多边形。所有坐标须 GCJ-02（见上文坐标系一节）。
 
 ### HTML 地图怎么写（**照抄下面骨架，别自己另起一套**）
 

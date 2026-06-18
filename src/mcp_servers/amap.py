@@ -70,20 +70,33 @@ _POI_AROUND_ENDPOINT = "https://restapi.amap.com/v5/place/around"
 # stalling the whole tool.
 _REQUEST_TIMEOUT_S = 15.0
 
+# Default multi-ring radial sampling distances (km). Multi-ring sampling is what
+# lets the tool interpolate, per bearing, the radius where travel time crosses
+# each threshold — i.e. assemble a real isochrone polygon — instead of leaving
+# that geometry to the model (which used to write + run a sandboxed Python
+# script for it). The skill's reference (``references/amap-commute.md``)
+# recommends exactly this set.
+_DEFAULT_SAMPLE_DISTANCES_KM: tuple[float, ...] = (4.0, 8.0, 12.0, 16.0, 20.0)
+
 _TOOL_DESCRIPTION = (
     "Measure commute-circle reachability for ONE origin location against "
     "a set of anchor nodes, using Amap driving/transit routing. Returns, per "
     "mode, each anchor's travel duration, the threshold band it falls in "
-    "(e.g. 30/45/60 min), and a reachability summary; radial sample points "
-    "around the origin are also measured to approximate the circle.\n"
+    "(e.g. 30/45/60 min), and a reachability summary. It also fans radial "
+    "sample points out at multiple ring distances and ASSEMBLES the isochrone "
+    "polygons for you: the result includes `isochrones_geojson` (a GeoJSON "
+    "FeatureCollection with one closed Polygon per mode × threshold, plus "
+    "origin/anchor points). Write that GeoJSON straight to your output — do "
+    "NOT re-derive the polygon geometry with a script.\n"
     "\n"
     "RULES (violating these wastes API calls and wall-clock):\n"
     "1. ONE origin per call. Pass ALL anchors for that origin in the same call "
     "— the tool batches them internally. Bad: one call per anchor. "
     "Good: one call with the full anchor list.\n"
-    "2. Each call fans out to (anchors + radial samples) × modes routing "
-    "requests and can take 10–60s. Keep the anchor list focused; raise "
-    "sample_bearing_step to cut sample requests.\n"
+    "2. Each call fans out to (anchors + bearings × sample rings) × modes "
+    "routing requests and can take 10–60s. Multi-ring sampling (the default, "
+    "needed for real isochrone polygons) costs more than single-ring — raise "
+    "sample_bearing_step or trim sample_distances_km to cut requests.\n"
     "3. Coordinates are lng,lat order (Amap GCJ-02). This measures the CURRENT "
     "network only — distinguish planned-network effects yourself."
 )
@@ -153,13 +166,30 @@ def _destination_point(
 
 
 def _build_sample_points(
-    origin: dict[str, Any], bearing_step: int, distance_km: float
+    origin: dict[str, Any], bearing_step: int, distances_km: list[float]
 ) -> list[dict[str, Any]]:
-    """Fan sample points out around the origin every ``bearing_step`` degrees."""
+    """Fan sample points out around the origin every ``bearing_step`` degrees,
+    at each radial distance in ``distances_km``.
+
+    Multi-ring (more than one distance) is what makes the per-bearing
+    threshold-radius interpolation possible — see ``_build_isochrone_polygons``.
+    Each point carries its ``bearing`` and ``radius_km`` so the duration
+    measured at it can be tied back to a (direction, radius) for that math.
+    """
     points = []
     for bearing in range(0, 360, max(1, bearing_step)):
-        target = _destination_point(origin["lng"], origin["lat"], distance_km, bearing)
-        points.append({"name": f"sample_{bearing:03d}", "bearing": bearing, **target})
+        for distance_km in distances_km:
+            target = _destination_point(
+                origin["lng"], origin["lat"], distance_km, bearing
+            )
+            points.append(
+                {
+                    "name": f"sample_b{bearing:03d}_r{distance_km:g}",
+                    "bearing": bearing,
+                    "radius_km": distance_km,
+                    **target,
+                }
+            )
     return points
 
 
@@ -170,6 +200,146 @@ def _band_minutes(duration_seconds: int, thresholds: list[int]) -> int | None:
         if minutes <= threshold:
             return threshold
     return None
+
+
+def _interpolate_boundary_radius(
+    samples: list[dict[str, Any]], threshold_minutes: float
+) -> float | None:
+    """For samples on ONE bearing (each with ``radius_km`` + ``duration_minutes``),
+    find the radius at which travel time equals ``threshold_minutes`` by linear
+    interpolation. ``None`` when there is no usable data.
+
+    Ported from the bundled ``scripts/build_isochrones.py`` (the script this MCP
+    replaced); keeping the math identical means the tool-assembled polygon
+    matches what the skill's reference flow produced.
+    """
+    usable = [
+        s
+        for s in samples
+        if s.get("radius_km") is not None and s.get("duration_minutes") is not None
+    ]
+    if not usable:
+        return None
+    ordered = sorted(usable, key=lambda s: s["radius_km"])
+    # Threshold tighter than the innermost ring: scale the nearest radius down
+    # proportionally (linear time↔distance near the origin).
+    if ordered[0]["duration_minutes"] > threshold_minutes:
+        nearest = ordered[0]
+        if nearest["duration_minutes"] <= 0:
+            return nearest["radius_km"]
+        return nearest["radius_km"] * threshold_minutes / nearest["duration_minutes"]
+    # Reachable even at the outermost ring: clamp to that radius.
+    if ordered[-1]["duration_minutes"] <= threshold_minutes:
+        return ordered[-1]["radius_km"]
+    # Threshold falls between two measured rings: interpolate.
+    for i in range(1, len(ordered)):
+        prev_s, curr_s = ordered[i - 1], ordered[i]
+        if (
+            curr_s["duration_minutes"]
+            >= threshold_minutes
+            >= prev_s["duration_minutes"]
+        ):
+            t_prev, t_curr = prev_s["duration_minutes"], curr_s["duration_minutes"]
+            r_prev, r_curr = prev_s["radius_km"], curr_s["radius_km"]
+            if t_curr == t_prev:
+                return r_prev
+            ratio = (threshold_minutes - t_prev) / (t_curr - t_prev)
+            return r_prev + (r_curr - r_prev) * ratio
+    return None
+
+
+def _build_isochrone_polygons(
+    sample_results: dict[str, list[dict[str, Any]]],
+    thresholds: list[int],
+    origin: dict[str, Any],
+) -> dict[str, dict[int, list[list[float]]]]:
+    """Assemble closed isochrone rings per mode × threshold.
+
+    Returns ``{mode: {threshold_min: [[lng, lat], ...closed ring]}}``. For each
+    bearing the threshold radius is interpolated from that bearing's samples,
+    then projected back to a coordinate; the per-bearing points form the ring.
+    A ring needs ≥3 points to be a polygon (single-ring / sparse-bearing calls
+    may yield none — that's fine, the caller just emits no isochrone feature).
+    """
+    polygons: dict[str, dict[int, list[list[float]]]] = {}
+    for mode, samples in sample_results.items():
+        by_bearing: dict[int, list[dict[str, Any]]] = {}
+        for s in samples:
+            bearing = s.get("bearing")
+            if bearing is None:
+                continue
+            by_bearing.setdefault(int(bearing), []).append(s)
+        if not by_bearing:
+            continue
+        mode_polys: dict[int, list[list[float]]] = {}
+        for threshold in sorted(thresholds):
+            ring: list[list[float]] = []
+            for bearing in sorted(by_bearing.keys()):
+                r = _interpolate_boundary_radius(by_bearing[bearing], threshold)
+                if r is None or r <= 0:
+                    continue
+                pt = _destination_point(origin["lng"], origin["lat"], r, bearing)
+                ring.append([pt["lng"], pt["lat"]])
+            if len(ring) >= 3:
+                ring.append(ring[0])  # close
+                mode_polys[threshold] = ring
+        if mode_polys:
+            polygons[mode] = mode_polys
+    return polygons
+
+
+def _build_isochrone_geojson(
+    origin: dict[str, Any],
+    polygons: dict[str, dict[int, list[list[float]]]],
+    anchors: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Wrap the assembled polygons + origin/anchor points into a GeoJSON
+    FeatureCollection the skill can write straight to ``output/``."""
+    features: list[dict[str, Any]] = [
+        {
+            "type": "Feature",
+            "geometry": {
+                "type": "Point",
+                "coordinates": [origin["lng"], origin["lat"]],
+            },
+            "properties": {"role": "origin", "name": origin.get("name", "origin")},
+        }
+    ]
+    for anchor in anchors:
+        if "lng" not in anchor or "lat" not in anchor:
+            continue
+        features.append(
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [anchor["lng"], anchor["lat"]],
+                },
+                "properties": {
+                    "role": "anchor",
+                    "name": anchor.get("name", ""),
+                    "sector": anchor.get("sector", ""),
+                },
+            }
+        )
+    for mode, mode_polys in polygons.items():
+        # Larger bands first so smaller (tighter) bands paint on top.
+        for threshold in sorted(mode_polys.keys(), reverse=True):
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [mode_polys[threshold]],
+                    },
+                    "properties": {
+                        "role": "isochrone",
+                        "mode": mode,
+                        "threshold_minutes": threshold,
+                    },
+                }
+            )
+    return {"type": "FeatureCollection", "features": features}
 
 
 def _extract_route_metrics(mode: str, payload: dict[str, Any]) -> tuple[int, int]:
@@ -255,10 +425,11 @@ async def _compute_reachability(
     travel_modes: list[str],
     anchors: list[dict[str, Any]],
     bearing_step: int,
-    distance_km: float,
+    distances_km: list[float],
 ) -> dict[str, Any]:
-    """Run the full thick pipeline: sample → route every target → band → summarize."""
-    sample_points = _build_sample_points(origin, bearing_step, distance_km)
+    """Run the full thick pipeline: sample → route every target → band →
+    summarize → assemble isochrone polygons."""
+    sample_points = _build_sample_points(origin, bearing_step, distances_km)
     targets = [{**a, "target_type": "anchor"} for a in anchors] + [
         {**p, "target_type": "sample"} for p in sample_points
     ]
@@ -336,6 +507,10 @@ async def _compute_reachability(
                 if target["target_type"] == "anchor":
                     anchor_results[mode][target["name"]] = record
                 else:
+                    # Samples carry their (bearing, radius) so the polygon
+                    # builder can interpolate the threshold boundary per bearing.
+                    record["bearing"] = target.get("bearing")
+                    record["radius_km"] = target.get("radius_km")
                     sample_results[mode].append(record)
 
     summary = {}
@@ -348,6 +523,8 @@ async def _compute_reachability(
             "total_anchor_count": len(anchors_for_mode),
         }
 
+    polygons = _build_isochrone_polygons(sample_results, thresholds, origin)
+
     return {
         "origin": origin,
         "thresholds_minutes": thresholds,
@@ -356,6 +533,7 @@ async def _compute_reachability(
         "sample_results": sample_results,
         "summary": summary,
         "errors": errors,
+        "isochrones_geojson": _build_isochrone_geojson(origin, polygons, anchors),
     }
 
 
@@ -509,9 +687,14 @@ async def _collect_pois(
                 "type": "integer",
                 "description": "Degrees between radial sample bearings (higher = fewer samples). Default 30.",
             },
+            "sample_distances_km": {
+                "type": "array",
+                "items": {"type": "number"},
+                "description": "Multi-ring radial sampling distances in km, e.g. [4,8,12,16,20]. This is what enables real isochrone polygons (interpolated boundary per bearing). Default [4,8,12,16,20]. More rings = finer polygon but more API calls.",
+            },
             "sample_distance_km": {
                 "type": "number",
-                "description": "Radial sampling distance in km. Default 12.",
+                "description": "Single-ring sampling distance in km (back-compat / coarse). Ignored when sample_distances_km is set; produces no real polygon on its own.",
             },
         },
         "required": ["origin", "anchors"],
@@ -540,10 +723,21 @@ async def commute_reachability(args: dict[str, Any]) -> dict[str, Any]:
     thresholds = args.get("thresholds_minutes") or [30, 45, 60]
     travel_modes = args.get("travel_modes") or ["driving", "transit"]
     bearing_step = int(args.get("sample_bearing_step") or 30)
-    distance_km = float(args.get("sample_distance_km") or 12.0)
+
+    # Multi-ring (default) → real isochrone polygons. Explicit
+    # sample_distances_km wins; a lone sample_distance_km stays single-ring for
+    # back-compat; otherwise the multi-ring default produces polygons so the
+    # model never has to script the geometry itself.
+    raw_distances = args.get("sample_distances_km")
+    if raw_distances:
+        distances_km = sorted(float(x) for x in raw_distances)
+    elif args.get("sample_distance_km") is not None:
+        distances_km = [float(args["sample_distance_km"])]
+    else:
+        distances_km = list(_DEFAULT_SAMPLE_DISTANCES_KM)
 
     result = await _compute_reachability(
-        origin, thresholds, travel_modes, anchors, bearing_step, distance_km
+        origin, thresholds, travel_modes, anchors, bearing_step, distances_km
     )
     logger.info(
         "[amap-commute] anchors=%d modes=%s errors=%d",
