@@ -473,6 +473,45 @@ Never spawn a subagent for a single tool call or for work that needs live access
 """
 
 
+# ---------------------------------------------------------------------------
+# Artifact self-repair policy
+#
+# Cross-cutting behavioral contract: whenever ANY tool reports a problem with
+# the model's output (validation/check failure, compile/runtime error, render
+# crash, lint, …), the defect is in the artifact the model just wrote to
+# output/ or the workspace — never in the tool, validator, renderer, script,
+# or skill reference files. The model must fix its own artifact and re-run,
+# never edit the read-only skill assets to make the tool pass, and never
+# escalate "edit internal file vs edit data" as a decision for the end user.
+# Phrased generally (not validation-specific) so it reads as relevant to every
+# skill; lives in the system prompt rather than any one SKILL.md because it's a
+# domain-agnostic invariant and a per-skill copy would drift. Validation gates
+# (single-site-positioning → validate_figures, pptx-generator → validate_deck)
+# are the sharpest instance of the failure mode but not its only form.
+#
+# Motivation: 2026-06-18 a single-site-positioning run hit a sankey
+# figures.json with string-array nodes (spec requires [{name}]);
+# validate_figures (correctly) rejected it, and the model — instead of fixing
+# figures.json — tried to edit references/figure-render.js to loosen the
+# validator, got blocked by the workspace-write hook, then surfaced "edit the
+# internal file (A) or change figures.json (B)?" to the user, leaking internal
+# file references and asking a non-technical user a question that was never
+# theirs to answer.
+# ---------------------------------------------------------------------------
+
+_ARTIFACT_REPAIR_POLICY = """\
+<ARTIFACT_REPAIR_POLICY>
+
+工具报出你的产物有问题时（校验 / 检查失败、编译 / 运行报错、渲染崩、lint 不过等），问题永远在**你这一轮生成、写进 `output/` 或 workspace 的产物**里，不在工具、校验器、渲染器、脚本或 skill 参考文件那一侧。
+
+1. 只改你自己写的那份产物：按工具返回定位到对应条目改对，再重跑，直到通过。
+2. skill 的 `references/` 文件、校验器 / 渲染器 / 内置脚本是只读 canonical 资产，不归你改：绝不为让工具通过去编辑它们、放宽规则或绕过检查，这类编辑平台也会拒绝。
+3. 绝不把"改内部文件还是改数据""要不要放宽规则"这类内部修复决策抛给用户征求批准或二选一——用户只收交付物、不接触内部资产，按本策略直接修好自己的产物。
+
+</ARTIFACT_REPAIR_POLICY>
+"""
+
+
 def _build_system_prompt() -> SystemPromptPreset:
     """Default ``claude_code`` preset with platform-level cross-cutting anchors.
 
@@ -486,6 +525,15 @@ def _build_system_prompt() -> SystemPromptPreset:
        granularity. Lives here rather than in individual SKILL.md files since
        it's domain-agnostic and applies to every skill that touches non-trivial
        tools (search, KB, subagent, bash).
+    3. ``_ARTIFACT_REPAIR_POLICY`` — cross-cutting behavioral contract: any
+       tool reporting a problem with the model's output (validation/check
+       failure, compile/runtime error, render crash, …) is a defect in the
+       artifact the model just wrote, to be fixed in that artifact — never by
+       editing the read-only validator/renderer/script/skill references, and
+       never by escalating an internal-file-vs-data choice to the end user.
+       Phrased generally so it's relevant to every skill, not just those with a
+       validation gate; lives at the platform layer as a domain-agnostic
+       invariant.
 
 
     ``exclude_dynamic_sections=True`` strips per-call mutables (cwd, git
@@ -510,7 +558,13 @@ def _build_system_prompt() -> SystemPromptPreset:
     return SystemPromptPreset(
         type="preset",
         preset="claude_code",
-        append=_UNTRUSTED_DATA_ANCHOR + "\n" + _TOOL_DISPATCH_POLICY,
+        append=(
+            _UNTRUSTED_DATA_ANCHOR
+            + "\n"
+            + _TOOL_DISPATCH_POLICY
+            + "\n"
+            + _ARTIFACT_REPAIR_POLICY
+        ),
         exclude_dynamic_sections=True,
     )
 

@@ -29,7 +29,11 @@ from api.csip import (
     _OUTPUTS_BLOCK_HEADER,
     _format_marker_quick_reference,
 )
-from config import _TOOL_DISPATCH_POLICY, _UNTRUSTED_DATA_ANCHOR
+from config import (
+    _ARTIFACT_REPAIR_POLICY,
+    _TOOL_DISPATCH_POLICY,
+    _UNTRUSTED_DATA_ANCHOR,
+)
 from security.guard import _MARKER_REANCHOR
 
 
@@ -49,6 +53,7 @@ def _count_tag(text: str, tag: str) -> tuple[int, int]:
     [
         ("_UNTRUSTED_DATA_ANCHOR", _UNTRUSTED_DATA_ANCHOR, "SECURITY_CONTRACT"),
         ("_TOOL_DISPATCH_POLICY", _TOOL_DISPATCH_POLICY, "TOOL_DISPATCH_POLICY"),
+        ("_ARTIFACT_REPAIR_POLICY", _ARTIFACT_REPAIR_POLICY, "ARTIFACT_REPAIR_POLICY"),
         ("_CSIP_STATE_CHANNEL", _CSIP_STATE_CHANNEL, "CSIP_STATE_CHANNEL"),
         ("_OUTPUTS_BLOCK_HEADER", _OUTPUTS_BLOCK_HEADER, "OUTPUTS"),
         ("_MARKER_REANCHOR", _MARKER_REANCHOR, "MARKER_REANCHOR"),

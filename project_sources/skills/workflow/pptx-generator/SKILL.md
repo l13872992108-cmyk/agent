@@ -128,6 +128,9 @@ workspace/
 ```
 
 ### Step 7: 自查（非渲染）
+- 运行 `mcp__pptx__validate_deck` 自检版式（零数据系列图表、文字遮挡等），**等到通过为止**。
+  - **`failures[]` 永远是你写的 slide JS / compile.js 自身问题——只改你写进 workspace 的那些文件**（如 SCATTER 把 Y 塞进 `sizes` → 按 `references/pptxgenjs.md` 改成 X/Y 双 series），改对再重跑直到通过。
+  - **校验器和 skill 的 `references/` 文件是只读 canonical 资产，绝不为让校验通过去编辑它们、放宽规则或绕过校验**；也绝不把"改内部文件还是改数据"这类内部修复决策抛给用户——按规范把自己的 slide 改对即可。
 - 每页 slide JS 都被 compile.js require 且 createSlide 被调用。
 - 大纲覆盖用户主题要点，无占位符文字（grep xxxx/lorem/TODO）。
 - 主题 theme 只用 primary/secondary/accent/light/bg 五个 key。

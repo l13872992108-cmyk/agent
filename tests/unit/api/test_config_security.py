@@ -410,6 +410,12 @@ def test_system_prompt_appends_untrusted_data_anchor(force_offline):
     assert "Hello! I'm Claude" in appended
     assert "How can I help you today?" in appended
     assert "Anthropic" in appended
+    # Artifact self-repair contract: a validation/check failure is the
+    # model's own artifact to fix, never the validator/skill internals, and
+    # never an internal-file-vs-data decision escalated to the user. Pin the
+    # section tag so the third append isn't silently dropped.
+    assert "<ARTIFACT_REPAIR_POLICY>" in appended
+    assert "</ARTIFACT_REPAIR_POLICY>" in appended
 
 
 def test_system_prompt_excludes_dynamic_sections_for_caching(force_offline):

@@ -96,6 +96,8 @@ pie showData
 
 1. **写 `figures.json`**（声明式 figure-spec 数组，字段见下表）。
 2. **调 `mcp__figures__validate_figures`**（参数 `figures` = figures.json 全量数组）做 SSR 自检。**必须等到 `ok=true` 才能往下**；`failures[]` 里每个 `{id, type, stage, error}` 都要回去把对应 figure 改对（缺字段 / 数据下标越界 / 选错 type 都会在这里现形）。这一步顶替了"生成后人工打开浏览器看有没有崩图"。
+   - **`failures[]` 永远是 figures.json 自身的形状问题——只改 `output/figures.json`**。例如 sankey 报 "references a node not in nodes[]"，是因为 `nodes` 写成了纯字符串数组或 link 用了数字下标：照本文「figure-spec 对象形状」把 `nodes` 改成 `[{"name":"X"}]`、`links.source/target` 用节点 `name`，绝不是校验器太严。
+   - **`figure-render.js`（渲染器）和 `validate_figures`（校验器）是只读 canonical 资产，绝不为让校验通过去编辑它们、放宽规则或绕过校验**；这类编辑也会被平台拒绝。也绝不把"改渲染器还是改数据"这类内部修复决策抛给用户——按 spec 把 figures.json 改对再重校即可。
 3. **写报告 HTML**：① `<head>` 引 ECharts CDN；② **原样内嵌 `references/figure-render.js`**（`<script>…</script>`，别改、别自己另写一套）；③ 把 figures.json 内容注入为 `<script>window.__FIGURES__ = <figures.json 数组>;</script>`；④ 每个图位放一个容器 `<div data-fig-id="fig-3-2" class="chart-box"></div>`（`data-fig-id` 与 figure 的 `id` 精确对应）；⑤ 末尾 `<script>FigureRender.renderAllFigures(window.__FIGURES__);</script>`。
    - 渲染器**每图独立 try/catch**：万一某个图仍渲染失败，只该图位显示一行错误占位，**不会**再把整页其它图带崩。
    - `external_html` 类型不走 ECharts，由渲染器跳过；它的地图由模型用 **`<iframe srcdoc="…完整 HTML 内联…">`** 真嵌入报告（**不是** `src=path`、**不是**占位文字，见下文「external_html 在报告 HTML 里必须真嵌入」）。
