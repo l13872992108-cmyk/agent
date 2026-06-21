@@ -355,6 +355,19 @@ def build_and_log_snapshot(
         | set(_search_done)
     )
     for skill in sorted(skills):
+        # cli 是常驻 warm pool 的 client 计数(idle 也 >0),不算流量。
+        # 真实流量全为 0 时跳过该行——一个空闲 pool 不该每窗口刷屏。
+        traffic = (
+            turns_by.get(skill, 0)
+            + streams_by.get(skill, 0)
+            + _kb_current.get(skill, 0)
+            + _search_current.get(skill, 0)
+            + _req_done.get(skill, 0)
+            + _kb_done.get(skill, 0)
+            + _search_done.get(skill, 0)
+        )
+        if traffic == 0:
+            continue
         logger.info(
             "[load-snapshot-skill] skill=%s turns=%d streams=%d cli=%d kb=%d search=%d "
             "req_done=%d kb_done=%d search_done=%d",

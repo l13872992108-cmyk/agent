@@ -130,7 +130,7 @@ def pull_skills() -> dict[str, str]:
     """
     hub = _hub_url()
     if not hub:
-        log.info("[skill-hub-pull] SKILL_HUB_URL not set, skipping pull")
+        # 未配置 = 功能未开启,静默跳过(不打日志制造噪音)
         return {}
 
     channel = _hub_channel()

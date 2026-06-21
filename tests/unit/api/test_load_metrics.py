@@ -24,7 +24,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-import _load_metrics  # noqa: E402
+import _load_metrics
 
 
 class _CapturingLogger:
@@ -184,9 +184,8 @@ def test_kb_done_counted_on_exit():
 # ---------------------------------------------------------------------------
 
 def test_kb_scope_decrements_on_exception():
-    with pytest.raises(RuntimeError):
-        with _load_metrics.kb_scope("a"):
-            raise RuntimeError("boom")
+    with pytest.raises(RuntimeError), _load_metrics.kb_scope("a"):
+        raise RuntimeError("boom")
     log = _CapturingLogger()
     _snapshot(log)
     line = log._grep("[load-snapshot] ")[0]
@@ -229,7 +228,15 @@ def test_no_per_skill_line_when_idle():
 
 def test_unbound_session_tallies_as_unknown():
     log = _CapturingLogger()
-    _snapshot(log, pool_sessions=["ghost"])
+    _snapshot(log, pool_sessions=["ghost"], turn_sessions=["ghost"])
     line = log._grep(f"skill={_load_metrics.UNKNOWN_SKILL} ")
     assert len(line) == 1
-    assert "cli=1" in line[0]
+    assert "turns=1 streams=0 cli=1" in line[0]
+
+
+def test_no_per_skill_line_when_only_idle_pool():
+    # 一个只在 warm pool 里挂着、零流量的 skill 不该刷屏(cli>0 不算流量)。
+    log = _CapturingLogger()
+    _snapshot(log, pool_sessions=["ghost"])
+    assert log._grep("[load-snapshot-skill]") == []
+    assert len(log._grep("[load-snapshot] ")) == 1
