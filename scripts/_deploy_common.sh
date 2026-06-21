@@ -240,6 +240,12 @@ dc_run_app() {
   # API_AUTH_TOKENS_FILE=/app/tokens.toml resolves. Absent → no-op.
   TOKENS_MOUNT=()
   [ -f "$REMOTE_DIR/tokens.toml" ] && TOKENS_MOUNT+=(-v "$REMOTE_DIR/tokens.toml:/app/tokens.toml:ro,Z")
+  # Gateway token registry (independent of API tokens — least privilege): mount
+  # gateway-tokens.toml when present so a .env GATEWAY_AUTH_TOKENS_FILE=
+  # /app/gateway-tokens.toml resolves. Absent → no-op. NOTE: whenever .env sets
+  # GATEWAY_AUTH_TOKENS_FILE this file MUST be present, else load_gateway_tokens
+  # raises TokenConfigError at boot (fail-loud) and the app won't start.
+  [ -f "$REMOTE_DIR/gateway-tokens.toml" ] && TOKENS_MOUNT+=(-v "$REMOTE_DIR/gateway-tokens.toml:/app/gateway-tokens.toml:ro,Z")
 
   podman run -d \
     --name "$CONTAINER_NAME" \

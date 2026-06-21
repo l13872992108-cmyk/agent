@@ -577,6 +577,8 @@ gateway **只有挂载这一种形态**(dev 与生产都复用平台端口)—�
 
 两个 token env 均未设置时 gateway 以**开放模式**（无鉴权）启动，仅本地 dev。**`/mcp` 绕过平台 API token gate(独立 gateway token 最小权限),所以生产必须设 gateway token**——`STRICT_PRODUCTION_CHECK=1` 时未设即启动报错。
 
+**多作者(file 模式)**：在 `$REMOTE_DIR/gateway-tokens.toml` 放与 `tokens.toml` 同格式的文件(`[default]` / `[clients.*]`,每条 `name`+`token`),`.env` 设 `GATEWAY_AUTH_TOKENS_FILE=/app/gateway-tokens.toml`。`_deploy_common.sh` 检测到该文件即挂载到 `/app/gateway-tokens.toml`。⚠️ **设了 `GATEWAY_AUTH_TOKENS_FILE` 就必须保证该文件存在并被挂载**,否则 `load_gateway_tokens` 启动期 `TokenConfigError` fail-loud、容器起不来。**与 API tokens.toml 用不同文件**(同一文件会让平台 token 也能打 /mcp,破坏最小权限)。
+
 ### 7.2 出口（egress）
 
 Gateway 出站流量与平台 app 容器完全相同：**受同一套 L3 出口防火墙约束，通过 squid 走 `public_whitelist`**。下列上游域名已在 §1.1 表格登记；gateway 复用这些条目，无需额外加白名单：
