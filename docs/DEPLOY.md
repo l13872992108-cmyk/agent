@@ -595,6 +595,28 @@ Gateway 出站流量与平台 app 容器完全相同：**受同一套 L3 出口�
 
 `/mcp` 复用平台对外端口，可像平台 API 一样对公网暴露——保护靠 **gateway token 鉴权**（独立 token 集，最小权限），不依赖内网隔离。token 必须设（见 §7.1），否则 `/mcp` 裸奔（STRICT 检查会拦）。`/mcp` 已豁免平台全局并发 cap，作者的长连接不会 429 掉 `/api/v1`。dev 与生产同一形态,无独立端口。
 
+**nginx 反代（生产实配，迁机/重建必带）**：本部署平台经 nginx 挂在 `datavibe.aquria.cn` 的 `/agent-platform/` 前缀下（`proxy_pass http://127.0.0.1:8000/;` 尾斜杠剥前缀）。`/mcp` 是 streamable-http（SSE + KB 单次可达 600s），通用 `/agent-platform/`（默认缓冲 + `proxy_read_timeout 60s`）会**掐断 KB 长查询**，故**必须**为 `/mcp` 单加一条更具体的 location（最长前缀优先命中）：
+
+```nginx
+# 放进 server { listen 443 ... server_name datavibe.aquria.cn; } 块内
+location /agent-platform/mcp/ {
+    proxy_pass http://127.0.0.1:8000/mcp/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Authorization $http_authorization;   # gateway token 透传
+    proxy_buffering off;                                   # SSE 不缓冲
+    proxy_cache off;
+    chunked_transfer_encoding on;
+    proxy_connect_timeout 60s;
+    proxy_send_timeout 600s;
+    proxy_read_timeout 600s;                               # 容 KB 长查询
+}
+```
+改后 `sudo nginx -t` 通过再 `sudo systemctl reload nginx`；验证 `curl -H "Authorization: Bearer <gw-token>" https://datavibe.aquria.cn/agent-platform/mcp/catalog` 返回四件套，且 `/fe/` `/be/` 等原站点不受影响。作者侧 `GATEWAY_URL=https://datavibe.aquria.cn/agent-platform/mcp`。
+
 ### 7.4 范围：gateway 四件套 + 本地 studio
 
 gateway 托管四个需要服务端密钥/后端的 server：`online`/`amap`/`knowledge_qa`/`figures`。`html`/`pptx` 校验器无 secret、纯本地计算，已下放作者侧本地 studio（`packages/skill-report-validators`，作者机器上经 stdio 运行，按本地路径校验）——**不经 gateway，无新增 egress**。作者接入见 [`docs/07`](07.mcp-gateway-authoring-guide.md) §6。
