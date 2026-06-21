@@ -25,6 +25,7 @@ def amap_module(monkeypatch):
     server instance (the module disables itself when the env is unset)."""
     monkeypatch.setenv("AMAP_WEBSERVICE_KEY", "fake-key-not-used")
     import importlib
+
     import mcp_servers.amap as mod
     importlib.reload(mod)
     yield mod
@@ -86,6 +87,7 @@ def test_input_schema_requires_only_origin_and_anchors(amap_module):
 def test_build_server_returns_none_without_key(monkeypatch):
     monkeypatch.delenv("AMAP_WEBSERVICE_KEY", raising=False)
     import importlib
+
     import mcp_servers.amap as mod
     importlib.reload(mod)
     try:
@@ -197,7 +199,7 @@ _TRANSIT = {"116.3201,40.0418": 1860, "116.316,39.9834": 3120}
 def _make_fake_fetch():
     # v5 shape: duration lives under ``cost`` (only returned with
     # show_fields=cost), distance stays top-level. See _extract_route_metrics.
-    async def fake(client, endpoint, origin, destination, extra=None):  # noqa: ANN001
+    async def fake(client, endpoint, origin, destination, extra=None):
         is_transit = "transit" in endpoint
         table = _TRANSIT if is_transit else _DRIVING
         duration = table.get(destination, 1000)  # samples → 1000s (~17 min)
@@ -206,7 +208,7 @@ def _make_fake_fetch():
     return fake
 
 
-async def _fake_resolve_citycode(client, lng, lat):  # noqa: ANN001
+async def _fake_resolve_citycode(client, lng, lat):
     """Stub the regeo boundary so transit tests stay offline + deterministic."""
     return "010"
 
@@ -234,7 +236,7 @@ def test_compute_reachability_bands_anchors_per_mode(amap_module, monkeypatch):
 def test_compute_reachability_degrades_failed_lookup_to_error(amap_module, monkeypatch):
     import httpx
 
-    async def flaky(client, endpoint, origin, destination, extra=None):  # noqa: ANN001
+    async def flaky(client, endpoint, origin, destination, extra=None):
         if destination == "116.316,39.9834":  # 中关村 fails
             raise httpx.ConnectError("boom")
         return {"route": {"paths": [{"cost": {"duration": "1320"}, "distance": "9000"}]}}
@@ -281,7 +283,7 @@ def test_pipeline_sends_show_fields_and_transit_city(amap_module, monkeypatch):
     resolved city1/city2 (driving must not)."""
     calls: list[tuple[str, dict]] = []
 
-    async def capture(client, endpoint, origin, destination, extra=None):  # noqa: ANN001
+    async def capture(client, endpoint, origin, destination, extra=None):
         calls.append((endpoint, extra or {}))
         key = "transits" if "transit" in endpoint else "paths"
         return {"route": {key: [{"cost": {"duration": "1320"}, "distance": "9000"}]}}
@@ -304,10 +306,10 @@ def test_pipeline_sends_show_fields_and_transit_city(amap_module, monkeypatch):
 def test_transit_degrades_when_city_resolution_fails(amap_module, monkeypatch):
     """If regeo fails, transit is recorded as unavailable (one error, zero
     targets) but driving still runs."""
-    async def boom(client, lng, lat):  # noqa: ANN001
+    async def boom(client, lng, lat):
         raise ValueError("regeo down")
 
-    async def ok_route(client, endpoint, origin, destination, extra=None):  # noqa: ANN001
+    async def ok_route(client, endpoint, origin, destination, extra=None):
         return {"route": {"paths": [{"cost": {"duration": "1320"}, "distance": "9000"}]}}
 
     monkeypatch.setattr(amap_module, "_resolve_citycode", boom)
@@ -351,7 +353,7 @@ _BOARDS = [
 def _make_fake_fetch_pois():
     """Two POIs per call; ``共用POI`` repeats across categories to exercise the
     per-(name, sector) dedup."""
-    async def fake(client, location, keywords, radius):  # noqa: ANN001
+    async def fake(client, location, keywords, radius):
         head = keywords.split("|")[0]
         return [
             {"name": f"{head}-A", "type": "类型", "location": location, "address": "addr-A"},
@@ -376,7 +378,7 @@ def test_collect_pois_dedups_per_sector_and_summarizes(amap_module, monkeypatch)
 def test_collect_pois_degrades_failed_lookup_to_error(amap_module, monkeypatch):
     import httpx
 
-    async def flaky(client, location, keywords, radius):  # noqa: ANN001
+    async def flaky(client, location, keywords, radius):
         if keywords == "boom":
             raise httpx.ConnectError("boom")
         return [{"name": "ok-POI", "type": "x", "location": location, "address": "a"}]
@@ -392,7 +394,7 @@ def test_collect_pois_degrades_failed_lookup_to_error(amap_module, monkeypatch):
 def test_poi_handler_defaults_categories_when_omitted(amap_module, monkeypatch):
     captured: dict[str, Any] = {}
 
-    async def fake_collect(boards, categories, radius):  # noqa: ANN001
+    async def fake_collect(boards, categories, radius):
         captured["categories"] = categories
         captured["radius"] = radius
         return {"radius_meters": radius, "categories": list(categories),
@@ -428,7 +430,7 @@ def test_poi_handler_errors_on_board_missing_coords(amap_module):
 
 
 class _FakeResp:
-    def raise_for_status(self):  # noqa: D401
+    def raise_for_status(self):
         return None
 
     def json(self):
@@ -440,7 +442,7 @@ def test_fetch_pois_retries_transient_then_succeeds(amap_module, monkeypatch):
     calls = {"n": 0}
 
     class _Client:
-        async def get(self, url, params=None, timeout=None):  # noqa: ANN001
+        async def get(self, url, params=None, timeout=None):
             calls["n"] += 1
             if calls["n"] < 3:
                 raise httpx.ConnectError("transient")
@@ -460,7 +462,7 @@ def test_fetch_pois_gives_up_after_max_attempts(amap_module, monkeypatch):
     calls = {"n": 0}
 
     class _Client:
-        async def get(self, url, params=None, timeout=None):  # noqa: ANN001
+        async def get(self, url, params=None, timeout=None):
             calls["n"] += 1
             raise httpx.ConnectTimeout("down")
 

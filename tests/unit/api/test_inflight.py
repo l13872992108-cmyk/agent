@@ -17,7 +17,6 @@ import pytest
 from api import inflight, runner
 from api import sessions as sessions_mod
 
-
 # ---------------------------------------------------------------------------
 # Registry primitives
 # ---------------------------------------------------------------------------
@@ -235,7 +234,8 @@ def test_chat_attaches_when_same_prompt_during_in_flight(client, monkeypatch):
         # Two concurrent /chat requests with identical feedback. TestClient is
         # synchronous, so we drive both through the loop manually.
         async def _drive():
-            from httpx import AsyncClient, ASGITransport
+            from httpx import ASGITransport, AsyncClient
+
             from api.main import app
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
                 a = ac.post("/api/v1/sessions/sid-attach/chat",
@@ -351,7 +351,8 @@ def test_continue_idempotent_for_same_prompt(client, monkeypatch):
         loop.run_until_complete(_seed_session())
 
         async def _drive():
-            from httpx import AsyncClient, ASGITransport
+            from httpx import ASGITransport, AsyncClient
+
             from api.main import app
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
                 a = ac.post("/api/v1/sessions/sid-cont-dedup/continue",

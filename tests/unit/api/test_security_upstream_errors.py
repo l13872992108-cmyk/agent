@@ -23,7 +23,6 @@ from security import (
 )
 from security.sanitize import scan_output_patterns
 
-
 # ---------------------------------------------------------------------------
 # Classifier — Squid signatures
 # ---------------------------------------------------------------------------

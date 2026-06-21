@@ -16,10 +16,10 @@
 set -e
 
 echo "[pre-commit] Lint (ruff)..."
-uv run ruff check src
+uv run ruff check src tests packages
 
 echo "[pre-commit] Format check (ruff)..."
-uv run ruff format --check src
+uv run ruff format --check src packages
 
 echo "[pre-commit] Dependency vulnerability scan (pip-audit)..."
 uv run pip-audit

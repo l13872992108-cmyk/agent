@@ -17,10 +17,9 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from _request_usage import RequestUsage  # noqa: E402
-from api.routes._responses import to_chat_response, to_skill_response  # noqa: E402
-from api.runner.batch import _attach_request_usage  # noqa: E402
-
+from _request_usage import RequestUsage
+from api.routes._responses import to_chat_response, to_skill_response
+from api.runner.batch import _attach_request_usage
 
 # ---------------------------------------------------------------------------
 # _attach_request_usage — the critical mutation

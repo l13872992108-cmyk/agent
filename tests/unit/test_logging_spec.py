@@ -25,8 +25,8 @@ Failure messages list every offending ``file:line`` plus a one-line
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
 
@@ -66,13 +66,7 @@ def _is_audit_receiver(node: ast.expr) -> bool:
     # Form 2: factory call chain like ``get_audit_logger().info(...)``
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         return node.func.id in _AUDIT_FACTORY_NAMES
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr in _AUDIT_FACTORY_NAMES
-    ):
-        return True
-    return False
+    return bool(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _AUDIT_FACTORY_NAMES)
 
 
 def _iter_py_files() -> Iterator[Path]:

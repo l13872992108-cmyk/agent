@@ -13,12 +13,19 @@ them. Two consumers read it so a new tool is covered by both from one edit:
   automatically instead of waiting for a regex edge case to be found in prod.
 """
 
+from collections.abc import Callable
+from typing import Any
+
 from .amap import TOOL_NAMES as _AMAP_TOOL_NAMES
+from .amap import build_amap_server
 from .csip_state import TOOL_NAMES as _PLATFORM_TOOL_NAMES
 from .figures import TOOL_NAMES as _FIGURES_TOOL_NAMES
+from .figures import build_figures_server
 from .html_check import TOOL_NAMES as _HTML_TOOL_NAMES
 from .knowledge_qa import TOOL_NAMES as _KB_TOOL_NAMES
+from .knowledge_qa import build_knowledge_qa_server
 from .online_search import TOOL_NAMES as _ONLINE_TOOL_NAMES
+from .online_search import build_online_search_server
 from .pptx import TOOL_NAMES as _PPTX_TOOL_NAMES
 
 ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
@@ -31,4 +38,16 @@ ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     *_HTML_TOOL_NAMES,
 )
 
-__all__ = ["ALL_MCP_TOOL_NAMES"]
+# Author-facing servers re-hosted by the MCP gateway (src/gateway/). Each value
+# is a ZERO-ARG builder returning create_sdk_mcp_server's dict (or None when the
+# server's credentials/runtime are absent). `platform` (csip_state) is excluded
+# on purpose — it is CSIP-internal audit telemetry, not an authoring tool.
+# html/pptx are served via the author-side local stdio studio instead of the gateway.
+GATEWAY_SERVER_BUILDERS: dict[str, Callable[[], dict[str, Any] | None]] = {
+    "online": build_online_search_server,
+    "amap": build_amap_server,
+    "knowledge_qa": build_knowledge_qa_server,
+    "figures": build_figures_server,
+}
+
+__all__ = ["ALL_MCP_TOOL_NAMES", "GATEWAY_SERVER_BUILDERS"]

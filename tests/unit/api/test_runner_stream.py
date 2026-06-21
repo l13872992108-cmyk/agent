@@ -9,13 +9,13 @@ import pytest
 from claude_agent_sdk._errors import ProcessError
 
 import config as platform_config
-from api import csip, inflight, runner, sessions, storage
-from api.runner import batch as runner_batch, pool as runner_pool, stream as runner_stream, workspace as runner_workspace
+from api import csip, inflight, runner, sessions
 from api.chat import stream_events
 from api.chat.channel import EventChannel
-
+from api.runner import batch as runner_batch
+from api.runner import stream as runner_stream
+from api.runner import workspace as runner_workspace
 from tests.unit.api.conftest import make_stub_provision_workspace
-
 
 # ---------------------------------------------------------------------------
 # Fake SDK client — same shape as test_runner.py's _FakeClient so the pool
@@ -23,7 +23,7 @@ from tests.unit.api.conftest import make_stub_provision_workspace
 # ---------------------------------------------------------------------------
 
 class _FakeClient:
-    instances: list["_FakeClient"] = []
+    instances: list[_FakeClient] = []
 
     def __init__(self, options: Any = None):
         self.options = options
@@ -121,7 +121,7 @@ async def test_producer_publishes_turn_start_through_done(monkeypatch, _seeded_s
     assert "turn_end" in types
     assert "warnings" in types
     assert "summary" in types
-    assert "done" == types[-1]
+    assert types[-1] == "done"
 
 
 async def test_producer_publishes_thinking_to_sidecar(monkeypatch, _seeded_session):

@@ -557,3 +557,42 @@ curl -X POST .../projects/realestate/conversations/<skill>/start \
 - 切任意 OpenAI 协议上游(DeepSeek/OpenAI 等)缓存都自动、审计 logger 通用,无任何 per-upstream 缓存配置。
 
 > 本地复现/压测:`litellm-poc/`(gitignore,本地脚手架)有同款 `config.yaml` + `cache_logger.py` + `run.sh`,`./run.sh` 起 :4000;README「缓存验证」段有同前缀连发两次看 `cached_tokens` 的脚本。
+
+---
+
+## 7. MCP Gateway（Skill 作者调试用）
+
+MCP Gateway（`src/gateway/`）把平台内置 MCP 工具服务以 streamable-http 暴露，供 skill 作者调用真实工具。接入流程见 [`docs/07.mcp-gateway-authoring-guide.md`](07.mcp-gateway-authoring-guide.md)。
+
+**生产形态 = 挂载复用端口**：gateway 通过 `app.mount("/mcp", ...)` 挂进平台 API app，与平台**同进程同端口**对外，路径前缀 `/mcp/<server>`。无需单独起进程、无需单独开端口。安全模型（独立 gateway token 最小权限 / `/mcp` 绕过平台 auth / 并发隔离 / path 穿越防护）见 [`docs/92 §3.7`](92.security.md)。
+
+### 7.1 启动
+
+gateway **只有挂载这一种形态**(dev 与生产都复用平台端口)——随平台 app 一起启动,无独立命令、无独立端口/进程。只需配 token env：
+
+| 环境变量 | 默认值 | 说明 |
+|---------|--------|------|
+| `GATEWAY_AUTH_TOKENS_FILE` | — | token 注册文件路径（与平台 API `API_AUTH_TOKENS_FILE` 同格式） |
+| `GATEWAY_AUTH_TOKEN` | — | 单 token 模式（`GATEWAY_AUTH_TOKENS_FILE` 未设时生效） |
+
+两个 token env 均未设置时 gateway 以**开放模式**（无鉴权）启动，仅本地 dev。**`/mcp` 绕过平台 API token gate(独立 gateway token 最小权限),所以生产必须设 gateway token**——`STRICT_PRODUCTION_CHECK=1` 时未设即启动报错。
+
+### 7.2 出口（egress）
+
+Gateway 出站流量与平台 app 容器完全相同：**受同一套 L3 出口防火墙约束，通过 squid 走 `public_whitelist`**。下列上游域名已在 §1.1 表格登记；gateway 复用这些条目，无需额外加白名单：
+
+| 上游域名 | 来源服务 | §1.1 对应行 |
+|---------|---------|-----------|
+| `dashscope.aliyuncs.com` | `online` server（`src/mcp_servers/online_search.py`） | 已登记 |
+| `restapi.amap.com` | `amap` server（`src/mcp_servers/amap.py`） | 已登记 |
+| `YSINSIGHT_KNOWLEDGE_QA_URL` 所指 host | `knowledge_qa` server（`src/mcp_servers/knowledge_qa.py`） | 已登记 |
+
+`figures` server 无外部 HTTP 出站（纯本地计算）。
+
+### 7.3 入口（ingress）
+
+`/mcp` 复用平台对外端口，可像平台 API 一样对公网暴露——保护靠 **gateway token 鉴权**（独立 token 集，最小权限），不依赖内网隔离。token 必须设（见 §7.1），否则 `/mcp` 裸奔（STRICT 检查会拦）。`/mcp` 已豁免平台全局并发 cap，作者的长连接不会 429 掉 `/api/v1`。dev 与生产同一形态,无独立端口。
+
+### 7.4 范围：gateway 四件套 + 本地 studio
+
+gateway 托管四个需要服务端密钥/后端的 server：`online`/`amap`/`knowledge_qa`/`figures`。`html`/`pptx` 校验器无 secret、纯本地计算，已下放作者侧本地 studio（`packages/skill-report-validators`，作者机器上经 stdio 运行，按本地路径校验）——**不经 gateway，无新增 egress**。作者接入见 [`docs/07`](07.mcp-gateway-authoring-guide.md) §6。

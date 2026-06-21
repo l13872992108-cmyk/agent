@@ -30,7 +30,7 @@ only run on copy-this markers.
 
 from __future__ import annotations
 
-from typing import Iterator
+from collections.abc import Iterator
 
 import pytest
 

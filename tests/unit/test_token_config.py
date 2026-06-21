@@ -8,7 +8,6 @@ import pytest
 
 from token_config import TokenConfigError, load_token_registry
 
-
 # ---------------------------------------------------------------------------
 # 空 / 开发模式
 # ---------------------------------------------------------------------------
@@ -122,7 +121,7 @@ def test_toml_duplicate_token_raises(tmp_path):
         token = "same-token"
         """,
     )
-    with pytest.raises(TokenConfigError, match="[Dd]uplicate"):
+    with pytest.raises(TokenConfigError, match=r"[Dd]uplicate"):
         load_token_registry(path, None)
 
 

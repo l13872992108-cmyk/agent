@@ -10,7 +10,6 @@ import pytest
 from api.chat import turn as stream_mod
 from api.csip import StageCatalog
 
-
 # ---------------------------------------------------------------------------
 # Fake SDK objects — mirror the duck-typed shape collect_turn expects.
 # ---------------------------------------------------------------------------

@@ -19,7 +19,6 @@ from security.bash_policy import (
 )
 from security.guard import make_hook_bash_policy, make_hook_protect_writes
 
-
 # ---------------------------------------------------------------------------
 # Workspace fixture
 # ---------------------------------------------------------------------------

@@ -22,12 +22,11 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
-
 
 # ---------------------------------------------------------------------------
 # Grader result
@@ -173,7 +172,7 @@ class trial_timer:
         write_trial_result(..., duration_ms=t.ms)
     """
 
-    def __enter__(self) -> "trial_timer":
+    def __enter__(self) -> trial_timer:
         self._start = time.monotonic()
         self.ms = 0
         return self
@@ -184,4 +183,4 @@ class trial_timer:
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")

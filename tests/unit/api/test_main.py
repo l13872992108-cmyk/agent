@@ -4,10 +4,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from api import inflight
-from api import runner
+from api import inflight, runner
 from api import sessions as sessions_mod
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -63,8 +61,9 @@ def _llm_response(status_code: int, body: str):
 
 def test_health_llm_reachable_with_clean_body(client, monkeypatch):
     """Any non-proxy body — even a 401 — means we reached the upstream."""
-    import httpx
     from unittest.mock import AsyncMock, MagicMock
+
+    import httpx
 
     mock_client = MagicMock()
     mock_async_ctx = MagicMock()
@@ -84,8 +83,9 @@ def test_health_llm_reachable_with_clean_body(client, monkeypatch):
 
 def test_health_llm_returns_503_on_squid_block(client, monkeypatch):
     """Squid error-page body → 503 + actionable hint pointing at squid.conf."""
-    import httpx
     from unittest.mock import AsyncMock, MagicMock
+
+    import httpx
 
     mock_client = MagicMock()
     mock_async_ctx = MagicMock()
@@ -106,8 +106,9 @@ def test_health_llm_returns_503_on_squid_block(client, monkeypatch):
 
 
 def test_health_llm_returns_503_on_connect_error(client, monkeypatch):
-    import httpx
     from unittest.mock import AsyncMock, MagicMock
+
+    import httpx
 
     mock_client = MagicMock()
     mock_async_ctx = MagicMock()

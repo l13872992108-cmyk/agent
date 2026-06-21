@@ -89,7 +89,14 @@ class BearerTokenMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if scope["path"] in _BYPASS_PATHS:
+        # /mcp/* is the gateway mount: it carries its OWN bearer-token auth
+        # (gateway tokens, least privilege — independent of platform API tokens)
+        # inside the mounted sub-app, so the platform gate steps aside here. See
+        # gateway.app.build_gateway_mount. NOTE: this means /mcp is protected
+        # ONLY by the gateway token set — STRICT_PRODUCTION_CHECK enforces that
+        # GATEWAY_AUTH_TOKEN(S) is set so it can't run open.
+        path = scope["path"]
+        if path in _BYPASS_PATHS or path == "/mcp" or path.startswith("/mcp/"):
             await self.app(scope, receive, send)
             return
 

@@ -13,6 +13,8 @@ import json
 import zipfile
 from pathlib import Path
 
+from skill_report_validators.pptx import MAX_REPORTED
+
 import mcp_servers.pptx as pptxmod
 
 EMU = 914400
@@ -279,7 +281,7 @@ def test_failure_lists_are_capped(tmp_path):
     res = _validate(tmp_path, [shapes])
     assert res["ok"] is False
     assert res["failure_count"] == 60
-    assert len(res["failures"]) == pptxmod._MAX_REPORTED
+    assert len(res["failures"]) == MAX_REPORTED
     assert "note" in res
 
 

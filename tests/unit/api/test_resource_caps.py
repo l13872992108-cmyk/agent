@@ -9,7 +9,6 @@ import pytest
 from api import middleware as middleware_module
 from api import runner
 
-
 # ---------------------------------------------------------------------------
 # Body size limit
 # ---------------------------------------------------------------------------

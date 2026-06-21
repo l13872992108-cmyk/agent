@@ -1,4 +1,4 @@
-from api.models import SkillRunRequest, AsyncStartRequest
+from api.models import AsyncStartRequest, SkillRunRequest
 
 
 def test_skillrun_accepts_optional_upstream():

@@ -11,7 +11,6 @@ import pytest
 
 from src.api.chat.tool_progress import summarize_tool
 
-
 # ---------------------------------------------------------------------------
 # mcp__knowledge_qa__ask  (replaces the legacy Bash → knowledge_qa.py path)
 # ---------------------------------------------------------------------------

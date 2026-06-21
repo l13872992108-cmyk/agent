@@ -15,14 +15,15 @@ from config import (
     _DEFAULT_REQUEST_TIMEOUT_SECONDS,
     _DEFAULT_TOPIC_MAX_CHARS,
     _MAX_TURNS,
+    UpstreamOptionError,
+    UpstreamProfileError,
     _read_project_int_field,
+    _read_project_upstream_options,
     _resolve_upstream_profile,
     build_agent_options,
     get_request_timeout,
     get_topic_max_chars,
-    UpstreamProfileError,
 )
-from config import _read_project_upstream_options, UpstreamOptionError
 
 
 def test_pptx_request_timeout_override():

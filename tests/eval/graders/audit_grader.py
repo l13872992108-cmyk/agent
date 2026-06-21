@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-
 AUDIT_LOG = Path(__file__).resolve().parents[3] / "logs" / "agent_audit.log"
 
 

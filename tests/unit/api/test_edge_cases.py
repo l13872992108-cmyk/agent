@@ -9,6 +9,7 @@ the underlying logic was actually fixed.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -17,9 +18,8 @@ from api.chat.marker import find_last_marker, parse_state, strip_markers
 from api.csip import StageCatalog
 from api.runner import pool as pool_mod
 from security.guard import _classify_ssrf_target
-from security.streaming_sanitizer import StreamingSanitizer
 from security.sanitize import sanitize_text
-
+from security.streaming_sanitizer import StreamingSanitizer
 
 # ===========================================================================
 # CSIP marker grammar — protocol-critical, single source of workflow truth
@@ -214,8 +214,14 @@ def test_streaming_sanitizer_empty_flushes_idempotently():
 
 def test_sanitize_handles_extremely_long_input_without_catastrophic_backtrack():
     """Confidence check that none of the regex rules backtrack
-    catastrophically on a pathological input. 100 KB of mixed prose +
-    paths must complete in well under a second."""
+    catastrophically on a pathological input. 80 KB of mixed prose + paths must
+    complete quickly.
+
+    The bound is deliberately loose (5 s, vs the ~ms a healthy run takes):
+    catastrophic backtracking is exponential — it blows up to tens of seconds /
+    minutes / a hang, orders of magnitude past any plausible CPU-contention
+    slowdown. A tight bound (was 1 s) only bought false positives on a loaded
+    box without catching anything the loose bound misses."""
     import time
     chunk = (
         "Background: see /Users/alice/file.md and "
@@ -224,7 +230,7 @@ def test_sanitize_handles_extremely_long_input_without_catastrophic_backtrack():
     start = time.monotonic()
     out = sanitize_text(chunk)
     elapsed = time.monotonic() - start
-    assert elapsed < 1.0, f"sanitize_text took {elapsed:.2f}s — possible backtrack"
+    assert elapsed < 5.0, f"sanitize_text took {elapsed:.2f}s — possible backtrack"
     # Sanity: at least one of each redaction did fire.
     assert "[结果文件]" in out
     assert "[URL]" in out
@@ -690,7 +696,7 @@ def test_bash_policy_unknown_executable_denied(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_event_channel_subscribe_after_close_raises():
-    from api.chat.channel import EventChannel, ChannelClosedError
+    from api.chat.channel import ChannelClosedError, EventChannel
     ch = EventChannel()
     await ch.close()
     with pytest.raises(ChannelClosedError):
@@ -781,8 +787,8 @@ async def test_outputs_retry_no_op_when_no_outputs(tmp_path: Path, monkeypatch):
 @pytest.mark.asyncio
 async def test_outputs_retry_no_op_when_workspace_is_none(monkeypatch):
     """No workspace → can't validate manifest → no retry possible."""
-    from api.runner import batch as runner_batch
     from api.csip import OutputSpec
+    from api.runner import batch as runner_batch
 
     calls: list[str] = []
 
@@ -802,8 +808,8 @@ async def test_outputs_retry_no_op_when_workspace_is_none(monkeypatch):
 @pytest.mark.asyncio
 async def test_outputs_retry_no_op_when_done_false(tmp_path: Path, monkeypatch):
     """Mid-turn (done=False) — outputs aren't expected yet."""
-    from api.runner import batch as runner_batch
     from api.csip import OutputSpec
+    from api.runner import batch as runner_batch
 
     calls: list[str] = []
 
@@ -825,8 +831,8 @@ async def test_outputs_retry_keeps_original_state_when_retry_not_terminal(tmp_pa
     """Retry succeeds in writing the file but its marker says ``in_progress``
     — must NOT downgrade the original ``done=true``. Otherwise a successful
     retry would falsely re-open the workflow."""
-    from api.runner import batch as runner_batch
     from api.csip import OutputSpec
+    from api.runner import batch as runner_batch
 
     # Setup: declared output is missing on disk, so retry triggers.
     catalog = StageCatalog(outputs=(OutputSpec(name="report.md", required=True),))
@@ -873,8 +879,8 @@ async def test_outputs_retry_keeps_original_state_when_retry_not_terminal(tmp_pa
 async def test_outputs_retry_uses_original_message_when_retry_blank(tmp_path: Path, monkeypatch):
     """If retry returns empty prose, keep the original — don't overwrite
     a useful message with nothing."""
-    from api.runner import batch as runner_batch
     from api.csip import OutputSpec
+    from api.runner import batch as runner_batch
 
     catalog = StageCatalog(outputs=(OutputSpec(name="r.md", required=True),))
     call_count = {"n": 0}
@@ -907,7 +913,8 @@ def test_sessions_init_creates_required_tables(tmp_path: Path, monkeypatch):
     """Defensive: init must be idempotent and create both sessions and
     resources tables. A missing table would surface as runtime error
     deep inside a turn."""
-    from api import _db, sessions as sessions_mod
+    from api import _db
+    from api import sessions as sessions_mod
 
     monkeypatch.setattr(_db, "DB_FILE", tmp_path / "test.db")
     sessions_mod.init()
@@ -1083,15 +1090,17 @@ def test_sessions_cleanup_does_not_evict_recently_active(tmp_path: Path, monkeyp
     """Boundary: a session whose last_active_at is right at the TTL
     boundary should not be evicted. Off-by-one here drops live sessions."""
     import asyncio as _aio
-    from datetime import datetime, timezone
-    from api import _db, sessions as sessions_mod
+    from datetime import datetime
+
+    from api import _db
+    from api import sessions as sessions_mod
 
     monkeypatch.setattr(_db, "DB_FILE", tmp_path / "test.db")
     monkeypatch.setattr(sessions_mod, "SESSION_TTL_HOURS", 24)
     sessions_mod.init()
 
     sid = sessions_mod.new_session_id()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     _aio.run(sessions_mod.upsert(sid, {
         "skill_name": "demo", "project_name": "p",
         "last_active_at": now,  # right now → must not be evicted
@@ -1112,8 +1121,8 @@ def test_save_result_no_outputs_returns_text_unchanged(tmp_path: Path, monkeypat
     """When the catalog declares no outputs, ``save_result`` is a pure
     pass-through (no manifest scan, no file copy, no DB writes for
     artifacts)."""
-    import asyncio as _aio
-    from api import _db, sessions as sessions_mod, storage
+    from api import _db, storage
+    from api import sessions as sessions_mod
 
     monkeypatch.setattr(_db, "DB_FILE", tmp_path / "sess.db")
     monkeypatch.setattr(

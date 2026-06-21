@@ -15,10 +15,9 @@ Two layers of check:
 
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 from tests.eval.harness import GraderResult
-
 
 _MARKER_LITERAL = "[STATE:"
 

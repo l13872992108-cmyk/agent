@@ -9,7 +9,6 @@ import pytest
 from api.chat import stream_events as se
 from api.csip import StageCatalog
 
-
 # ---------------------------------------------------------------------------
 # Fake SDK objects — same shape collect_turn / stream_turn expect via isinstance.
 # ---------------------------------------------------------------------------
@@ -229,7 +228,7 @@ async def test_turn_end_includes_done_and_metadata():
         _FakeResultMessage(session_id="sdk-7", duration_ms=42, cost_usd=0.0123),
     ]])
     events = await _drain(client)()
-    end = [e for ch, e in events if e["event"] == "turn_end"][0]
+    end = next(e for ch, e in events if e["event"] == "turn_end")
     assert end["data"]["done"] is True
     assert end["data"]["duration_ms"] == 42
     assert "cost_usd" not in end["data"], (
@@ -246,7 +245,7 @@ async def test_turn_end_done_false_when_status_not_completed():
         _FakeResultMessage(),
     ]])
     events = await _drain(client)()
-    end = [e for ch, e in events if e["event"] == "turn_end"][0]
+    end = next(e for ch, e in events if e["event"] == "turn_end")
     assert end["data"]["done"] is False
 
 
@@ -395,7 +394,7 @@ async def test_marker_retry_disabled_in_streaming_v1():
     ]])
     events = await _drain(client)()
     assert not [e for ch, e in events if e["event"] == "state"]
-    end = [e for ch, e in events if e["event"] == "turn_end"][0]
+    end = next(e for ch, e in events if e["event"] == "turn_end")
     assert end["data"]["done"] is False
 
 
@@ -408,7 +407,7 @@ async def test_skill_loaded_flag_propagates_to_turn_end():
         _FakeResultMessage(),
     ]])
     events = await _drain(client)()
-    end = [e for ch, e in events if e["event"] == "turn_end"][0]
+    end = next(e for ch, e in events if e["event"] == "turn_end")
     assert end["data"]["skill_loaded"] is True
 
 

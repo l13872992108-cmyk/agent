@@ -22,7 +22,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from api.csip import SkillFrontmatter, _FRONTMATTER_RE
+from api.csip import _FRONTMATTER_RE, SkillFrontmatter
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _WORKFLOW_ROOT = _REPO_ROOT / "project_sources" / "skills" / "workflow"

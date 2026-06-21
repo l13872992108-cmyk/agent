@@ -7,6 +7,11 @@ WORKDIR /app
 RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml uv.lock ./
+# The validators live in an in-repo uv workspace member (packages/*); its source
+# must be present before ``uv sync`` so the member can be built+installed into
+# the venv. Without this, sync fails / the venv lacks ``skill_report_validators``
+# and the app ModuleNotFound's at boot (mcp_servers.{html_check,pptx} import it).
+COPY packages/ ./packages/
 RUN uv sync --frozen --no-install-project --no-dev
 
 # Node dependency stage — install pptxgenjs + echarts with the official node
@@ -47,6 +52,11 @@ ENV NODE_PATH=/usr/local/lib/node_modules
 
 # Copy source code + skill assets
 COPY src/ ./src/
+# The validators workspace member is installed *editable* in the venv (its
+# .pth points at /app/packages/skill-report-validators/src), so its source must
+# exist in the final image too — otherwise the editable import resolves to
+# nothing. Pure Python, tiny; same single source the platform runtime imports.
+COPY packages/ ./packages/
 # Only runtime-needed project assets: project config + CLAUDE template +
 # the runnable workflow skills. ``skills/_upstream`` (vendored snapshots)
 # and ``skills/_shared`` (canonical sync source) are dev/build-time only —

@@ -25,6 +25,7 @@ def online_search_module(monkeypatch):
     the env is unset)."""
     monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test-fake-key-not-used")
     import importlib
+
     import mcp_servers.online_search as mod
     importlib.reload(mod)
     yield mod
@@ -106,6 +107,7 @@ def test_build_online_search_server_returns_none_without_key(monkeypatch):
     ``config.build_agent_options()`` falls back to native WebSearch."""
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     import importlib
+
     import mcp_servers.online_search as mod
     importlib.reload(mod)
     try:

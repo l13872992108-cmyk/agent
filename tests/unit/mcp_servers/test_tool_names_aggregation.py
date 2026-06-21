@@ -33,14 +33,13 @@ This test pins the bidirectional invariant:
 from __future__ import annotations
 
 import importlib
-import re
 import pkgutil
+import re
 
 import pytest
 
 import mcp_servers
 from mcp_servers import ALL_MCP_TOOL_NAMES
-
 
 _MCP_NAME_SHAPE = re.compile(r"^mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+$")
 

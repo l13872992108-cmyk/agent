@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Optional
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _MAPPING_FILE = _REPO_ROOT / ".claude" / "code-to-doc-map.md"
@@ -63,7 +62,7 @@ def _is_absolute(segment: str) -> bool:
     return any(segment.startswith(p) for p in _ROOT_PREFIXES)
 
 
-def _resolve_continuation(anchor: str, cont: str) -> Optional[Path]:
+def _resolve_continuation(anchor: str, cont: str) -> Path | None:
     """Walk anchor's parent chain; return the first parent under which
     ``cont`` (literal or glob) resolves to something on disk."""
     parent = (_REPO_ROOT / anchor).parent

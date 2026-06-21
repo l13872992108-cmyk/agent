@@ -10,19 +10,19 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from api import inflight, runner, sessions
-from api.runner import batch as runner_batch, pool as runner_pool, stream as runner_stream, workspace as runner_workspace
 from api.chat.channel import EventChannel
 from api.main import app
-
+from api.runner import batch as runner_batch
+from api.runner import stream as runner_stream
+from api.runner import workspace as runner_workspace
 from tests.unit.api.conftest import make_stub_provision_workspace
-
 
 # ---------------------------------------------------------------------------
 # Fakes
 # ---------------------------------------------------------------------------
 
 class _FakeClient:
-    instances: list["_FakeClient"] = []
+    instances: list[_FakeClient] = []
 
     def __init__(self, options: Any = None):
         self.options = options

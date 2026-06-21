@@ -1,12 +1,11 @@
 """Session metadata store (SQLite-backed), sdk mapping, async status, cleanup."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from api import sessions as sessions_mod
-
 
 # ---------------------------------------------------------------------------
 # Metadata API
@@ -71,7 +70,7 @@ async def test_session_state_round_trips_through_db():
 async def test_list_all_orders_by_last_active_desc():
     older = sessions_mod.new_session_id()
     newer = sessions_mod.new_session_id()
-    base = datetime.now(timezone.utc)
+    base = datetime.now(UTC)
     await sessions_mod.upsert(older, {"skill_name": "old", "last_active_at": base - timedelta(minutes=5)})
     await sessions_mod.upsert(newer, {"skill_name": "new", "last_active_at": base})
 
@@ -138,7 +137,7 @@ async def test_cleanup_evicts_old_completed_sessions(monkeypatch):
     monkeypatch.setattr(sessions_mod, "SESSION_TTL_HOURS", 1)
 
     sid = sessions_mod.new_session_id()
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
+    old = datetime.now(UTC) - timedelta(hours=2)
     await sessions_mod.upsert(sid, {
         "skill_name": "demo",
         "status": "completed",
@@ -156,7 +155,7 @@ async def test_cleanup_keeps_active_sessions(monkeypatch):
     monkeypatch.setattr(sessions_mod, "SESSION_TTL_HOURS", 1)
 
     sid = sessions_mod.new_session_id()
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
+    old = datetime.now(UTC) - timedelta(hours=2)
     await sessions_mod.upsert(sid, {
         "skill_name": "demo",
         "status": "active",
@@ -176,7 +175,7 @@ async def test_cleanup_evicts_in_memory_turn_status_in_lockstep_with_sqlite(
     monkeypatch.setattr(sessions_mod, "SESSION_TTL_HOURS", 1)
 
     sid = sessions_mod.new_session_id()
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
+    old = datetime.now(UTC) - timedelta(hours=2)
     await sessions_mod.upsert(sid, {
         "skill_name": "demo",
         "status": "completed",
@@ -189,7 +188,7 @@ async def test_cleanup_evicts_in_memory_turn_status_in_lockstep_with_sqlite(
         "status": sessions_mod.TurnStatus.DONE.value,
         "result": {"message": "done", "resources": []},
         "error": None,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(UTC).isoformat(),
     }
 
     assert await sessions_mod.cleanup_expired() == 1
@@ -211,10 +210,10 @@ async def test_cleanup_drops_stale_turn_status_even_when_session_active(
     await sessions_mod.upsert(sid, {
         "skill_name": "demo",
         "status": "active",
-        "last_active_at": datetime.now(timezone.utc),
+        "last_active_at": datetime.now(UTC),
     })
     # Stale in-memory async result (updated_at 2h ago).
-    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    stale_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
     sessions_mod._turn_status[sid] = {
         "status": sessions_mod.TurnStatus.DONE.value,
         "result": {"message": "old"},
@@ -237,13 +236,13 @@ async def test_cleanup_keeps_fresh_turn_status(monkeypatch):
     await sessions_mod.upsert(sid, {
         "skill_name": "demo",
         "status": "active",
-        "last_active_at": datetime.now(timezone.utc),
+        "last_active_at": datetime.now(UTC),
     })
     sessions_mod._turn_status[sid] = {
         "status": sessions_mod.TurnStatus.DONE.value,
         "result": {"message": "fresh"},
         "error": None,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(UTC).isoformat(),
     }
 
     await sessions_mod.cleanup_expired()
@@ -269,10 +268,10 @@ async def test_cleanup_keeps_running_turn_status_even_when_timestamp_stale(
     await sessions_mod.upsert(sid, {
         "skill_name": "demo",
         "status": "active",
-        "last_active_at": datetime.now(timezone.utc),
+        "last_active_at": datetime.now(UTC),
     })
     # RUNNING + 2h-old timestamp — a long-running turn pattern.
-    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    stale_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
     sessions_mod._turn_status[sid] = {
         "status": sessions_mod.TurnStatus.RUNNING.value,
         "result": None,
@@ -293,7 +292,7 @@ async def test_cleanup_drops_tasks_alongside_turn_status_for_evicted_sessions(
     monkeypatch.setattr(sessions_mod, "SESSION_TTL_HOURS", 1)
 
     sid = sessions_mod.new_session_id()
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
+    old = datetime.now(UTC) - timedelta(hours=2)
     await sessions_mod.upsert(sid, {
         "skill_name": "demo",
         "status": "completed",
@@ -313,7 +312,7 @@ async def test_cleanup_drops_tasks_alongside_turn_status_for_evicted_sessions(
         "status": sessions_mod.TurnStatus.DONE.value,
         "result": {"message": "done"},
         "error": None,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(UTC).isoformat(),
     }
 
     assert await sessions_mod.cleanup_expired() == 1
@@ -331,7 +330,7 @@ async def test_cleanup_drops_tasks_alongside_stale_turn_status(monkeypatch):
     await sessions_mod.upsert(sid, {
         "skill_name": "demo",
         "status": "active",
-        "last_active_at": datetime.now(timezone.utc),
+        "last_active_at": datetime.now(UTC),
     })
     async def _done():
         return None
@@ -339,7 +338,7 @@ async def test_cleanup_drops_tasks_alongside_stale_turn_status(monkeypatch):
     await task
     sessions_mod._tasks[sid] = task
 
-    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    stale_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
     sessions_mod._turn_status[sid] = {
         "status": sessions_mod.TurnStatus.DONE.value,
         "result": {"message": "old"},
@@ -357,7 +356,7 @@ async def test_cleanup_drops_tasks_alongside_stale_turn_status(monkeypatch):
 # _turn_status / _tasks lifecycle (see sessions.close / cleanup_expired).
 # ---------------------------------------------------------------------------
 
-import _load_metrics  # noqa: E402
+import _load_metrics
 
 
 @pytest.fixture
@@ -395,7 +394,7 @@ async def test_cleanup_unbinds_session_skill_for_evicted_sessions(
     monkeypatch.setattr(sessions_mod, "SESSION_TTL_HOURS", 1)
 
     sid = sessions_mod.new_session_id()
-    old = datetime.now(timezone.utc) - timedelta(hours=2)
+    old = datetime.now(UTC) - timedelta(hours=2)
     await sessions_mod.upsert(sid, {
         "skill_name": "demo",
         "status": "completed",
@@ -421,10 +420,10 @@ async def test_cleanup_unbinds_session_skill_for_stale_async_entries(
     await sessions_mod.upsert(sid, {
         "skill_name": "demo",
         "status": "active",
-        "last_active_at": datetime.now(timezone.utc),
+        "last_active_at": datetime.now(UTC),
     })
     _load_metrics.bind_session(sid, "demo")
-    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    stale_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
     sessions_mod._turn_status[sid] = {
         "status": sessions_mod.TurnStatus.DONE.value,
         "result": {"message": "old"},
@@ -479,12 +478,12 @@ async def test_legacy_async_columns_renamed_to_turn_preserving_data(monkeypatch,
     ``async_status`` / ``async_error`` / ``async_resume_attempts`` is renamed
     in place to ``turn_*`` on init, with row data preserved."""
     import sqlite3
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from api import _db
 
     db_path = tmp_path / "legacy.db"
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     conn = sqlite3.connect(db_path)
     conn.executescript(
         """

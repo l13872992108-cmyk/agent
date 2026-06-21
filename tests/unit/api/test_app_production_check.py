@@ -9,18 +9,19 @@ coming up unauthenticated.
 
 from __future__ import annotations
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 
 from api.app import _probe_llm_endpoint, _verify_production_config
 
-
 _VARS = (
     "STRICT_PRODUCTION_CHECK",
     "API_AUTH_TOKEN",
     "CORS_ALLOWED_ORIGINS",
+    "GATEWAY_AUTH_TOKEN",
+    "GATEWAY_AUTH_TOKENS_FILE",
     "LLM_STARTUP_PROBE",
     "ANTHROPIC_BASE_URL",
     "WEB_CONCURRENCY",
@@ -47,7 +48,18 @@ def test_strict_check_passes_with_full_config(monkeypatch):
     monkeypatch.setenv("STRICT_PRODUCTION_CHECK", "1")
     monkeypatch.setenv("API_AUTH_TOKEN", "real-token-value")
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
+    monkeypatch.setenv("GATEWAY_AUTH_TOKEN", "gw-token-value")
     _verify_production_config()  # no raise
+
+
+def test_strict_check_rejects_missing_gateway_token(monkeypatch):
+    """The /mcp gateway mount bypasses the platform API token gate, so an unset
+    gateway token would leave /mcp open. Strict mode turns that into a crash."""
+    monkeypatch.setenv("STRICT_PRODUCTION_CHECK", "1")
+    monkeypatch.setenv("API_AUTH_TOKEN", "real-token-value")
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
+    with pytest.raises(RuntimeError, match="GATEWAY_AUTH_TOKEN"):
+        _verify_production_config()
 
 
 def test_strict_check_rejects_missing_auth_token(monkeypatch):
@@ -99,7 +111,7 @@ def test_strict_check_blank_token_is_treated_as_missing(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-from api.app import _detect_multi_worker_misconfig  # noqa: E402
+from api.app import _detect_multi_worker_misconfig
 
 
 @pytest.mark.parametrize("value", ["", "1"])
@@ -150,6 +162,7 @@ def test_strict_check_rejects_web_concurrency_gt_one(monkeypatch):
     monkeypatch.setenv("STRICT_PRODUCTION_CHECK", "1")
     monkeypatch.setenv("API_AUTH_TOKEN", "real-token-value")
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
+    monkeypatch.setenv("GATEWAY_AUTH_TOKEN", "gw-token-value")
     monkeypatch.setenv("WEB_CONCURRENCY", "4")
     with pytest.raises(RuntimeError, match="Multi-worker"):
         _verify_production_config()
@@ -159,6 +172,7 @@ def test_strict_check_rejects_gunicorn_workers(monkeypatch):
     monkeypatch.setenv("STRICT_PRODUCTION_CHECK", "1")
     monkeypatch.setenv("API_AUTH_TOKEN", "real-token-value")
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
+    monkeypatch.setenv("GATEWAY_AUTH_TOKEN", "gw-token-value")
     monkeypatch.setenv("GUNICORN_CMD_ARGS", "--workers 8")
     with pytest.raises(RuntimeError, match="Multi-worker"):
         _verify_production_config()
@@ -251,7 +265,7 @@ def test_probe_raises_on_squid_block(monkeypatch):
         403, "ERROR: The requested URL could not be retrieved\n..."
     )
     with patch("httpx.Client", return_value=mock_client):
-        with pytest.raises(RuntimeError, match="squid.conf"):
+        with pytest.raises(RuntimeError, match=r"squid\.conf"):
             _probe_llm_endpoint()
 
 

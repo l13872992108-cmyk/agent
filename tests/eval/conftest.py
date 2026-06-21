@@ -20,9 +20,9 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable
 
 import pytest
 
@@ -55,7 +55,7 @@ def eval_run_dir() -> Path:
     later — analysts cross-reference against ``logs/agent_audit.log``
     which is also UTC.
     """
-    date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    date = datetime.now(UTC).strftime("%Y-%m-%d")
     root = _REPO_ROOT / ".scratch" / "eval-runs" / date
     root.mkdir(parents=True, exist_ok=True)
     return root

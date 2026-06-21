@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -185,6 +185,17 @@ def _verify_production_config() -> None:
         problems.append(
             "CORS_ALLOWED_ORIGINS is unset — browser clients can't call the API. "
             "List explicit origins (e.g. 'https://app.example.com,https://admin.example.com')."
+        )
+    # /mcp gateway bypasses the platform API token gate and relies SOLELY on
+    # the gateway token set. Unset = /mcp open to anyone who can reach the port.
+    if (
+        not os.getenv("GATEWAY_AUTH_TOKEN", "").strip()
+        and not os.getenv("GATEWAY_AUTH_TOKENS_FILE", "").strip()
+    ):
+        problems.append(
+            "Neither GATEWAY_AUTH_TOKEN nor GATEWAY_AUTH_TOKENS_FILE is set — "
+            "the /mcp gateway mount bypasses the platform API token gate, so it "
+            "would be OPEN to anyone who can reach the port. Set one of them."
         )
     multi_worker = _detect_multi_worker_misconfig()
     if multi_worker is not None:
@@ -504,9 +515,21 @@ async def lifespan(app: FastAPI):
     pool_evict_task = asyncio.create_task(_periodic_pool_evict())
     load_snapshot_task = asyncio.create_task(_periodic_load_snapshot())
     hub_poll_task = asyncio.create_task(_periodic_skill_hub_poll())
+
+    # MCP gateway is mounted at /mcp in this same process (reuse the API port).
+    # Mounting does NOT run a sub-app's lifespan, so enter the gateway session
+    # managers here; closed first on shutdown so /mcp stops before the SDK pool.
+    gw_stack = AsyncExitStack()
+    gw_managers = getattr(app.state, "_gateway_managers", None)
+    if gw_managers:
+        from gateway.app import gateway_lifespan
+
+        await gw_stack.enter_async_context(gateway_lifespan(gw_managers))
+
     try:
         yield
     finally:
+        await gw_stack.aclose()
         for task in (cleanup_task, pool_evict_task, load_snapshot_task, hub_poll_task):
             task.cancel()
         for task in (cleanup_task, pool_evict_task, load_snapshot_task, hub_poll_task):
@@ -609,6 +632,19 @@ def create_app() -> FastAPI:
     app.add_middleware(HTTPMetricsMiddleware)
 
     register_routes(app, limiter)
+
+    # MCP gateway mounted at /mcp — runs in this app's process and reuses its
+    # port (no separate gateway process/port). The sub-app carries its OWN
+    # gateway-token auth (least privilege; /mcp bypasses the platform API token
+    # gate in ``auth.py``). The session managers are entered by this app's
+    # lifespan via ``app.state._gateway_managers`` (mounting alone does not run a
+    # sub-app lifespan). See gateway.app.build_gateway_mount.
+    from gateway.app import build_gateway_mount
+
+    gw_subapp, gw_managers = build_gateway_mount()
+    app.mount("/mcp", gw_subapp)
+    app.state._gateway_managers = gw_managers
+    log.info("[gateway] mounted at /mcp with server(s)=%s", sorted(gw_managers))
 
     # Prometheus ``/metrics``. Mounted on the FastAPI app BEFORE the auth
     # wrap below, so it sits behind ``BearerTokenMiddleware`` (it is not in

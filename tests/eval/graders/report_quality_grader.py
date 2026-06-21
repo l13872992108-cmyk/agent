@@ -32,7 +32,6 @@ import re
 
 from tests.eval.harness import GraderResult
 
-
 # Lines that look like fake section headers — bold-wrapped, ordinal-led,
 # nothing else on the line. Examples (BAD): ``**一、综合发现**``,
 # ``**1. 价格走势**``. The leading ordinal token is what distinguishes

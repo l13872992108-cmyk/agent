@@ -20,7 +20,6 @@ import pytest
 
 from security import injection_classifier as ic
 
-
 # ---------------------------------------------------------------------------
 # Stub Anthropic client — minimal shape needed by ``_do_classify``
 # ---------------------------------------------------------------------------

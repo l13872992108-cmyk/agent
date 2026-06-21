@@ -82,6 +82,7 @@ def test_classifier_upgrade_blocks_with_paired_review_entry(monkeypatch):
     monkeypatch.setattr(ic, "should_sample", lambda: False)
 
     from fastapi.testclient import TestClient
+
     from api.app import app
 
     token = os.environ.get("API_AUTH_TOKEN", "").strip()
@@ -168,6 +169,7 @@ def test_classifier_disabled_falls_through_to_keyword_behavior(monkeypatch):
     monkeypatch.setattr(ic, "should_sample", lambda: False)
 
     from fastapi.testclient import TestClient
+
     from api.app import app
 
     audit_before = _offset(AUDIT_LOG)

@@ -6,13 +6,10 @@ configuration.
 """
 
 import logging
-import sys
-from pathlib import Path
 
 import pytest
 
 import _logging
-
 
 # ---------------------------------------------------------------------------
 # Context variables
@@ -108,9 +105,8 @@ def test_timed_decorator_logs_end_even_on_exception(caplog):
     def bad():
         raise RuntimeError("boom")
 
-    with caplog.at_level("INFO"):
-        with pytest.raises(RuntimeError):
-            bad()
+    with caplog.at_level("INFO"), pytest.raises(RuntimeError):
+        bad()
     assert any("[crash] end" in r.getMessage() for r in caplog.records)
 
 

@@ -19,7 +19,6 @@ import pytest
 import config
 from config import build_agent_options
 
-
 # ---------------------------------------------------------------------------
 # allowed_tools / disallowed_tools / permission_mode
 # ---------------------------------------------------------------------------
@@ -466,7 +465,7 @@ def test_cwd_override_respected(force_offline, tmp_path: Path):
 # Hook registry verification
 # ---------------------------------------------------------------------------
 
-from typing import Dict, List, cast
+from typing import cast
 
 from claude_agent_sdk import HookMatcher
 from claude_agent_sdk.types import HookEvent
@@ -486,7 +485,7 @@ def _make_named(name: str):
     return fn_renamed
 
 
-def _full_synthetic_registry(**overrides: list[HookMatcher]) -> Dict[HookEvent, List[HookMatcher]]:
+def _full_synthetic_registry(**overrides: list[HookMatcher]) -> dict[HookEvent, list[HookMatcher]]:
     """Build a complete registry that passes verification, with selective overrides.
 
     Each kwarg replaces the matchers for that event (`PreToolUse=[...]` etc.).
@@ -497,7 +496,7 @@ def _full_synthetic_registry(**overrides: list[HookMatcher]) -> Dict[HookEvent, 
     cast is purely for pyright since ``**overrides`` carries a plain ``str`` key
     type that's invariant w.r.t. the SDK's ``Literal[...]`` union.
     """
-    full: Dict[HookEvent, List[HookMatcher]] = cast(Dict[HookEvent, List[HookMatcher]], {
+    full: dict[HookEvent, list[HookMatcher]] = cast(dict[HookEvent, list[HookMatcher]], {
         "PreToolUse": [
             HookMatcher(matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]),
             HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
@@ -520,7 +519,7 @@ def _full_synthetic_registry(**overrides: list[HookMatcher]) -> Dict[HookEvent, 
         "UserPromptSubmit": [HookMatcher(hooks=[_make_named("hook_detect_injection")])],
         "Stop": [HookMatcher(hooks=[_make_named("hook_session_stop")])],
     })
-    full.update(cast(Dict[HookEvent, List[HookMatcher]], overrides))
+    full.update(cast(dict[HookEvent, list[HookMatcher]], overrides))
     return full
 
 

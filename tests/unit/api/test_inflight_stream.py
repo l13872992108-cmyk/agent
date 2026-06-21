@@ -33,7 +33,7 @@ async def test_acquire_stream_attach_returns_existing_channel():
     ch1 = EventChannel()
     ch2 = EventChannel()
     fp = inflight.fingerprint("hi")
-    _, entry1 = await inflight.acquire_stream("sess-2", fp, lambda: ch1)
+    _, _entry1 = await inflight.acquire_stream("sess-2", fp, lambda: ch1)
     verdict, entry2 = await inflight.acquire_stream("sess-2", fp, lambda: ch2)
     assert verdict == "attach"
     assert entry2 is not None

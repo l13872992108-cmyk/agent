@@ -9,18 +9,17 @@ concurrency at the event-loop level. A future refactor that swaps
 lock/semaphore, or shares one connection-pool-capped client would silently
 re-serialize the fan-out — these tests fail loudly when that happens.
 
-Two independent proofs per tool:
-  1. Peak concurrency gauge (``_load_metrics``) reaches N — all N handlers were
-     simultaneously in-flight inside their scope. This is the deterministic
-     proof: blocking ``time.sleep``, a shared lock/semaphore, or a
-     pool-capped client all drop the peak below N and fail here.
-  2. Wall-clock beat a fully-serialized run (``< N×`` the per-call delay) —
-     they overlapped, not queued. Compared against the SERIAL baseline
-     (``_N * _DELAY_S``), not a tiny absolute constant: a shared/slow CI
-     runner adds per-handler *sync* overhead that scales with N and can rival
-     the injected delay, so an absolute ``< 2×`` bound false-positived as
-     "serialization" (it flaked on CI at ~0.87s). The serial-relative bound
-     has ``(N-1)×_DELAY_S`` of headroom for that overhead.
+Proof = the peak concurrency gauge (``_load_metrics``) reaches N: all N handlers
+were simultaneously in-flight inside their scope. This is deterministic and
+**immune to machine load** — blocking ``time.sleep``, a shared lock/semaphore,
+or a pool-capped client all drop the peak below N and fail here.
+
+> An earlier companion assertion measured wall-clock (``elapsed < N×delay``).
+> It was removed: it proved nothing the peak gauge doesn't already prove, and it
+> false-positived under CPU contention — when the box is saturated, ``asyncio
+> .sleep`` wakeups stretch and a genuinely-concurrent run can exceed the bound
+> without any serialization. A timing bound can always be defeated by enough
+> CPU starvation; the peak gauge cannot.
 
 Convention follows ``test_online_search_schema.py``: sync test fns wrap an
 async body with ``asyncio.run`` (no pytest-asyncio dependency), and tools are
@@ -30,16 +29,14 @@ invoked through the ``@tool`` wrapper's ``.handler`` attribute.
 from __future__ import annotations
 
 import asyncio
-import time
 
 import _load_metrics
 import mcp_servers.knowledge_qa as kq
 import mcp_servers.online_search as os_
 
-# Per-handler injected latency. Large enough that a serialized run (N×DELAY)
-# is unmistakably separable from a concurrent run (≈1×DELAY) even after the
-# fixed per-handler sync overhead a slow/shared CI runner adds, small enough
-# to keep the suite fast (concurrent run ≈ one _DELAY_S).
+# Per-handler injected latency: the overlap window. Each handler awaits this
+# inside its concurrency scope so all N are in-flight at once and the peak gauge
+# can observe N. Kept small to keep the suite fast (concurrent run ≈ one delay).
 _DELAY_S = 0.5
 _N = 5
 
@@ -66,25 +63,19 @@ def test_kb_ask_handlers_run_concurrently(monkeypatch):
 
     async def _run():
         _load_metrics.reset_for_tests()
-        start = time.monotonic()
-        results = await asyncio.gather(
+        return await asyncio.gather(
             *(kq.ask.handler({"question": f"q{i}", "database": "db"}) for i in range(_N))
         )
-        return time.monotonic() - start, results
 
-    elapsed, results = asyncio.run(_run())
+    results = asyncio.run(_run())
 
     # All succeeded — serialization would surface as timeouts/errors here.
     assert len(results) == _N
     assert all(not r.get("is_error") for r in results), results
 
-    # Proof 1 — peak in-flight reached N: all N were inside kb_scope at once.
+    # Proof — peak in-flight reached N: all N were inside kb_scope at once.
+    # Serialization (blocking sleep / lock / pool cap) would hold this below N.
     assert _load_metrics._kb_peak == _N, f"peak={_load_metrics._kb_peak}, expected {_N}"
-
-    # Proof 2 — beat a fully-serialized run. Serial = _N*_DELAY_S; concurrent
-    # ≈ _DELAY_S + fixed sync overhead. Serial-relative (not an absolute
-    # constant) so CI's per-handler overhead can't false-positive.
-    assert elapsed < _N * _DELAY_S, f"elapsed={elapsed:.3f}s suggests serialization"
 
 
 def test_online_search_handlers_run_concurrently(monkeypatch):
@@ -93,6 +84,7 @@ def test_online_search_handlers_run_concurrently(monkeypatch):
     Latency is injected at ``_call_online_search`` — the awaited network span
     the handler brackets with the search concurrency gauge.
     """
+
     async def _fake_call(query):
         await asyncio.sleep(_DELAY_S)
         return f"result for {query}"
@@ -101,19 +93,14 @@ def test_online_search_handlers_run_concurrently(monkeypatch):
 
     async def _run():
         _load_metrics.reset_for_tests()
-        start = time.monotonic()
-        results = await asyncio.gather(
+        return await asyncio.gather(
             *(os_.search.handler({"query": f"q{i}"}) for i in range(_N))
         )
-        return time.monotonic() - start, results
 
-    elapsed, results = asyncio.run(_run())
+    results = asyncio.run(_run())
 
     assert len(results) == _N
     assert all(not r.get("is_error") for r in results), results
     assert _load_metrics._search_peak == _N, (
         f"peak={_load_metrics._search_peak}, expected {_N}"
     )
-    # Beat a fully-serialized run (serial = _N*_DELAY_S); see the kb test's
-    # Proof 2 comment for why this is serial-relative, not an absolute bound.
-    assert elapsed < _N * _DELAY_S, f"elapsed={elapsed:.3f}s suggests serialization"

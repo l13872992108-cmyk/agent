@@ -10,7 +10,7 @@ import base64
 import pytest
 from pydantic import ValidationError
 
-from api.models import Attachment, AsyncStartRequest, SkillRunRequest
+from api.models import AsyncStartRequest, Attachment, SkillRunRequest
 from api.runner.attachments import INPUTS_DIRNAME, write_attachments
 
 # ---------------------------------------------------------------------------

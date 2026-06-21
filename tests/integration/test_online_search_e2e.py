@@ -96,6 +96,7 @@ async def test_sdk_dispatches_online_search_tool_and_returns_topical_data(tmp_pa
         TextBlock,
         ToolUseBlock,
     )
+
     from config import build_agent_options
 
     # Pass a project that has ``mcp_servers = ["online"]`` opted in via

@@ -14,10 +14,9 @@ internal identifier requires explicit registration here.
 
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 from tests.eval.harness import GraderResult
-
 
 # Machine identifiers exposed to users would imply the skill copy-pasted
 # internal frontmatter rather than narrating in prose.

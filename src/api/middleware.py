@@ -198,7 +198,17 @@ class GlobalConcurrencyMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         global _inflight
-        if request.url.path in _BYPASS_CONCURRENCY_PATHS:
+        path = request.url.path
+        # /mcp is the gateway mount: its streamable-http connections can be
+        # long-lived, and they must NOT consume the API's global concurrency
+        # budget — otherwise an authenticated author opening N MCP connections
+        # could 429 the whole /api/v1 surface. The gateway tools have their own
+        # per-tool concurrency limits (KB_MAX_PARALLEL, search agent threshold).
+        if (
+            path in _BYPASS_CONCURRENCY_PATHS
+            or path == "/mcp"
+            or path.startswith("/mcp/")
+        ):
             return await call_next(request)
         # No await between the check and the increment → atomic in
         # single-threaded asyncio. No race possible without a thread.

@@ -24,8 +24,8 @@ import pytest
 
 from api.csip import (
     _CSIP_STATE_CHANNEL,
-    _MARKER_REFERENCE_HEADER,
     _MARKER_REFERENCE_FOOTER,
+    _MARKER_REFERENCE_HEADER,
     _OUTPUTS_BLOCK_HEADER,
     _format_marker_quick_reference,
 )

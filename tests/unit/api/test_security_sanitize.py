@@ -1030,12 +1030,12 @@ def test_scan_output_patterns_logs_pattern_names_only(caplog):
 # Skill-name redaction (B policy): exact skill-name tokens → [内部工具]
 # ---------------------------------------------------------------------------
 
-from security.skill_registry import (  # noqa: E402
+from security.skill_registry import (
     REFERENCE_FILE_PLACEHOLDER,
     SKILL_NAME_PLACEHOLDER,
+    _reset_known_skill_names,
     register_reference_files,
     register_skill_names,
-    _reset_known_skill_names,
 )
 
 
@@ -1178,8 +1178,8 @@ def test_skill_name_redaction_idempotent(skill_names):
 # structural replacement for the "find a leak, patch the regex" loop.
 # ---------------------------------------------------------------------------
 
-from mcp_servers import ALL_MCP_TOOL_NAMES  # noqa: E402
-from security.skill_registry import register_mcp_tool_names  # noqa: E402
+from mcp_servers import ALL_MCP_TOOL_NAMES
+from security.skill_registry import register_mcp_tool_names
 
 
 @pytest.fixture

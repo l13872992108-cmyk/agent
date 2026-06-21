@@ -30,10 +30,10 @@ jobs:
         run: uv sync --all-extras
 
       - name: Lint (ruff)
-        run: uv run ruff check src
+        run: uv run ruff check src tests packages
 
       - name: Format check (ruff)
-        run: uv run ruff format --check src
+        run: uv run ruff format --check src packages
 
       - name: Dependency vulnerability scan (pip-audit)
         run: uv run pip-audit

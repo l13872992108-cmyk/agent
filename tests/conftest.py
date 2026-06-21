@@ -16,7 +16,6 @@ import os
 
 import pytest
 
-
 _OPT_IN = {
     "integration": "RUN_INTEGRATION",
     "eval": "RUN_EVAL",

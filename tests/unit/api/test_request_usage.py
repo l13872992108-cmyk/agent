@@ -25,9 +25,8 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from _request_usage import (  # noqa: E402
+from _request_usage import (
     RequestUsage,
-    SessionUsage,
     _session_usage,
     accumulate_to_session,
     finalize_request_usage,
@@ -39,7 +38,6 @@ from _request_usage import (  # noqa: E402
     request_usage_scope,
     start_request_usage,
 )
-
 
 # ---------------------------------------------------------------------------
 # RequestUsage.to_dict ↔ RequestUsageInfo schema parity
