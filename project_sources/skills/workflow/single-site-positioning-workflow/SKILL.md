@@ -89,6 +89,10 @@ csip:
   - `Step 1`（stage=step1_commute）必须写齐三件：`output/step1-anchors.csv`（锚点可达性表）+ `output/step1-isochrone.geojson`（等时圈多边形）+ `output/step1-isochrone.html`（自含 Leaflet 地图）。文件名照抄、别改名（改名平台认不出，按缺失处理）。
   - **`Step 6`（stage=step6_fit）MUST assemble and write `output/positioning-report.md`**（第 1-9 章 + 附录 A-D）following `references/report-skeleton.md`，写完在 disk 上核验存在再停 `gate_step6`；缺了就补写重核，别往下走。
   - **`Step 7`（stage=step7_decks）extends `output/positioning-report.md` in place（补附录 E）and writes `output/positioning-report.html`**。写 HTML 前**必须先 `mcp__figures__validate_figures`（传 figures.json 全量数组）自检到 `ok=true`**，再内嵌 canonical 渲染器出图（不手写 ECharts option，见 `references/report-figure-spec.zh-CN.md`）。Do not emit `status=completed` at `Step 7` unless 两份都在 disk 上。Note: "确认完成" is a client-side acknowledgement that archives the session — it does **not** trigger any report generation, so the report must already be on disk before you hand control back.
+- **🚫 本 workflow 内严禁生成 PPT / .pptx——这是硬约束，没有例外。** 本 skill 的交付物只有 `positioning-report.md` + `figures.json` + `positioning-report.html` 三件套；PPT **不是本 workflow 的产物**，由独立的下游流程负责。具体禁止：
+  - **不写任何 `.pptx` 文件**，也**不写任何生成 PPT 的脚本**——手搓 OOXML（`zipfile` + `xml.etree` 拼 `presentation.xml` / `slideMaster`）、`python-pptx`、`PptxGenJS`，在本 workflow 内**一律不许跑**。手搓 OOXML 产出的包结构非法（缺 `<p:sldMasterIdLst>`、带非法 `mainMaster` 属性、rels 缺 master/theme），PowerPoint 直接打不开——而平台的 `validate_deck` 只查几何、不查包结构，不会拦下这种残缺包，会给你"生成成功"的假象。
+  - **PPT 的正确产出路径：对话过程中不产 PPT。** 工作流跑完 Step 7（母版报告 `.md` / `.html` 落盘、平台到达 `is_final`）后，前端会在**最终 md 报告页自动显示「生成 PPT」按钮**，由用户点击触发下游流程读「附录 E + figures.json」异步生成。注意这与「确认完成」无关——「确认完成」只归档会话、不触发任何生成。你在 Step 7 的职责到「附录 E 写得自洽到下游只读这一份就够」为止。
+  - **即使用户在对话里直接要 PPT**：也不要在本 workflow 内造。回一句引导——"本流程产出的是定位报告三件套；PPT 请在报告页面点『生成 PPT』按钮生成"——然后继续/收尾，不要写脚本、不要落盘 `.pptx`。
 - **每个 Step 结束、把控制权交回用户前，可见回复的最后必须有一段明确的「收尾 + 引导」。** 这是给**用户**看的自然语言，和末尾那行 `[STATE: ...]` marker 是两回事——marker 会被平台从可见正文里剥掉，用户根本看不到，所以只发 marker 的话用户**不知道这一步已经结束、也不知道下一步该说什么**（测试中反馈的正是这个问题）。这段收尾固定放在所有交付内容之后、`[STATE]` marker 之前，格式照抄：
 
   ```
@@ -209,7 +213,7 @@ csip:
 - **把 figure-spec JSON 内嵌进 .md**（旧做法，已废止）：污染人读版、与 figures.json 重复。正确是 .md 只放人读三件套 + 图号，spec 进 figures.json
 - **一律用条形图**：把矩阵/交叉表错画成 bar（应 `heatmap`）、把映射错画成 bar（应 `sankey`）、把等时圈错画成 bar（应用地图交付物）、把事实/口径清单硬做成图（应用表格）。bar 只用于少数类目量级对比，不是兜底默认；选型见 `report-figure-spec.zh-CN.md`
 - Step 7 附录 E 引用了主报告里不存在的 figure-spec id，或主报告外的事实/数字
-- Step 7 在本 skill 内直接生成 **PPT**（PPT 交下游 agent 凭附录 E + figures.json 生成）。注意：`figures.json` 是本 skill **必须产出**的机读图源，不是"交给下游生成"——别再按旧说法跳过它
+- **在本 skill 内直接生成 PPT / `.pptx`，或写生成 PPT 的脚本（手搓 OOXML / `python-pptx` / `PptxGenJS`）** —— 严禁，见上「工作流规则」🚫 条。PPT 由用户在报告页面点「生成 PPT」按钮触发下游生成；手搓 OOXML 产出的包结构非法（缺 `sldMasterIdLst` / 带非法 `mainMaster` 属性），PowerPoint 打不开，且 `validate_deck` 只查几何拦不住。注意：`figures.json` 是本 skill **必须产出**的机读图源，不是"交给下游生成"——别再按旧说法跳过它
 - Step 7 把附录 E 单独存成另一个文件，而不是并入主报告（应**一份 MD 全交付**，下游 agent 不需翻多份文件）
 - Step 7 只产出 .md 不产出 .html（**双交付**：.md 给机器/下游 agent，.html 给人类客户审阅；缺一不可）
 - Step 7 的 .html 不是「.md + figures.json」的同源渲染（如 .html 缺图、figures.json 里的图未渲染为真实 ECharts、内容与 .md/figures.json 不一致），导致客户看到的不是完整可视化版本
