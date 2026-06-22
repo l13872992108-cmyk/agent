@@ -31,7 +31,7 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 阻断类（`_safe_blocking` 包装：异常 → fail-closed deny）：
 
 - `permission_mode=dontAsk` + `allowed_tools` — 白名单外工具静默拒绝
-- `make_hook_bash_policy(workspace)` — `bashlex` 解析每条 Bash，argv[0] 走 `BASH_EXECUTABLE_ALLOWLIST`/`DENYLIST`；写入目标 + argv 路径参数必须在 session workspace 内；命令长度上限
+- `make_hook_bash_policy(workspace)` — `bashlex` 解析每条 Bash，argv[0] 走 `BASH_EXECUTABLE_ALLOWLIST`/`DENYLIST`；写入目标 + argv 路径参数必须在 session workspace 内；命令长度上限。`python`/`python3` 整体禁（denylist，无 skill 需要模型跑 Python），唯一 allow-list 的解释器是 `node`（仅脚本路径形式，服务 pptx `node compile.js`）。**argv[0]-only 看不到后随参数**：`find -exec`/`awk system()`/`tar --to-command`/`node spawn` 这类"exec 是顺带能力"的间接 exec 这层挡不住，靠 L3 兜底（刻意取舍）；**改 allowlist 不变量：绝不加 wrapper-execer（`env`/`xargs`/`timeout`/`nice`/`nohup`…），会给所有被禁命令重开绕过口**。详见 `bash_policy.py` docstring + [`docs/92.security.md`](docs/92.security.md) 防线表
 - `make_hook_protect_writes(workspace)` — Write/Edit 的 `file_path` realpath 后必须在 workspace 内（防 `..` 穿越 + symlink 逃逸）
 - `make_hook_protect_sensitive_files(workspace)` — 阻止 Read/Write/Edit 访问 `.env`、`SKILL.md`、`~/.ssh/`、`/etc/` 等；workspace 内路径绕过前缀黑名单（workspace 自身落在 `~/...` 下，否则会被 home 规则误杀）
 - `hook_block_ssrf` — **universal matcher**（不限 WebFetch），内部 self-filter 到 `WebFetch` + `mcp__*`；递归遍历 `tool_input` 任意嵌套字段，对 strip 后以 `http(s)://` 起头的字符串值做判定（`urlparse` + `ipaddress` 6 属性：loopback/link_local/private/multicast/unspecified/reserved），覆盖 IPv4 RFC 1918 + IPv6 内网；scheme 必须 ∈ {http, https}；非 IP 主机名走 `BLOCKED_HOSTNAMES`（localhost / GCP IMDS / Docker / k8s service DNS）；DNS rebinding 由 L3 出口防火墙兜底（**部署必须项**，见下方）

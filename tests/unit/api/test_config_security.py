@@ -415,6 +415,12 @@ def test_system_prompt_appends_untrusted_data_anchor(force_offline):
     # section tag so the third append isn't silently dropped.
     assert "<ARTIFACT_REPAIR_POLICY>" in appended
     assert "</ARTIFACT_REPAIR_POLICY>" in appended
+    # Execution-environment contract: Bash is restricted (python/python3 denied,
+    # no installs/network) so the model doesn't author a .py and waste a turn.
+    # Mirrors the Bash policy denylist; pin the tag + the python clause.
+    assert "<EXECUTION_ENVIRONMENT>" in appended
+    assert "</EXECUTION_ENVIRONMENT>" in appended
+    assert "python" in appended
 
 
 def test_system_prompt_excludes_dynamic_sections_for_caching(force_offline):

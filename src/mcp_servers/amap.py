@@ -98,7 +98,15 @@ _TOOL_DESCRIPTION = (
     "needed for real isochrone polygons) costs more than single-ring — raise "
     "sample_bearing_step or trim sample_distances_km to cut requests.\n"
     "3. Coordinates are lng,lat order (Amap GCJ-02). This measures the CURRENT "
-    "network only — distinguish planned-network effects yourself."
+    "network only — distinguish planned-network effects yourself.\n"
+    "4. Consume the returned fields directly — each anchor already carries its "
+    "`duration_minutes`, `band_minutes` (the 30/45/60-style band), and "
+    "`reachable`. Do NOT point-in-polygon / ray-cast anchors against "
+    "`isochrones_geojson` to re-decide their band, and do NOT re-open this "
+    "result from disk to re-parse it: a hand-rolled geometry test disagrees "
+    "with the real routing-based band and just re-derives what is already here. "
+    "Bad: write a script that tests which polygon a point falls in. "
+    "Good: read the anchor's `band_minutes`."
 )
 
 # Default POI categories → Amap keyword expressions. Used when the caller omits
@@ -135,7 +143,12 @@ _POI_TOOL_DESCRIPTION = (
     "2. Each call fans out to areas × categories POI requests. Keep the area "
     "list and categories focused.\n"
     "3. Coordinates are lng,lat order (Amap GCJ-02). Omit `categories` to use "
-    "the default set (学校/商业/医疗/产业就业/轨交)."
+    "the default set (学校/商业/医疗/产业就业/轨交).\n"
+    "4. The per-area category counts are already computed in `by_sector` and the "
+    "rows in `pois`. Read them directly — do NOT re-open this result from disk "
+    "or write a script to re-parse / re-aggregate the counts; that just "
+    "re-derives what is already returned. Bad: a script that loops `pois` to "
+    "rebuild per-area totals. Good: read `by_sector`."
 )
 
 

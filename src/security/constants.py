@@ -79,10 +79,14 @@ BLOCKED_PATH_PREFIXES: tuple[str, ...] = (
 # Bash command policy — allowlist + denylist + interpreter rule
 #
 # Threat model: LLM under indirect-prompt-injection runs `Bash`. Direct shell
-# escapes (curl/wget/bash -c/python -c) are stopped here at the parser layer.
-# Indirect escapes through allowed tools (awk system(), find -exec) are NOT
-# fully stopped at this layer — defence-in-depth relies on the L3 container
-# egress firewall to bound network exfiltration.
+# escapes (curl/wget/bash -c/python -c, and pure wrapper-execers env/xargs) are
+# stopped here at the parser layer. Indirect escapes through allow-listed tools
+# whose exec is incidental to a legitimate use — `find -exec`, `awk/gawk
+# system()`, `tar --to-command`/`--use-compress-program`, `node` (JS can spawn)
+# — are NOT stopped here (the argv[0]-only check is blind to following args);
+# defence-in-depth relies on the L3 container egress firewall + read-only rootfs.
+# See bash_policy.py module docstring for the keep-vs-deny rule of thumb and the
+# "never allow-list a wrapper-execer" rule. Full threat model: docs/92.security.md.
 # ---------------------------------------------------------------------------
 
 BASH_EXECUTABLE_ALLOWLIST: frozenset[str] = frozenset(
@@ -120,7 +124,11 @@ BASH_EXECUTABLE_ALLOWLIST: frozenset[str] = frozenset(
         "egrep",
         "fgrep",
         "find",
-        "xargs",
+        # NOTE: ``xargs`` was removed 2026-06-22. Like ``env`` it executes an
+        # arbitrary following command, so it bypasses the argv[0]-only denylist
+        # (``xargs python3`` / ``xargs curl`` run despite python/curl being
+        # denied). No skill uses it; re-add only with wrapper-piercing in
+        # ``_check_command`` that re-resolves the real argv0.
         "diff",
         "cmp",
         "jq",
@@ -155,9 +163,11 @@ BASH_EXECUTABLE_ALLOWLIST: frozenset[str] = frozenset(
         "export",
         "unset",
         "set",
-        # Interpreters — only allowed with a script-path arg (see BASH_INTERPRETER_SCRIPT_ARG)
-        "python",
-        "python3",
+        # Interpreter — only allowed with a script-path arg (see BASH_INTERPRETER_SCRIPT_ARG).
+        # ``node`` stays (the ``pptx`` project compiles decks via ``node compile.js``);
+        # ``python``/``python3`` were removed 2026-06-22 — no skill across any project
+        # legitimately runs model-authored Python, and "write a .py then run it" was the
+        # one escape the policy still allowed (see the denylist Code-exec section).
         "node",
         # Common system info — read-only
         "uname",
@@ -165,7 +175,11 @@ BASH_EXECUTABLE_ALLOWLIST: frozenset[str] = frozenset(
         "id",
         "which",
         "type",
-        "env",
+        # NOTE: ``env`` was removed 2026-06-22. ``env [NAME=VAL...] CMD`` executes
+        # an arbitrary command, bypassing the argv[0]-only denylist (``env python3
+        # x.py`` ran despite python being denied). Bare ``env`` (print environment)
+        # is also unneeded and a mild env-var leak. Re-add only with wrapper-
+        # piercing in ``_check_command``.
     }
 )
 
@@ -207,6 +221,12 @@ BASH_EXECUTABLE_DENYLIST: frozenset[str] = frozenset(
         "php",
         "lua",
         "tcl",
+        # python/python3 denied 2026-06-22: no skill needs model-run Python, and
+        # "write a .py then run it" was the remaining way to execute arbitrary
+        # code (the broken hand-rolled .pptx came from `python3 generate-pptx.py`).
+        # node stays allow-listed for the pptx project's `node compile.js`.
+        "python",
+        "python3",
         # Privilege / sandbox escape
         "sudo",
         "su",
@@ -252,9 +272,12 @@ BASH_EXECUTABLE_DENYLIST: frozenset[str] = frozenset(
     }
 )
 
-# Interpreters that are only allowed when invoked with a script path argv[1]
-# pointing inside the workspace. `-c`, `-m`, `-e`, `--command`, `-` (stdin) are
-# all denied.
+# Interpreters recognised for the script-arg rule / audit. ``node`` is allow-listed
+# and only runs with a script path argv[1] inside the workspace (`-c`/`-m`/`-e`/`-`
+# denied). ``python``/``python3`` are now denied outright via the denylist (which is
+# checked first in ``_check_command``), so their script-arg branch is unreachable;
+# they stay in this set only so ``audit_interpreter_runs`` still flags any *attempt*
+# to run Python as a non-blocking audit signal.
 BASH_INTERPRETER_SCRIPT_ARG: frozenset[str] = frozenset({"python", "python3", "node"})
 
 # Reject commands above this length — defence against prompt smuggling that

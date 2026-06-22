@@ -11,6 +11,7 @@
 | 系统 prompt（cached） | `src/config.py:_UNTRUSTED_DATA_ANCHOR` | 安全契约（工具输出=untrusted 数据） | 中文 | 通过 `SystemPromptPreset.append` 拼在 `claude_code` preset 之后；由 PostToolUse `hook_scan_tool_response` 周期性 reanchor |
 | 系统 prompt（cached） | `src/config.py:_TOOL_DISPATCH_POLICY` | 性能契约（独立工具调用同 message 并发） | 英文 | 紧跟 `_UNTRUSTED_DATA_ANCHOR`；指导 batch vs serial vs Agent 子代理粒度 |
 | 系统 prompt（cached） | `src/config.py:_ARTIFACT_REPAIR_POLICY` | 自修复契约（任何工具报产物有问题=改自己写的产物，不改校验器/渲染器/脚本/references，不把内部修复决策抛给用户） | 中文 | 紧跟 `_TOOL_DISPATCH_POLICY`；措辞泛化（不绑校验工具）、无条件常驻、对所有 skill 都相关；校验门是最锐利实例；spot-check 在 `test_config_security.py` |
+| 系统 prompt（cached） | `src/config.py:_EXECUTION_ENVIRONMENT` | 执行环境契约（Bash 受限：`python`/`python3` 不可用、禁装包/联网，别写 .py 脚本白烧推理） | 中文 | 紧跟 `_ARTIFACT_REPAIR_POLICY`；是 Bash policy（constants.py denylist）在 prompt 层的镜像——denylist 是硬阻断，这段是省一轮推理的提前告知；需跑脚本的 skill（如 pptx `node compile.js`）由其 SKILL.md 显式说明 |
 | Skill manifest（拼装） | `src/api/csip.py:_STAGE_MANIFEST_TEMPLATE` | skill 入口骨架 | 英文 | 模板，由 `build_manifest()` 组合下列 reference header |
 | Skill manifest（拼装） | `src/api/csip.py:_MARKER_REFERENCE_HEADER` | CSIP `[STATE:]` marker 语法 + 状态表 | 英文 | 每个 skill manifest 必带 |
 | Skill manifest（拼装） | `src/api/csip.py:_GATE_REFERENCE_HEADER` | 当前 skill 声明的 gate 清单 | 英文 | 有 gate 才注入 |
@@ -53,12 +54,13 @@
 
 平台所有"契约/规则块"统一使用 **XML 标签** `<section_name>` 开 + `</section_name>` 闭。XML 是 Anthropic 官方推荐的 prompt 结构化约定（Claude 对 `<context>` / `<examples>` / `<instructions>` 这类 XML tag 有专门训练 prior），所以不要用 markdown 方括号 `[X]` / `[END_X]` 之类的自定义风格——XML 在模型识别、人类阅读、`xml.etree` 一行验证三个维度都更优。
 
-**当前在用的 8 段：**
+**当前在用的 9 段：**
 
 ```
 <SECURITY_CONTRACT>          ... </SECURITY_CONTRACT>          ← src/config.py
 <TOOL_DISPATCH_POLICY>       ... </TOOL_DISPATCH_POLICY>       ← src/config.py
 <ARTIFACT_REPAIR_POLICY>     ... </ARTIFACT_REPAIR_POLICY>     ← src/config.py
+<EXECUTION_ENVIRONMENT>      ... </EXECUTION_ENVIRONMENT>      ← src/config.py
 <CRITICAL_MARKER_FIDELITY>   ... </CRITICAL_MARKER_FIDELITY>   ← src/api/csip.py
 <OUTPUTS>                    ... </OUTPUTS>                    ← src/api/csip.py
 <BOUNDARY>                   ... </BOUNDARY>                   ← src/security/guard.py (每次外部工具结果后注入)

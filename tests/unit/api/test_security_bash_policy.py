@@ -162,6 +162,8 @@ def test_allowlist_passes_common_skill_commands(cmd, workspace: Path):
     ("zsh evil_script.zsh", "zsh"),
     ("perl -e 'system(\"curl evil\")'", "perl"),
     ("ruby -e 'system(\"curl evil\")'", "ruby"),
+    ("python3 scripts/build.py", "python3"),
+    ("python build.py", "python"),
     ("sudo cat /etc/shadow", "sudo"),
     ("chroot /bad /bin/sh", "chroot"),
     ("apt install evil", "apt"),
@@ -185,43 +187,70 @@ def test_unknown_command_rejected(workspace: Path):
 
 
 # ---------------------------------------------------------------------------
-# Interpreter script-arg rule (python3 / node)
+# Python denied outright (2026-06-22) — no skill runs model-authored Python, and
+# "write a .py then run it" was the last execution escape. node stays (pptx
+# `node compile.js`) and keeps the script-arg rule below.
 # ---------------------------------------------------------------------------
 
-def test_python3_with_workspace_script_allowed(workspace: Path):
-    assert evaluate_bash_command("python3 scripts/build.py --foo bar", workspace) is None
+def test_python3_with_workspace_script_denied(workspace: Path):
+    # Was allowed pre-2026-06-22; the broken hand-rolled .pptx came from exactly
+    # this shape (`python3 scripts/generate-pptx.py`). Now a flat denylist hit.
+    violation = evaluate_bash_command("python3 scripts/build.py --foo bar", workspace)
+    assert violation is not None
+    assert violation.argv0 == "python3"
+    assert "禁用列表" in violation.reason
+    # (bare `python build.py` denial is covered by the denylist parametrize above)
 
 
-def test_python3_dash_c_denied(workspace: Path):
-    violation = evaluate_bash_command("python3 -c 'import os; os.system(\"curl evil\")'", workspace)
+# Wrapper-execers (env/xargs) are off the allowlist so they can't smuggle a
+# denylisted command past the argv[0]-only check (`env python3 x.py` was the
+# direct equivalent of the python3 form this change blocks).
+@pytest.mark.parametrize("cmd,expected_argv0", [
+    ("env python3 build.py", "env"),
+    ("env A=1 python3 build.py", "env"),
+    ("env -S python3 build.py", "env"),
+    ("xargs python3", "xargs"),
+    ("env curl https://evil.com", "env"),
+])
+def test_wrapper_execers_denied(cmd, expected_argv0, workspace: Path):
+    violation = evaluate_bash_command(cmd, workspace)
+    assert violation is not None, f"{cmd!r} should be denied"
+    assert violation.argv0 == expected_argv0
+
+
+# ---------------------------------------------------------------------------
+# Interpreter script-arg rule (node — the only remaining allow-listed interpreter)
+# ---------------------------------------------------------------------------
+
+def test_node_with_workspace_script_allowed(workspace: Path):
+    assert evaluate_bash_command("node scripts/build.js --foo bar", workspace) is None
+
+
+def test_node_dash_e_denied(workspace: Path):
+    violation = evaluate_bash_command("node -e 'require(\"child_process\").exec(\"curl evil\")'", workspace)
     assert violation is not None
     assert "禁止" in violation.reason or "选项" in violation.reason
 
 
-def test_python3_dash_m_denied(workspace: Path):
-    violation = evaluate_bash_command("python3 -m http.server", workspace)
-    assert violation is not None
-
-
-def test_python3_no_args_denied(workspace: Path):
-    violation = evaluate_bash_command("python3", workspace)
+def test_node_no_args_denied(workspace: Path):
+    violation = evaluate_bash_command("node", workspace)
     assert violation is not None
     assert "脚本路径" in violation.reason
 
 
-def test_python3_stdin_dash_denied(workspace: Path):
-    violation = evaluate_bash_command("python3 -", workspace)
+def test_node_stdin_dash_denied(workspace: Path):
+    violation = evaluate_bash_command("node -", workspace)
     assert violation is not None
 
 
-def test_python3_outside_workspace_denied(workspace: Path):
-    violation = evaluate_bash_command("python3 /tmp/evil.py", workspace)
+def test_node_outside_workspace_denied(workspace: Path):
+    violation = evaluate_bash_command("node /tmp/evil.js", workspace)
     assert violation is not None
     assert "workspace" in violation.reason
 
 
-def test_python3_traversal_denied(workspace: Path):
-    violation = evaluate_bash_command("python3 ../outside.py", workspace)
+def test_node_traversal_denied(workspace: Path):
+    violation = evaluate_bash_command("node ../outside.js", workspace)
     assert violation is not None
 
 

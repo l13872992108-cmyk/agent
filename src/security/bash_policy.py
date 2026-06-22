@@ -10,17 +10,43 @@ module walks a real bash AST (via ``bashlex``) and applies:
    is rejected with a specific reason; anything outside both lists is rejected
    as 'unknown executable'.
 
-2. **Interpreter script-arg rule** — ``python3``/``node`` etc. must be invoked
-   with a script-path arg (no ``-c``/``-m``/``-e``/``-`` stdin form).
+2. **Interpreter script-arg rule** — ``node`` (the only allow-listed
+   interpreter) must be invoked with a script-path arg (no ``-c``/``-m``/``-e``/
+   ``-`` stdin form). ``python``/``python3`` are denied outright via the
+   denylist (2026-06-22) — no skill runs model-authored Python.
 
 3. **Write target containment** — every redirect destination (``>``, ``>>``,
    ``&>``, ``2>``) and every positional arg of write-capable utilities (``tee``,
    ``cp``/``mv`` destinations) must resolve under the workspace root.
 
-What this layer does **not** stop:
-- Indirect exec via allowed tools (e.g. ``awk 'BEGIN { system("…") }'``,
-  ``find -exec``, ``sed e``-cmd). These need L3 (container egress + read-only
-  rootfs) to contain.
+What this layer does **not** stop — the argv[0]-only check is blind to what an
+allow-listed tool does with its *following* arguments, so any allow-listed tool
+that can spawn or fetch is an indirect-exec / exfil vector this layer lets
+through. Empirically (verified 2026-06-22) these are still ALLOW and rely on L3
+(container egress firewall + read-only rootfs) to contain:
+- ``find … -exec <cmd>`` — runs an arbitrary command per match.
+- ``awk``/``gawk 'BEGIN { system("…") }'`` (also ``cmd | getline``).
+- ``tar --to-command=<cmd>`` / ``--use-compress-program=<cmd>``.
+- ``node`` — JS can ``child_process.spawn`` / ``fetch`` (allow-listed for the
+  ``pptx`` project's ``node compile.js``).
+
+  **Why these stay allow-listed:** each has a real, in-workflow use (file ops /
+  text processing / archiving / deck compile); their exec capability is
+  incidental. Closing it here would mean either deleting legitimate tools or
+  parsing every tool's option grammar (a fragile, bypassable surface in its own
+  right). The deliberate design (see CLAUDE.md «Security» + docs/92) bounds this
+  whole class at **L3**, not here.
+
+  Contrast: ``env`` / ``xargs`` were REMOVED from the allowlist (2026-06-22)
+  because they are *pure* wrapper-execers with **no** legitimate in-workflow use
+  — so denying them outright is free and needs no option-parsing. The rule of
+  thumb when touching the allowlist: a command whose *only* job is to run
+  another command, and that no skill needs, gets denied; a useful tool whose
+  exec is incidental stays and is L3-bounded. **Do not add a wrapper-execer
+  (``env``/``xargs``/``timeout``/``nice``/``nohup``/``stdbuf``/``watch``/
+  ``setsid``…) to the allowlist** — it reopens the denylist bypass for *every*
+  denied command (``timeout python3 x`` / ``nice curl …``), which the argv[0]
+  check cannot see.
 - Heredoc bodies are treated as data, never re-parsed — the consumer command's
   argv[0] check is what matters.
 """
@@ -235,7 +261,7 @@ def _check_command(cmd_node, workspace: Path) -> PolicyViolation | None:
             return PolicyViolation(
                 reason=f"{argv0} 必须带脚本路径参数（禁止 REPL/stdin 模式）。"
                 f"改用：{argv0} <workspace 内的脚本路径> [args...]，"
-                f"例如 {argv0} .claude/skills/<skill>/scripts/<file>.py",
+                f"例如 {argv0} .claude/skills/<skill>/scripts/<file>.js",
                 argv0=argv0,
             )
         script_arg = argv[1]
@@ -246,14 +272,14 @@ def _check_command(cmd_node, workspace: Path) -> PolicyViolation | None:
         if script_arg.startswith("-"):
             return PolicyViolation(
                 reason=f"{argv0} 禁止 {script_arg} 选项（仅允许 '解释器 脚本路径' 形式）。"
-                f"如果想内联跑代码，先 Write 到 workspace 的临时 .py，再 {argv0} 这个文件；"
+                f"先把代码 Write 到 workspace 内的脚本文件，再 {argv0} 这个文件；"
                 f"否则直接 {argv0} <现有脚本路径> [args...]",
                 argv0=argv0,
             )
         if not is_path_inside_workspace(script_arg, workspace):
             return PolicyViolation(
                 reason=f"{argv0} 脚本路径不在 workspace 内: {script_arg}。"
-                f"workspace 是当前 cwd，目标脚本应当用相对路径如 ./xxx.py 或 .claude/skills/.../xxx.py",
+                f"workspace 是当前 cwd，目标脚本应当用相对路径如 ./xxx.js 或 .claude/skills/.../xxx.js",
                 argv0=argv0,
                 path=script_arg,
             )

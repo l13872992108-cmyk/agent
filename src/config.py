@@ -512,6 +512,15 @@ _ARTIFACT_REPAIR_POLICY = """\
 """
 
 
+_EXECUTION_ENVIRONMENT = """\
+<EXECUTION_ENVIRONMENT>
+
+Bash 是受限环境，不是通用代码执行器：`python` / `python3` 解释器不可用，写 `.py` 脚本再运行一律被拒。不要为做数据处理、统计、格式转换、文件 / 文档生成去编写 Python 脚本——写完也跑不了，只会浪费这一轮推理。需要计算 / 整理 / 转换 / 生成时，直接在推理中完成，或使用平台 / 当前 skill 提供的工具（MCP 工具、skill 声明的工作流与产出方式）。`pip` / `npm` / `curl` / `wget` / `git` 等装包与网络命令同样被拒，不要尝试安装依赖或联网拉取。需要运行脚本的工作流（如用 `node` 编译产物）由对应 skill 显式说明，没说明就是不需要跑脚本。
+
+</EXECUTION_ENVIRONMENT>
+"""
+
+
 def _build_system_prompt() -> SystemPromptPreset:
     """Default ``claude_code`` preset with platform-level cross-cutting anchors.
 
@@ -534,6 +543,11 @@ def _build_system_prompt() -> SystemPromptPreset:
        Phrased generally so it's relevant to every skill, not just those with a
        validation gate; lives at the platform layer as a domain-agnostic
        invariant.
+    4. ``_EXECUTION_ENVIRONMENT`` — tells the model up front that Bash is a
+       restricted environment (``python``/``python3`` denied, no installs, no
+       network), so it doesn't author a Python script and waste a turn
+       discovering it can't run. Mirrors the Bash policy (constants.py) at the
+       prompt layer; the denylist is the hard block, this is the cheap heads-up.
 
 
     ``exclude_dynamic_sections=True`` strips per-call mutables (cwd, git
@@ -564,6 +578,8 @@ def _build_system_prompt() -> SystemPromptPreset:
             + _TOOL_DISPATCH_POLICY
             + "\n"
             + _ARTIFACT_REPAIR_POLICY
+            + "\n"
+            + _EXECUTION_ENVIRONMENT
         ),
         exclude_dynamic_sections=True,
     )
