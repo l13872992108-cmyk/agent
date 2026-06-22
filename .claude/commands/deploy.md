@@ -16,7 +16,7 @@ allowed-tools: Bash, Read
 
 | 用户说 | 行为 |
 |---|---|
-| （空）/ “部署” | 跑完整流程（Phase 0→3）|
+| （空）/ “部署” | 跑完整流程（Phase 0→3，**含 Phase 1.5 活动闸门：无流量/无在途任务才重启**）|
 | `skill-change` / “改了 skill” | 完整流程 + **Phase 4**（刷新在跑会话的 workspace skill 快照）|
 | `status` | 只跑 Phase 3 状态检查 |
 
@@ -38,6 +38,20 @@ bash scripts/local_build_upload.sh
 ```
 buildx linux/amd64 → tar → scp 到 `platform@datavibe:/home/platform/svr/agent-skill-platform/` → chown `platform:platform`。
 看 `#NN COPY project_sources/` 那层 **不是 CACHED**（DONE），才说明 skill 改动进了镜像。
+
+## Phase 1.5 — 活动闸门（**部署前必跑，紧挨 Phase 2，不过就停**）
+
+> Phase 2 会**替换容器**，正在跑的 turn（SDK 子进程）会被直接杀掉。所以在执行 `server_load_and_run.sh` **之前**，必须确认线上没有在途任务、近期没有流量。**只有闸门 GO（exit 0）才执行 Phase 2**；NO-GO 就等到空闲再部署（构建产物已在服务器，等多久都不用重传）。
+
+```bash
+ssh datavibe 'sudo -iu platform bash -lc "podman exec -i agent-skill-platform python3 -"' \
+  < scripts/check_no_active_traffic.py
+```
+两道检查（脚本 `scripts/check_no_active_traffic.py`，在跑容器内执行）：
+- **在途 turn**：DB `turn_status ∈ {running, queued, interrupted_resumable}` 任一 > 0 → NO-GO（重启会打断）。
+- **近 5 分钟 request 流量**：agent.log 只数 request 关联标记（`[request-*]`/`[turn-*]`/`[session-usage]`，排除后台 `[load-snapshot]` 等噪音），用日志自身最新时间戳当 "now" 规避时区差。
+- DB / 日志读不到时 **fail-closed（NO-GO）**——宁可不部署也不盲发。
+- 期望输出末行 `GO: ...` 且 `EXIT=0`。看到 `NO-GO: ...` 则停，过几分钟重跑闸门，**别**手动跳过直接 Phase 2。
 
 ## Phase 2 — 服务器侧 load + 重启（固定写法）
 
