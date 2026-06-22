@@ -14,11 +14,12 @@ from config import (
 )
 from security import PromptInjectionError
 
-from .. import runner, sessions
+from .. import csip, runner, sessions
 from ..csip import SkillNotInstalledError
 from ..models import (
     AsyncStartRequest,
     AsyncStartResponse,
+    SkillMetaResponse,
     SkillRunRequest,
     SkillRunResponse,
 )
@@ -160,3 +161,23 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         request: Request, project: str, skill: str, req: AsyncStartRequest
     ):
         return await _execute_async(request, project, skill, req)
+
+    @app.get(
+        "/api/v1/projects/{project}/conversations/{skill}/meta",
+        response_model=SkillMetaResponse,
+    )
+    async def skill_meta(request: Request, project: str, skill: str):
+        # Out-of-band read of a skill's upgrade metadata (version + curated
+        # user-facing note + handoff prompt). Server-to-server only (geo-backend
+        # snapshots ``version`` at session start, then polls this to decide
+        # whether to raise an upgrade banner). Returns nulls for a skill that
+        # never declared the fields — caller simply shows no banner.
+        request_id = request.state.request_id
+        _check_project_exists(request_id, project)
+        _check_skill_declared(request_id, project, skill)
+        version, upgrade_note, handoff_prompt = csip.read_skill_upgrade_meta(
+            skill, resolve_project_cwd(project)
+        )
+        return SkillMetaResponse(
+            version=version, upgrade_note=upgrade_note, handoff_prompt=handoff_prompt
+        )

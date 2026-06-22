@@ -109,6 +109,37 @@ def test_gate_kind_to_marker_covers_all_kinds():
 # Marker quick reference auto-injection
 # ---------------------------------------------------------------------------
 
+def _write_skill(root, name, frontmatter_body):
+    skill_dir = root / ".claude" / "skills" / name
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: t\n{frontmatter_body}---\n\nbody\n",
+        encoding="utf-8",
+    )
+
+
+def test_read_skill_upgrade_meta_reads_all_fields(tmp_path):
+    _write_skill(
+        tmp_path,
+        "demo",
+        "version: 3\nupgrade_note: 流程升级了\nhandoff_prompt: |\n  生成摘要\n  第二行\n",
+    )
+    version, note, prompt = csip.read_skill_upgrade_meta("demo", tmp_path)
+    assert version == 3
+    assert note == "流程升级了"
+    assert prompt == "生成摘要\n第二行"
+
+
+def test_read_skill_upgrade_meta_absent_fields_are_none(tmp_path):
+    # A skill that never declared upgrade metadata → all None (no banner).
+    _write_skill(tmp_path, "demo", "")
+    assert csip.read_skill_upgrade_meta("demo", tmp_path) == (None, None, None)
+
+
+def test_read_skill_upgrade_meta_missing_skill_is_none(tmp_path):
+    assert csip.read_skill_upgrade_meta("nope", tmp_path) == (None, None, None)
+
+
 def test_marker_quick_reference_emits_per_gate_template(tmp_path):
     """Every declared gate gets an exact-shape ``[STATE: ...]`` template
     in the prompt header, mapping kind → status/user_action."""

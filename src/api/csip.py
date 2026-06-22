@@ -313,6 +313,16 @@ class SkillFrontmatter(BaseModel):
     name: str
     description: str | None = None
     csip: CSIPSection | None = None
+    # Optional skill-upgrade metadata (surfaced to clients via the project-meta
+    # endpoint so a long-running session can be told its methodology improved).
+    # ``version`` is a monotonic integer bumped only on a substantive change;
+    # ``upgrade_note`` is a curated user-facing line (no skill internals);
+    # ``handoff_prompt`` is the pre-written prompt a user sends in the old
+    # session to distil a portable carry-over brief. All optional — a skill
+    # without them simply never raises an upgrade banner.
+    version: int | None = None
+    upgrade_note: str | None = None
+    handoff_prompt: str | None = None
     model_config = ConfigDict(extra="allow")
 
 
@@ -782,6 +792,29 @@ class SkillPrompt:
     prompt: str
     catalog: StageCatalog
     raw_content: str = ""
+
+
+def read_skill_upgrade_meta(
+    skill_name: str,
+    project_cwd: str | Path,
+) -> tuple[int | None, str | None, str | None]:
+    """Read ``(version, upgrade_note, handoff_prompt)`` from a project's SKILL.md.
+
+    Reads from the generated project tree (``<project_cwd>/.claude/skills/<skill>/``),
+    not a session workspace — this is queried out-of-band (no session) by the
+    project-meta endpoint. Lenient: any missing file / unparseable frontmatter /
+    absent field returns ``None`` in that slot rather than raising, so a skill
+    that never opted into upgrade metadata simply reports no version.
+    """
+    skill_path = Path(project_cwd) / ".claude" / "skills" / skill_name / "SKILL.md"
+    if not skill_path.is_file():
+        return (None, None, None)
+    try:
+        frontmatter = _parse_frontmatter(skill_path.read_text(encoding="utf-8"))
+        fm = SkillFrontmatter.model_validate(frontmatter)
+    except (OSError, ValidationError):
+        return (None, None, None)
+    return (fm.version, fm.upgrade_note, fm.handoff_prompt)
 
 
 def _load_skill(

@@ -287,6 +287,22 @@ class AsyncContinueResponse(BaseModel):
     status: str = Field(default="queued")
 
 
+class SkillMetaResponse(BaseModel):
+    """Skill-upgrade metadata for a project's skill (read from SKILL.md frontmatter).
+
+    All fields optional — a skill that never declared upgrade metadata returns
+    nulls, and the caller simply never raises an upgrade banner. ``upgrade_note``
+    and ``handoff_prompt`` are user-facing curated strings; ``version`` is a
+    monotonic integer bumped only on a substantive methodology change.
+    """
+
+    version: int | None = Field(default=None, description="单调递增的方法论版本号")
+    upgrade_note: str | None = Field(default=None, description="面向用户的升级说明")
+    handoff_prompt: str | None = Field(
+        default=None, description="生成交接摘要的预写提示词"
+    )
+
+
 class InterruptResponse(BaseModel):
     """Result of POST /sessions/{id}/interrupt.
 
