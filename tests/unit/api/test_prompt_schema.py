@@ -74,6 +74,20 @@ def test_self_contained_prompt_constant_is_balanced(name, text, expected_tag):
     )
 
 
+def test_marker_reanchor_demonstrates_parser_shape():
+    """The per-turn re-anchor reminder must embed the EXACT marker shape the
+    parser accepts. It's a hand-written string injected into every prompt; if
+    it drifts from ``STATE_MARKER_RE`` (e.g. a field renamed/reordered) the
+    platform would teach the model a shape its own parser rejects, silently.
+    Assert the contract instead of trusting the literal."""
+    from api.chat.marker import STATE_MARKER_RE
+
+    assert STATE_MARKER_RE.search(_MARKER_REANCHOR), (
+        "_MARKER_REANCHOR no longer contains a marker matching STATE_MARKER_RE — "
+        "the injected reminder and the parser have drifted apart"
+    )
+
+
 def test_marker_section_split_constants():
     """`<CRITICAL_MARKER_FIDELITY>` is split across HEADER (open) and
     FOOTER (close) with per-skill content in between. Verify each fragment

@@ -159,6 +159,13 @@ async def _stream_producer(
             model_for_summary,
         )
         skill_name = meta.get("skill_name") or ""
+        # Consecutive missing-required-output blocks carried on the persisted
+        # session_state (mirrors batch ``_collect_with_outputs_retry``): lets the
+        # outputs-retry escalate to manual_intervention after N straight misses
+        # instead of nudging every turn forever.
+        prior_output_block_count = int(
+            (meta.get("session_state") or {}).get("output_block_count", 0)
+        )
         _load_metrics.bind_session(
             session_id, skill_name, project_name=project_name or "-"
         )
@@ -194,6 +201,7 @@ async def _stream_producer(
                     thinking_channel=thinking_channel,
                     phase_state=lifecycle.phase_state,
                     raw_text_sink=lifecycle.raw_text_sink,
+                    prior_output_block_count=prior_output_block_count,
                 )
                 return cl, pooled, drive
             finally:
@@ -260,7 +268,7 @@ async def _stream_producer(
         (
             done_flag,
             accumulated_text,
-            _state,
+            session_state,
             _duration_ms,
             _cost_usd,
             sdk_returned,
@@ -278,6 +286,9 @@ async def _stream_producer(
             session_id,
             {
                 "last_active_at": datetime.now(UTC),
+                # Persist session_state (mirrors batch chat path) so the
+                # output_block_count accumulator survives to the next turn.
+                "session_state": session_state,
                 "status": "completed" if done_flag else "active",
             },
         )

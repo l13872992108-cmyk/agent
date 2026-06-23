@@ -47,6 +47,8 @@ ParseReason = Literal[
     "invalid_status",
     "invalid_user_action",
     "gate_status_without_gate_id",
+    "invalid_stage_id",
+    "invalid_gate_id",
 ]
 
 # ``gate`` capture uses ``\S*`` (not ``\S+``) so the regex also matches the
@@ -85,6 +87,27 @@ def count_tools_after_last_report_state(tool_use_blocks: Iterable[Any]) -> int:
     if last_idx == -1:
         return 0
     return len(blocks_list) - last_idx - 1
+
+
+def _validate_against_catalog(
+    stage_id: str, gate_id: str | None, catalog: StageCatalog
+) -> ParseReason | None:
+    """Reject stage/gate ids the manifest doesn't declare.
+
+    Guarded: only fires when the catalog actually declares stages/gates.
+    Conversation-mode skills declare neither (empty label maps), so skipping
+    keeps every free-form stage_id valid for them. When a skill DOES declare
+    stages, an id absent from the manifest is a model typo/hallucination —
+    treating it as a malformed marker (→ retry) beats advancing the workflow to
+    a phantom stage or surfacing a gate the client can't act on. Mirrors the
+    existing status / user_action allow-list checks, just sourced from the
+    per-skill catalog instead of the global vocabulary.
+    """
+    if catalog.stage_labels and stage_id not in catalog.stage_labels:
+        return "invalid_stage_id"
+    if gate_id and catalog.gate_labels and gate_id not in catalog.gate_labels:
+        return "invalid_gate_id"
+    return None
 
 
 def parse_state_from_tool_use(
@@ -146,6 +169,12 @@ def parse_state_from_tool_use(
     if status in GATE_STATUSES and not gate_id:
         logger.warning("[csip-tool] gate status=%s without gate_id", status)
         return None, "gate_status_without_gate_id"
+    catalog_issue = _validate_against_catalog(stage_id, gate_id, catalog)
+    if catalog_issue is not None:
+        logger.warning(
+            "[csip-tool] reason=%s stage=%s gate=%s", catalog_issue, stage_id, gate_id
+        )
+        return None, catalog_issue
 
     return {
         "stage_id": stage_id,
@@ -219,6 +248,12 @@ def parse_state_with_reason(
     if status in GATE_STATUSES and not gate_id:
         logger.warning("[csip-marker] gate status=%s without gate_id", status)
         return None, "gate_status_without_gate_id"
+    catalog_issue = _validate_against_catalog(stage_id, gate_id, catalog)
+    if catalog_issue is not None:
+        logger.warning(
+            "[csip-marker] reason=%s stage=%s gate=%s", catalog_issue, stage_id, gate_id
+        )
+        return None, catalog_issue
 
     return {
         "stage_id": stage_id,

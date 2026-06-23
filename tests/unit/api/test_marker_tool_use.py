@@ -252,3 +252,53 @@ def test_non_dict_input_skipped(catalog_no_gate):
     state, reason = parse_state_from_tool_use(blocks, catalog_no_gate)
     assert state is None
     assert reason == "no_marker"
+
+
+# ---------------------------------------------------------------------------
+# Catalog validation: stage_id / gate_id must be declared in the manifest
+# (guarded — skipped for stageless conversation skills).
+# ---------------------------------------------------------------------------
+
+
+def test_stage_id_not_in_manifest_rejected(catalog_gated):
+    blocks = [
+        _block(_REPORT_STATE, {
+            "stage_id": "ghost_stage",  # not declared
+            "status": "in_progress",
+            "user_action": "none",
+        }),
+    ]
+    state, reason = parse_state_from_tool_use(blocks, catalog_gated)
+    assert state is None
+    assert reason == "invalid_stage_id"
+
+
+def test_gate_id_not_in_manifest_rejected(catalog_gated):
+    blocks = [
+        _block(_REPORT_STATE, {
+            "stage_id": "s1",  # valid stage
+            "status": "waiting_for_confirmation",
+            "user_action": "confirm",
+            "gate_id": "phantom_gate",  # not declared
+        }),
+    ]
+    state, reason = parse_state_from_tool_use(blocks, catalog_gated)
+    assert state is None
+    assert reason == "invalid_gate_id"
+
+
+def test_stageless_catalog_skips_stage_validation():
+    """Conversation-mode skills declare no stages — any stage_id is accepted
+    (the guard only fires when the catalog actually declares stages)."""
+    catalog = csip.build_catalog([], outputs=[])
+    blocks = [
+        _block(_REPORT_STATE, {
+            "stage_id": "free_form_stage",
+            "status": "in_progress",
+            "user_action": "none",
+        }),
+    ]
+    state, reason = parse_state_from_tool_use(blocks, catalog)
+    assert reason is None
+    assert state is not None
+    assert state["stage_id"] == "free_form_stage"

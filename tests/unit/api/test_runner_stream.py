@@ -1446,3 +1446,127 @@ async def test_publish_resources_mid_turn_noop_without_outputs(tmp_results_dir, 
         session_id="s", workspace=str(tmp_path), catalog=csip.StageCatalog(), main_channel=ch,
     )
     assert ch.events == []
+
+
+async def test_stream_outputs_retry_resolves_on_rename(monkeypatch, tmp_path):
+    """SSE-path parity with batch: a terminal turn that claims complete while
+    the required declared output is mis-named gets ONE corrective nudge; when
+    the retry writes the canonical name the turn resolves to workflow_complete
+    and the client never sees the deferred blocked state."""
+    out = tmp_path / "output"
+    out.mkdir()
+    (out / "report.md").write_text("# body", encoding="utf-8")  # wrong name on disk
+    catalog = csip.StageCatalog(
+        outputs=(csip.OutputSpec(name="positioning-report.md", media_type="text/markdown"),)
+    )
+
+    calls = {"n": 0}
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            yield "main", {"event": "state", "data": {
+                "status": "completed", "is_final": True, "stage_id": "step6"}}
+            yield "main", {"event": "turn_end", "data": {
+                "done": True, "duration_ms": 5, "cost_usd": 0.0, "sdk_session_id": "s"}}
+        else:  # retry: model renames to the declared canonical name, re-confirms
+            (out / "positioning-report.md").write_text("# body", encoding="utf-8")
+            yield "main", {"event": "text_chunk", "data": {"text": "已按声明文件名补齐"}}
+            yield "main", {"event": "state", "data": {
+                "status": "completed", "is_final": True, "stage_id": "step6"}}
+            yield "main", {"event": "turn_end", "data": {
+                "done": True, "duration_ms": 3, "cost_usd": 0.0}}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+
+    client = _FakeClient()
+    mc = _CollectChannel()
+    (done_flag, _text, state, _dur, _cost, _sdk, terminal_reason) = (
+        await runner_stream._drive_stream_turn(
+            session_id="sid", client=client, catalog=catalog, workspace=str(tmp_path),
+            timeout=30, lang="zh", main_channel=mc, thinking_channel=_CollectChannel(),
+            phase_state={"current": None, "last_event_at": 0.0}, raw_text_sink=[],
+        )
+    )
+
+    assert sum("[平台校验]" in q for q in client.queries) == 1  # one nudge, not a loop
+    assert done_flag is True
+    assert state is not None and state.get("is_final") is True
+    assert terminal_reason == "workflow_complete"
+    states = [e["data"] for e in mc.events if e["event"] == "state"]
+    assert states and all(s.get("status") != "blocked" for s in states)  # blocked deferred
+    assert any(s.get("is_final") for s in states)
+
+
+async def test_stream_outputs_retry_blocks_when_still_missing(monkeypatch, tmp_path):
+    """If the corrective nudge fails to produce the declared output, the turn is
+    demoted to blocked (not looped) so the workflow never locks as complete with
+    a required deliverable absent — control returns to the user."""
+    out = tmp_path / "output"
+    out.mkdir()
+    catalog = csip.StageCatalog(
+        outputs=(csip.OutputSpec(name="positioning-report.md", media_type="text/markdown"),)
+    )
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        # both the initial claim and the retry leave the file unwritten
+        yield "main", {"event": "state", "data": {
+            "status": "completed", "is_final": True, "stage_id": "step6"}}
+        yield "main", {"event": "turn_end", "data": {
+            "done": True, "duration_ms": 2, "cost_usd": 0.0, "sdk_session_id": "s"}}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+
+    client = _FakeClient()
+    mc = _CollectChannel()
+    (done_flag, _text, state, _dur, _cost, _sdk, terminal_reason) = (
+        await runner_stream._drive_stream_turn(
+            session_id="sid", client=client, catalog=catalog, workspace=str(tmp_path),
+            timeout=30, lang="zh", main_channel=mc, thinking_channel=_CollectChannel(),
+            phase_state={"current": None, "last_event_at": 0.0}, raw_text_sink=[],
+        )
+    )
+
+    assert sum("[平台校验]" in q for q in client.queries) == 1  # nudged once, not looped
+    assert done_flag is False  # never locks complete
+    assert state is not None and state.get("status") == "blocked"
+    assert state.get("is_final") is False
+    assert state.get("output_block_count") == 1  # first consecutive block
+    assert state.get("user_action_required") == "retry"  # not yet escalated
+    assert terminal_reason != "workflow_complete"
+    states = [e["data"] for e in mc.events if e["event"] == "state"]
+    assert any(s.get("status") == "blocked" for s in states)
+
+
+async def test_stream_outputs_retry_escalates_to_manual_intervention(monkeypatch, tmp_path):
+    """After _OUTPUTS_BLOCK_MAX consecutive blocks (counter carried on the
+    persisted session_state) the demoted state flips user_action to
+    manual_intervention so the client stops auto-prompting a stuck model."""
+    from api.runner.batch import _OUTPUTS_BLOCK_MAX
+
+    out = tmp_path / "output"
+    out.mkdir()
+    catalog = csip.StageCatalog(
+        outputs=(csip.OutputSpec(name="positioning-report.md", media_type="text/markdown"),)
+    )
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        yield "main", {"event": "state", "data": {
+            "status": "completed", "is_final": True, "stage_id": "step6"}}
+        yield "main", {"event": "turn_end", "data": {
+            "done": True, "duration_ms": 2, "cost_usd": 0.0, "sdk_session_id": "s"}}
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+
+    client = _FakeClient()
+    mc = _CollectChannel()
+    (_done, _t, state, _d, _c, _s, _tr) = await runner_stream._drive_stream_turn(
+        session_id="sid", client=client, catalog=catalog, workspace=str(tmp_path),
+        timeout=30, lang="zh", main_channel=mc, thinking_channel=_CollectChannel(),
+        phase_state={"current": None, "last_event_at": 0.0}, raw_text_sink=[],
+        prior_output_block_count=_OUTPUTS_BLOCK_MAX - 1,
+    )
+
+    assert state is not None
+    assert state.get("output_block_count") == _OUTPUTS_BLOCK_MAX
+    assert state.get("user_action_required") == "manual_intervention"

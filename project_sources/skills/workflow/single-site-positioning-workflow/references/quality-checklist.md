@@ -75,6 +75,7 @@
 
 ## 母版 MD 报告检查
 
+- **交付物文件名逐字精确（硬门）**：三件套**只能**叫 `output/positioning-report.md` / `output/positioning-report.html` / `output/figures.json`，无任何别名（`report.md` / `final_report.md` / 下划线 / 中文名 / 项目名前缀都不认）。名字差一字符平台即判 role=intermediate、报告浮不到结果面板。停 gate 前实际列 `output/` 逐字核验；发现错名文件立即用确切名重写并删除错名版
 - 产出了一份完整母版级 MD 报告（按 `report-skeleton.md`，覆盖全部章节，而非步骤输出堆叠）
 - 每章保留「事实 / 推断 / 未决假设」三层分层
 - 每章关键图表以图表块内嵌正文，所有图进 `figures.json`，模型能据此渲染出自含 ECharts HTML

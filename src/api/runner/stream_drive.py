@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import time
+from pathlib import Path
 
 from claude_agent_sdk import ClaudeSDKClient
 from claude_agent_sdk._errors import ProcessError
@@ -24,6 +25,7 @@ import config
 from _logging import get_logger
 
 from .. import csip
+from .. import sse_protocol as proto
 from . import pool as pool
 from .stream_classify import (
     _classify_terminal_reason,
@@ -109,6 +111,7 @@ async def _drive_stream_turn(
     thinking_channel,
     phase_state: dict,
     raw_text_sink: list[str],
+    prior_output_block_count: int = 0,
 ) -> tuple[bool, list[str], dict | None, int | None, float | None, str | None, str]:
     """Drain ``stream_events.stream_turn`` into channels, return summary state.
 
@@ -145,6 +148,16 @@ async def _drive_stream_turn(
     # required declared output is missing — forces done_flag False at return
     # so the SSE fan-out takes the mid-turn (non-final) branch.
     outputs_gate_blocked = False
+    # A terminal workflow-complete turn whose required declared output is
+    # missing: stash the issues + demoted state so the post-drain outputs-retry
+    # can give the model ONE corrective nudge (parity with the batch path's
+    # _collect_with_outputs_retry) before we hand a blocked state back. The
+    # blocked ``state`` event is *deferred* (held, not published) so a retry
+    # that recovers the file lets the client jump straight to final, never
+    # flapping blocked→final.
+    pending_outputs_issues: list[tuple[str, str]] | None = None
+    pending_demoted_state: dict | None = None
+    outputs_retry_attempted = False
     session_state: dict | None = None
     duration_ms: int | None = None
     cost_usd: float | None = None
@@ -186,6 +199,7 @@ async def _drive_stream_turn(
             if ch == "main":
                 event = evt["event"]
                 data = evt["data"]
+                skip_publish = False
                 # Outputs gate (BEFORE publish): a ``state`` event is the
                 # authoritative workflow-lock signal the moment it hits the
                 # wire — datavibe mirrors resources + locks on ``is_final``.
@@ -194,45 +208,66 @@ async def _drive_stream_turn(
                 # post-drain classification (by then the client already saw
                 # ``is_final=true`` and there's no un-sending it). Demoting the
                 # event in place keeps ``session_state`` + the wire consistent.
-                if event == "state":
-                    gated, gate_issues = demote_terminal_state_if_outputs_missing(
+                if event == proto.EVENT_STATE:
+                    term_gated, term_issues = demote_terminal_state_if_outputs_missing(
                         dict(data), workspace, catalog.outputs
                     )
-                    gate_reason = "workflow-complete"
-                    if not gate_issues:
-                        # Not a terminal state (or terminal & complete) — try the
+                    if term_issues and term_gated is not None:
+                        # Workflow claims complete but a required declared output
+                        # is missing. First miss: DON'T publish the blocked state
+                        # — defer it and let the post-drain outputs-retry nudge
+                        # the model (most misses are a mis-named file it can
+                        # rename in one shot). If we already burned the retry,
+                        # demote for real and hand the blocked state back.
+                        if not outputs_retry_attempted:
+                            pending_outputs_issues = term_issues
+                            pending_demoted_state = term_gated
+                            skip_publish = True
+                        else:
+                            outputs_gate_blocked = True
+                            data = term_gated
+                            evt = {"event": proto.EVENT_STATE, "data": term_gated}
+                            logger.warning(
+                                "[outputs-gate] workflow-complete demoted to "
+                                "blocked (post-retry) — required output(s) "
+                                "missing: %s",
+                                [f"{n}:{r}" for n, r in term_issues],
+                            )
+                    else:
+                        # Not terminal (or terminal & complete) — try the
                         # per-step gate guard: an intermediate file tagged for the
                         # stage this turn is pausing at must be on disk before the
-                        # gate reaches the client.
+                        # gate reaches the client. Per-step gates hand back to the
+                        # user regardless, so (mirroring batch) they demote in
+                        # place without a nudge.
                         gated, gate_issues = demote_gate_state_if_stage_outputs_missing(
                             dict(data), workspace, catalog.outputs
                         )
-                        gate_reason = "step-gate"
-                    if gate_issues and gated is not None:
-                        outputs_gate_blocked = True
-                        data = gated
-                        evt = {"event": "state", "data": gated}
-                        logger.warning(
-                            "[outputs-gate] %s state demoted to blocked — "
-                            "required output(s) missing: %s",
-                            gate_reason,
-                            [f"{n}:{r}" for n, r in gate_issues],
-                        )
-                await main_channel.publish(evt)
+                        if gate_issues and gated is not None:
+                            outputs_gate_blocked = True
+                            data = gated
+                            evt = {"event": proto.EVENT_STATE, "data": gated}
+                            logger.warning(
+                                "[outputs-gate] step-gate state demoted to "
+                                "blocked — required output(s) missing: %s",
+                                [f"{n}:{r}" for n, r in gate_issues],
+                            )
+                if not skip_publish:
+                    await main_channel.publish(evt)
                 phase_state["last_event_at"] = time.monotonic()
                 # Latency profiling: `turn_start` is synthesised by
                 # stream_events before the SDK drain begins, so anything
                 # else on the main channel is the first SDK-sourced event.
-                if event != "turn_start" and first_msg_at is None:
+                if event != proto.EVENT_TURN_START and first_msg_at is None:
                     first_msg_at = time.monotonic()
                     logger.info(
                         "[sdk-latency] first_msg after %.0fms (event=%s)",
                         (first_msg_at - turn_started_at) * 1000,
                         event,
                     )
-                if event == "phase":
+                if event == proto.EVENT_PHASE:
                     phase_state["current"] = data.get("phase") or phase_state["current"]
-                elif event == "text_chunk":
+                elif event == proto.EVENT_TEXT_CHUNK:
                     if first_text_at is None:
                         first_text_at = time.monotonic()
                         logger.info(
@@ -240,15 +275,18 @@ async def _drive_stream_turn(
                             (first_text_at - turn_started_at) * 1000,
                         )
                     accumulated_text.append(data.get("text", ""))
-                elif event in ("tool_progress", "tool_progress_done"):
-                    if first_tool_at is None and event == "tool_progress":
+                elif event in (
+                    proto.EVENT_TOOL_PROGRESS,
+                    proto.EVENT_TOOL_PROGRESS_DONE,
+                ):
+                    if first_tool_at is None and event == proto.EVENT_TOOL_PROGRESS:
                         first_tool_at = time.monotonic()
                         logger.info(
                             "[sdk-latency] first_tool after %.0fms (tool=%s)",
                             (first_tool_at - turn_started_at) * 1000,
                             data.get("name") or data.get("tool") or "?",
                         )
-                elif event == "state":
+                elif event == proto.EVENT_STATE:
                     session_state = dict(data)
                     # Mirror api.chat.turn._build_turn_dict so log queries
                     # joining stream + batch sessions don't need two greps.
@@ -259,7 +297,7 @@ async def _drive_stream_turn(
                         data.get("gate_id"),
                     )
                     csip_logged = True
-                elif event == "turn_end":
+                elif event == proto.EVENT_TURN_END:
                     done_flag = bool(data.get("done"))
                     duration_ms = data.get("duration_ms")
                     cost_usd = data.get("cost_usd")
@@ -268,7 +306,10 @@ async def _drive_stream_turn(
                     if pr not in (None, "no_marker"):
                         saw_invalid_marker = True
             else:  # thinking
-                if first_thinking_at is None and evt.get("event") == "thinking_delta":
+                if (
+                    first_thinking_at is None
+                    and evt.get("event") == proto.EVENT_THINKING_DELTA
+                ):
                     first_thinking_at = time.monotonic()
                     logger.info(
                         "[sdk-latency] first_thinking after %.0fms",
@@ -310,7 +351,7 @@ async def _drive_stream_turn(
                         continue
                     event = evt["event"]
                     data = evt["data"]
-                    if event == "state":
+                    if event == proto.EVENT_STATE:
                         # Same outputs gate as the main drain — the retry's
                         # recovered marker is equally authoritative on the wire.
                         gated, gate_issues = demote_terminal_state_if_outputs_missing(
@@ -319,7 +360,7 @@ async def _drive_stream_turn(
                         if gate_issues and gated is not None:
                             outputs_gate_blocked = True
                             data = gated
-                            evt = {"event": "state", "data": gated}
+                            evt = {"event": proto.EVENT_STATE, "data": gated}
                             logger.warning(
                                 "[outputs-gate] (retry) workflow-complete demoted to "
                                 "blocked — required output(s) missing: %s",
@@ -346,7 +387,7 @@ async def _drive_stream_turn(
                             data.get("gate_id"),
                         )
                         csip_logged = True
-                    elif event == "turn_end":
+                    elif event == proto.EVENT_TURN_END:
                         if data.get("duration_ms"):
                             duration_ms = (duration_ms or 0) + int(data["duration_ms"])
                         if data.get("cost_usd"):
@@ -372,6 +413,112 @@ async def _drive_stream_turn(
                 "[csip-stream-retry-result] outcome=%s retry_duration_ms=%.0f",
                 "success" if csip_logged else "still_no_marker",
                 retry_duration_ms,
+            )
+
+        # Outputs-retry: the terminal turn claimed complete but a required
+        # declared output was missing (its blocked state was deferred above,
+        # not yet on the wire). Give the model ONE corrective nudge — the same
+        # ``[平台校验]`` prompt the batch path uses, which lists the files now in
+        # ``output/`` so a mis-named report can be *renamed* rather than
+        # regenerated — and re-drive once. Closes the SSE/batch asymmetry where
+        # stream mode (datavibe) only demoted and stranded the user to re-prompt
+        # by hand. Generic across skills: keys off ``catalog.outputs``, not any
+        # one skill. Bounded to one attempt; if the file is still missing after
+        # the nudge we publish the deferred blocked state so the workflow never
+        # locks as complete with a required deliverable absent.
+        if pending_outputs_issues is not None and not outputs_retry_attempted:
+            outputs_retry_attempted = True
+            from .batch import (
+                _OUTPUTS_RETRY_TIMEOUT_CAP,
+                _apply_output_block_escalation,
+                _build_outputs_retry_prompt,
+            )
+
+            def _escalate(state: dict) -> None:
+                # Consecutive-block counter (read from the persisted
+                # session_state by the producer) → manual_intervention at the
+                # cap. Shared rule with the batch path; see
+                # ``batch._apply_output_block_escalation``.
+                _apply_output_block_escalation(state, prior_output_block_count)
+
+            logger.info(
+                "[outputs-stream-retry] nudging LLM — %d required output(s) failed: %s",
+                len(pending_outputs_issues),
+                [f"{n}:{r}" for n, r in pending_outputs_issues],
+            )
+            retry_started_at = time.monotonic()
+            recovered_state: dict | None = None
+            try:
+                await client.query(
+                    _build_outputs_retry_prompt(
+                        pending_outputs_issues,
+                        Path(workspace) if workspace else None,
+                    )
+                )
+                async for ch, evt in stream_events.stream_turn(
+                    client,
+                    catalog,
+                    timeout=min(timeout, _OUTPUTS_RETRY_TIMEOUT_CAP),
+                    lang=lang,
+                    raw_text_sink=raw_text_sink,
+                ):
+                    if ch != "main":
+                        continue
+                    event = evt["event"]
+                    data = evt["data"]
+                    if event == proto.EVENT_TEXT_CHUNK:
+                        # Corrective prose is genuinely new (the model writing /
+                        # renaming the file) — stream it so the user sees the
+                        # self-heal, and feed the summary like the main drain.
+                        accumulated_text.append(data.get("text", ""))
+                        await main_channel.publish(evt)
+                    elif event == proto.EVENT_STATE:
+                        gated, issues_after = demote_terminal_state_if_outputs_missing(
+                            dict(data), workspace, catalog.outputs
+                        )
+                        if issues_after and gated is not None:
+                            outputs_gate_blocked = True
+                            _escalate(gated)
+                            data = gated
+                            evt = {"event": proto.EVENT_STATE, "data": gated}
+                            logger.warning(
+                                "[outputs-gate] (retry) workflow-complete still "
+                                "missing required output(s): %s block_count=%d",
+                                [f"{n}:{r}" for n, r in issues_after],
+                                gated.get("output_block_count", 0),
+                            )
+                        session_state = dict(data)
+                        recovered_state = session_state
+                        await main_channel.publish(evt)
+                    elif event == proto.EVENT_TURN_END:
+                        # Capture done/duration/cost but don't republish the
+                        # turn_end frame (mirrors the no-marker retry): the
+                        # recovered ``state`` event is the authoritative wire
+                        # signal; the producer emits the real completion after
+                        # _drive_stream_turn returns.
+                        if data.get("done"):
+                            done_flag = True
+                        if data.get("duration_ms"):
+                            duration_ms = (duration_ms or 0) + int(data["duration_ms"])
+                        if data.get("cost_usd"):
+                            cost_usd = (cost_usd or 0.0) + float(data["cost_usd"])
+            except Exception as exc:
+                logger.warning("[outputs-stream-retry] failed: %s", exc)
+            if recovered_state is None:
+                # Retry emitted no marker — fall back to the deferred blocked
+                # state so the workflow doesn't lock as complete with the file
+                # still missing.
+                outputs_gate_blocked = True
+                if pending_demoted_state is not None:
+                    _escalate(pending_demoted_state)
+                    await main_channel.publish(
+                        {"event": proto.EVENT_STATE, "data": pending_demoted_state}
+                    )
+                session_state = pending_demoted_state
+            logger.info(
+                "[outputs-stream-retry-result] outcome=%s retry_duration_ms=%.0f",
+                "degraded" if outputs_gate_blocked else "resolved",
+                (time.monotonic() - retry_started_at) * 1000,
             )
     finally:
         # Emit even on cancellation / exception so partial-turn audits
@@ -439,9 +586,9 @@ async def _drive_stream_turn(
         try:
             await main_channel.publish(
                 {
-                    "event": "error",
+                    "event": proto.EVENT_ERROR,
                     "data": {
-                        "code": "csip_invalid_marker",
+                        "code": proto.ERRCODE_CSIP_INVALID_MARKER,
                         "message": (
                             "Model emitted a CSIP marker with invalid syntax "
                             "(missing or malformed required field); workflow "

@@ -69,6 +69,18 @@ _OUTPUTS_RETRY_TIMEOUT_CAP = 600
 _OUTPUTS_BLOCK_MAX = 3
 
 
+def _apply_output_block_escalation(state: dict, prior_output_block_count: int) -> int:
+    """Bump the consecutive-block counter on a demoted state and, at the cap,
+    flip user_action to ``manual_intervention``. Returns the new count (callers
+    use it for messaging). Shared by the batch + SSE (``stream_drive``)
+    outputs-retry paths so the escalation rule lives in one place."""
+    block_count = prior_output_block_count + 1
+    state["output_block_count"] = block_count
+    if block_count >= _OUTPUTS_BLOCK_MAX:
+        state["user_action_required"] = "manual_intervention"
+    return block_count
+
+
 def _build_outputs_retry_prompt(
     issues: list[tuple[str, str]], workspace: Path | None = None
 ) -> str:
@@ -83,6 +95,8 @@ def _build_outputs_retry_prompt(
     in ``output/`` so a model that mis-named the file can rename rather than
     regenerate from scratch.
     """
+    from .outputs_probe import format_present_files_hint
+
     found: list[str] = []
     if workspace is not None:
         output_dir = workspace / "output"
@@ -111,18 +125,10 @@ def _build_outputs_retry_prompt(
         else:
             bullets.append(f"- `{name}`：{reason}")
 
-    found_ctx = (
-        "\n\noutput/ 当前已有文件："
-        + "、".join(f"`{f}`" for f in found)
-        + "——若其中包含报告内容，直接把该文件 Read 后用 Write 写到声明的正确路径即可，无需重新生成。"
-        if found
-        else ""
-    )
-
     return (
         "[平台校验] 你声明的 csip.outputs 必填产物有以下问题：\n"
         + "\n".join(bullets)
-        + found_ctx
+        + format_present_files_hint(found)
         + "\n\n请修正后回应一句简短确认（不需要重写 [STATE: ...] marker，"
         "也不需要解释原因，专注修正即可）。"
     )
@@ -286,11 +292,11 @@ async def _collect_with_outputs_retry(
         # looping the nudge would spin forever when the model keeps mis-naming
         # the file.
         surviving = "、".join(n for n, _ in issues_after)
-        block_count = prior_output_block_count + 1
         final_demoted = dict(demoted_state or {})
-        final_demoted["output_block_count"] = block_count
-        if block_count >= _OUTPUTS_BLOCK_MAX:
-            final_demoted["user_action_required"] = "manual_intervention"
+        block_count = _apply_output_block_escalation(
+            final_demoted, prior_output_block_count
+        )
+        if final_demoted.get("user_action_required") == "manual_intervention":
             msg = (
                 f"⚠️ 报告已连续 {block_count} 次未按声明文件名落盘（缺：{surviving}）。"
                 "平台已停止自动重试，请人工检查 output/ 目录后重新操作。"

@@ -269,3 +269,24 @@ def test_parse_state_remains_thin_wrapper():
     )
     assert state is not None
     assert state["status"] == "in_progress"
+
+
+def test_parse_state_with_reason_rejects_undeclared_stage():
+    """Populated catalog: a stage_id the manifest doesn't declare is a typo /
+    hallucination → malformed marker (mirrors the tool-use path)."""
+    catalog = StageCatalog(stage_labels={"s1": "S1"})
+    state, reason = parse_state_with_reason(
+        "[STATE: stage=ghost status=in_progress user_action=none]", catalog
+    )
+    assert state is None
+    assert reason == "invalid_stage_id"
+
+
+def test_parse_state_with_reason_rejects_undeclared_gate():
+    catalog = StageCatalog(stage_labels={"s1": "S1"}, gate_labels={"g1": "G1"})
+    state, reason = parse_state_with_reason(
+        "[STATE: stage=s1 status=waiting_for_confirmation user_action=confirm gate=phantom]",
+        catalog,
+    )
+    assert state is None
+    assert reason == "invalid_gate_id"

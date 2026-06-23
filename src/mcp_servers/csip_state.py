@@ -34,11 +34,15 @@ _audit = get_audit_logger()
 
 _SERVER_NAME = "platform"
 _TOOL_NAME = "report_state"
+_CHECK_TOOL_NAME = "check_outputs"
 
 # Full tool name(s) the model sees — single source of truth consumed by
 # ``config.allowed_tools`` (always-included for this server) and the global
 # output-redaction denylist (``security.register_mcp_tool_names``).
-TOOL_NAMES: tuple[str, ...] = (f"mcp__{_SERVER_NAME}__{_TOOL_NAME}",)
+TOOL_NAMES: tuple[str, ...] = (
+    f"mcp__{_SERVER_NAME}__{_TOOL_NAME}",
+    f"mcp__{_SERVER_NAME}__{_CHECK_TOOL_NAME}",
+)
 
 _TOOL_DESCRIPTION = (
     "Commit the runtime state for the turn you just completed. "
@@ -150,6 +154,122 @@ async def report_state(args: dict[str, Any]) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": "ok"}]}
 
 
+# Machine-readable result contract for check_outputs: the returned text ALWAYS
+# starts with exactly one of these tokens. Consumers (and the model) key off the
+# token, never fuzzy prose — exposed as constants so there's one source of truth
+# (tests + docs reference these, not hardcoded strings).
+CHECK_RESULT_PASS = "[check_outputs:pass]"  # noqa: S105 — result token, not a secret
+CHECK_RESULT_BLOCKED = (
+    "[check_outputs:blocked]"  # a required file missing/empty/invalid
+)
+CHECK_RESULT_NOOP = "[check_outputs:noop]"  # skill declares no outputs to check
+CHECK_RESULT_ERROR = (
+    "[check_outputs:error]"  # check couldn't run (no session / load fail)
+)
+
+_CHECK_TOOL_DESCRIPTION = (
+    "Before reporting status=completed, call this to verify the skill's declared "
+    "required outputs exist on disk under their exact filenames. No arguments — "
+    "it reads your session's manifest + workspace itself.\n"
+    "\n"
+    "The reply's FIRST token is the machine-readable result — branch on it exactly, "
+    "do not interpret the prose:\n"
+    f"  {CHECK_RESULT_PASS} — all present; you may report status=completed.\n"
+    f"  {CHECK_RESULT_BLOCKED} — fix the listed files (write/rename to the exact "
+    "name), then call again until it passes.\n"
+    f"  {CHECK_RESULT_NOOP} — this skill declares no outputs; nothing to check.\n"
+    f"  {CHECK_RESULT_ERROR} — the check couldn't run.\n"
+    "\n"
+    "The platform runs the same check server-side and blocks completion when "
+    "required files are absent, so self-checking first avoids a forced retry."
+)
+
+_CHECK_REASON_ZH = {
+    "missing": "在 output/ 目录下找不到",
+    "empty": "文件存在但为空（0 字节）",
+    "invalid_utf8": "声明为文本类型但内容不是有效 UTF-8",
+}
+
+
+def _check_result(token: str, detail: str, *, is_error: bool = False) -> dict[str, Any]:
+    """Build a check_outputs tool result: stable token first, prose after."""
+    out: dict[str, Any] = {"content": [{"type": "text", "text": f"{token} {detail}"}]}
+    if is_error:
+        out["is_error"] = True
+    return out
+
+
+@tool(
+    _CHECK_TOOL_NAME,
+    _CHECK_TOOL_DESCRIPTION,
+    {"type": "object", "properties": {}},
+)
+async def check_outputs(args: dict[str, Any]) -> dict[str, Any]:
+    """Validate the current session's declared required outputs against disk.
+
+    Model-invoked counterpart to the server-side outputs gate
+    (``runner.demote_terminal_state_if_outputs_missing``): same scan, surfaced
+    proactively so the model can self-correct *before* claiming completion
+    rather than being demoted after. The result text leads with a stable
+    ``CHECK_RESULT_*`` token (the machine contract); reads the session via the
+    ``current_session`` ContextVar (set by the runner) — no arguments.
+    """
+    session = current_session() or "-"
+    if session == "-":
+        return _check_result(
+            CHECK_RESULT_ERROR, "no active session context.", is_error=True
+        )
+    # Lazy import — keep the module's load-time graph free of api.* (config
+    # imports this module at startup; api.* pulls config back in). The probe
+    # lives in api/runner (standard type-check) so the loosely-typed
+    # ``sessions.get`` boundary stays out of this strict-gated module.
+    from api.runner.outputs_probe import (
+        format_present_files_hint,
+        probe_required_outputs,
+    )
+
+    try:
+        probe = probe_required_outputs(session)
+    except Exception as exc:  # surface manifest-load failure to the model
+        return _check_result(
+            CHECK_RESULT_ERROR, f"无法加载技能清单：{exc}", is_error=True
+        )
+    if probe is None:
+        return _check_result(
+            CHECK_RESULT_ERROR, "session metadata unavailable.", is_error=True
+        )
+
+    _audit.info(
+        "CHECK_OUTPUTS session=%s declared=%d issues=%d",
+        session,
+        len(probe.required_names),
+        len(probe.issues),
+    )
+
+    if not probe.declared:
+        return _check_result(
+            CHECK_RESULT_NOOP, "本工作流未声明 csip.outputs，无需文件校验。"
+        )
+
+    if not probe.issues:
+        req_names = "、".join(f"`{n}`" for n in probe.required_names)
+        return _check_result(
+            CHECK_RESULT_PASS,
+            f"必填交付物齐全（{req_names}）。可报告 status=completed。",
+        )
+
+    bullets = "\n".join(
+        f"- `{name}`：{_CHECK_REASON_ZH.get(reason, reason)}"
+        for name, reason in probe.issues
+    )
+    return _check_result(
+        CHECK_RESULT_BLOCKED,
+        "以下必填交付物有问题（按确切名修好再调本工具复检）：\n"
+        + bullets
+        + format_present_files_hint(probe.present),
+    )
+
+
 def build_platform_server() -> Any:
     """Create the SDK MCP server (``platform``) for CSIP state reporting.
 
@@ -158,4 +278,4 @@ def build_platform_server() -> Any:
     needs the channel. Caller (``config._build_options``) mounts it
     unconditionally.
     """
-    return create_sdk_mcp_server(name=_SERVER_NAME, tools=[report_state])
+    return create_sdk_mcp_server(name=_SERVER_NAME, tools=[report_state, check_outputs])

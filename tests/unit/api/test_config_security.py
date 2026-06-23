@@ -61,6 +61,7 @@ def test_allowed_tools_offline_snapshot(force_offline):
     assert opts.allowed_tools == [
         "Read", "Bash", "Write", "Edit",
         "mcp__platform__report_state",
+        "mcp__platform__check_outputs",
         "WebSearch", "WebFetch",
     ], (
         "allowed_tools drifted — every change to this list is a security "
@@ -81,6 +82,7 @@ def test_allowed_tools_online_snapshot(force_online):
     assert opts.allowed_tools == [
         "Read", "Bash", "Write", "Edit",
         "mcp__platform__report_state",
+        "mcp__platform__check_outputs",
         config._ONLINE_SEARCH_TOOL_NAME,
     ]
     # Native web tools must be on the deny list so they don't leak through if
