@@ -434,13 +434,9 @@ async def _drive_stream_turn(
                 _build_outputs_retry_prompt,
             )
 
-            def _escalate(state: dict) -> None:
-                # Consecutive-block counter (read from the persisted
-                # session_state by the producer) → manual_intervention at the
-                # cap. Shared rule with the batch path; see
-                # ``batch._apply_output_block_escalation``.
-                _apply_output_block_escalation(state, prior_output_block_count)
-
+            # Consecutive-block counter (read from the persisted session_state by
+            # the producer) → manual_intervention at the cap. Shared rule with the
+            # batch path; see ``batch._apply_output_block_escalation``.
             logger.info(
                 "[outputs-stream-retry] nudging LLM — %d required output(s) failed: %s",
                 len(pending_outputs_issues),
@@ -478,7 +474,9 @@ async def _drive_stream_turn(
                         )
                         if issues_after and gated is not None:
                             outputs_gate_blocked = True
-                            _escalate(gated)
+                            _apply_output_block_escalation(
+                                gated, prior_output_block_count
+                            )
                             data = gated
                             evt = {"event": proto.EVENT_STATE, "data": gated}
                             logger.warning(
@@ -510,7 +508,9 @@ async def _drive_stream_turn(
                 # still missing.
                 outputs_gate_blocked = True
                 if pending_demoted_state is not None:
-                    _escalate(pending_demoted_state)
+                    _apply_output_block_escalation(
+                        pending_demoted_state, prior_output_block_count
+                    )
                     await main_channel.publish(
                         {"event": proto.EVENT_STATE, "data": pending_demoted_state}
                     )

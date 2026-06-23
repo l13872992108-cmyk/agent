@@ -39,6 +39,20 @@ class OutputsProbe:
     declared: bool
 
 
+def session_workspace(session_id: str) -> tuple[str, str] | None:
+    """Resolve a session to ``(workspace_dir, skill_name)``, or ``None`` when the
+    session metadata / workspace can't be resolved. Shared by
+    :func:`probe_required_outputs` and the ``check_references`` MCP tool so the
+    resolution + "unavailable" rule live in one place."""
+    meta = sessions.get(session_id)
+    if not meta:
+        return None
+    workspace = str(meta.get("workspace_dir") or "")
+    if not workspace:
+        return None
+    return workspace, str(meta.get("skill_name") or "")
+
+
 def probe_required_outputs(session_id: str) -> OutputsProbe | None:
     """Probe ``session_id``'s declared outputs against disk.
 
@@ -46,13 +60,10 @@ def probe_required_outputs(session_id: str) -> OutputsProbe | None:
     May raise if the skill manifest fails to load — the caller decides how to
     surface that.
     """
-    meta = sessions.get(session_id)
-    if not meta:
+    resolved = session_workspace(session_id)
+    if resolved is None:
         return None
-    workspace = str(meta.get("workspace_dir") or "")
-    skill_name = str(meta.get("skill_name") or "")
-    if not workspace:
-        return None
+    workspace, skill_name = resolved
 
     catalog = csip.load_catalog(skill_name, workspace)
     declared = list(catalog.outputs)

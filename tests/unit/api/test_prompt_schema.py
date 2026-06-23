@@ -74,6 +74,13 @@ def test_self_contained_prompt_constant_is_balanced(name, text, expected_tag):
     )
 
 
+def test_outputs_block_advertises_check_outputs_self_check():
+    """The declared-outputs system-prompt block must point every skill at the
+    proactive self-check tool, so the model verifies deliverables before
+    status=completed instead of relying on the late server-side demote."""
+    assert "mcp__platform__check_outputs" in _OUTPUTS_BLOCK_HEADER
+
+
 def test_marker_reanchor_demonstrates_parser_shape():
     """The per-turn re-anchor reminder must embed the EXACT marker shape the
     parser accepts. It's a hand-written string injected into every prompt; if

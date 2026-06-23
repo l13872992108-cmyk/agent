@@ -29,6 +29,8 @@ from claude_agent_sdk import create_sdk_mcp_server, tool
 from _logging import current_session, get_logger
 from security import get_audit_logger
 
+from ._tool_result import token_result as _check_result
+
 logger = get_logger(__name__)
 _audit = get_audit_logger()
 
@@ -189,14 +191,6 @@ _CHECK_REASON_ZH = {
     "empty": "文件存在但为空（0 字节）",
     "invalid_utf8": "声明为文本类型但内容不是有效 UTF-8",
 }
-
-
-def _check_result(token: str, detail: str, *, is_error: bool = False) -> dict[str, Any]:
-    """Build a check_outputs tool result: stable token first, prose after."""
-    out: dict[str, Any] = {"content": [{"type": "text", "text": f"{token} {detail}"}]}
-    if is_error:
-        out["is_error"] = True
-    return out
 
 
 @tool(

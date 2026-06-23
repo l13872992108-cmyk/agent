@@ -668,6 +668,9 @@ Path rules — your working directory is already the session workspace, so:
 - Files written anywhere except `output/<declared-name>` are ignored as deliverables.
 - Required files missing at completion will trigger one platform retry, then surface a `missing_required_output` warning.
 
+Self-check before finishing — do NOT skip:
+- Before you emit `status=completed`, call `mcp__platform__check_outputs` (no arguments). It scans this manifest against `output/` and replies with a first-token verdict: `[check_outputs:pass]` (all required deliverables present under their exact names — only then may you complete) or `[check_outputs:blocked]` (lists what's missing / mis-named — fix to the exact declared name, then call again until it passes). The platform runs the same check server-side and will refuse to finalize otherwise, so self-checking first avoids a forced retry.
+
 </OUTPUTS>
 """
 
