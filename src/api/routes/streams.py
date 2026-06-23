@@ -25,6 +25,7 @@ from security import get_audit_logger
 
 from .. import inflight, runner
 from .. import sessions as sessions_mod
+from .. import sse_protocol as proto
 from ..chat.channel import EventChannel
 from ..chat.sse import encode_event
 from ..models import ChatRequest, SkillRunRequest
@@ -181,7 +182,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         sub = await entry.channel.subscribe()
         await entry.channel.publish(
             {
-                "event": "session_id",
+                "event": proto.EVENT_SESSION_ID,
                 "data": {"session_id": session_id},
             }
         )

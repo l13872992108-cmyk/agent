@@ -16,6 +16,8 @@ from collections import deque
 from collections.abc import AsyncIterator
 from typing import Any
 
+from .. import sse_protocol as proto
+
 
 class ChannelClosedError(Exception):
     """Raised when ``subscribe()`` is called after ``close()``."""
@@ -49,7 +51,7 @@ class EventChannel:
             last_thinking_text: str | None = None
             non_thinking_events: list[dict[str, Any]] = []
             for evt in self._backlog:
-                if evt.get("event") == "thinking_delta":
+                if evt.get("event") == proto.EVENT_THINKING_DELTA:
                     last_thinking_text = evt.get("data", {}).get("delta", "")
                 else:
                     non_thinking_events.append(evt)
@@ -58,7 +60,7 @@ class EventChannel:
             if last_thinking_text is not None:
                 await q.put(
                     {
-                        "event": "thinking_full",
+                        "event": proto.EVENT_THINKING_FULL,
                         "data": {"text": last_thinking_text},
                     }
                 )

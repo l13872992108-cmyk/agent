@@ -25,6 +25,7 @@ from _request_usage import RequestUsage
 from security import PromptInjectionError, find_missing_kb_files
 
 from .. import csip, sessions, storage
+from .. import sse_protocol as proto
 
 logger = get_logger("api.runner")
 
@@ -44,7 +45,7 @@ async def _publish_request_end_and_done(
     """
     await main_channel.publish(
         {
-            "event": "request_end",
+            "event": proto.EVENT_REQUEST_END,
             "data": {"total_tokens": request_usage.to_dict()},
         }
     )
@@ -55,7 +56,7 @@ async def _publish_request_end_and_done(
     # the new field.
     await main_channel.publish(
         {
-            "event": "done",
+            "event": proto.EVENT_DONE,
             "data": {"terminal_reason": terminal_reason},
         }
     )
@@ -145,7 +146,7 @@ async def _publish_done_trailers(
     resources = storage.list_session_resources(session_id)
     await main_channel.publish(
         {
-            "event": "warnings",
+            "event": proto.EVENT_WARNINGS,
             "data": {"warnings": warnings, "resources": resources},
         }
     )
@@ -159,7 +160,7 @@ async def _publish_done_trailers(
             summary_text = "工作流已完成。"
     await main_channel.publish(
         {
-            "event": "summary",
+            "event": proto.EVENT_SUMMARY,
             "data": {"summary": summary_text},
         }
     )
@@ -204,7 +205,7 @@ async def _publish_resources_mid_turn(
     ]
     await main_channel.publish(
         {
-            "event": "warnings",
+            "event": proto.EVENT_WARNINGS,
             "data": {"warnings": warnings, "resources": resources},
         }
     )
@@ -226,7 +227,7 @@ async def _publish_terminal_error(
     # instead of looking like a transient outage. The message text stays
     # generic — never echo the matched keyword (see _UNTRUSTED_DATA_ANCHOR).
     if isinstance(exc, PromptInjectionError):
-        code = "content_policy"
+        code = proto.ERRCODE_CONTENT_POLICY
         # Message authoritatively lives on the exception (guard.py:616) —
         # don't duplicate the literal here.
         msg = str(exc)
@@ -235,13 +236,13 @@ async def _publish_terminal_error(
         # request error, not a transient outage. Distinct non-retryable code so
         # the frontend stops the SSE retry loop (mirrors the sync path's HTTP
         # 400 fail-loud). Message is on the exception (no keyword echo concern).
-        code = "invalid_upstream"
+        code = proto.ERRCODE_INVALID_UPSTREAM
         msg = str(exc)
     elif is_cancel:
-        code = "interrupted"
+        code = proto.ERRCODE_INTERRUPTED
         msg = "Turn interrupted"
     else:
-        code = "stream_failed"
+        code = proto.ERRCODE_STREAM_FAILED
         msg = "Service temporarily unavailable. Please retry."
     logger.warning("[%s] %s for session=%s: %r", log_tag, code, session_id, exc)
     # Mirror the batch path's ``[turn-failed]`` so dashboards can count
@@ -261,7 +262,7 @@ async def _publish_terminal_error(
         try:
             await ch.publish(
                 {
-                    "event": "error",
+                    "event": proto.EVENT_ERROR,
                     "data": {"code": code, "message": msg},
                 }
             )

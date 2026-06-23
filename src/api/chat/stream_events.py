@@ -59,6 +59,7 @@ from _logging import (
     set_model,
 )
 from _request_usage import record_llm_turn
+from api import sse_protocol as proto
 from security import (
     StreamingSanitizer,
     get_audit_logger,
@@ -167,7 +168,7 @@ async def stream_turn(
     yield (
         _MAIN,
         {
-            "event": "turn_start",
+            "event": proto.EVENT_TURN_START,
             "data": {"turn_id": turn_id, "started_at": _now_iso()},
         },
     )
@@ -192,7 +193,7 @@ async def stream_turn(
         nonlocal last_phase
         if last_phase != new_phase:
             last_phase = new_phase
-            return (_MAIN, {"event": "phase", "data": {"phase": new_phase}})
+            return (_MAIN, {"event": proto.EVENT_PHASE, "data": {"phase": new_phase}})
         return None
 
     async def _drain():
@@ -269,7 +270,7 @@ async def stream_turn(
                             yield (
                                 _MAIN,
                                 {
-                                    "event": "text_chunk",
+                                    "event": proto.EVENT_TEXT_CHUNK,
                                     "data": {"text": chunk},
                                 },
                             )
@@ -289,7 +290,7 @@ async def stream_turn(
                         yield (
                             _THINKING,
                             {
-                                "event": "thinking_delta",
+                                "event": proto.EVENT_THINKING_DELTA,
                                 "data": {"delta": cleaned},
                             },
                         )
@@ -328,7 +329,7 @@ async def stream_turn(
                         yield (
                             _MAIN,
                             {
-                                "event": "tool_progress",
+                                "event": proto.EVENT_TOOL_PROGRESS,
                                 "data": {
                                     **summary,
                                     "tool_use_id": block.id,
@@ -350,7 +351,7 @@ async def stream_turn(
                     yield (
                         _MAIN,
                         {
-                            "event": "tool_progress_done",
+                            "event": proto.EVENT_TOOL_PROGRESS_DONE,
                             "data": {
                                 "tool_use_id": block.tool_use_id,
                                 "ok": not bool(block.is_error),
@@ -371,7 +372,7 @@ async def stream_turn(
                     yield (
                         _MAIN,
                         {
-                            "event": "tool_progress",
+                            "event": proto.EVENT_TOOL_PROGRESS,
                             "data": {
                                 "tool": f"server:{block.name}",
                                 "tool_use_id": block.id,
@@ -383,7 +384,7 @@ async def stream_turn(
                     yield (
                         _MAIN,
                         {
-                            "event": "tool_progress_done",
+                            "event": proto.EVENT_TOOL_PROGRESS_DONE,
                             "data": {
                                 "tool_use_id": block.tool_use_id,
                                 # Server tool results don't carry an explicit
@@ -585,7 +586,7 @@ async def stream_turn(
         yield (
             _MAIN,
             {
-                "event": "text_chunk",
+                "event": proto.EVENT_TEXT_CHUNK,
                 "data": {"text": chunk},
             },
         )
@@ -644,7 +645,7 @@ async def stream_turn(
         yield (
             _MAIN,
             {
-                "event": "state",
+                "event": proto.EVENT_STATE,
                 "data": {
                     "stage_id": state.get("stage_id"),
                     "stage_label": state.get("stage_label"),
@@ -660,7 +661,7 @@ async def stream_turn(
     yield (
         _MAIN,
         {
-            "event": "turn_end",
+            "event": proto.EVENT_TURN_END,
             "data": {
                 "turn_id": turn_id,
                 "done": state["status"] == "completed",

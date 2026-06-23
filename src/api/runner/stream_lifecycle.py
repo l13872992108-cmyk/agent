@@ -37,6 +37,7 @@ from _request_usage import (
 )
 
 from .. import inflight, sessions
+from .. import sse_protocol as proto
 
 logger = get_logger("api.runner")
 
@@ -259,7 +260,7 @@ async def _heartbeat_emitter(
         try:
             await main_channel.publish(
                 {
-                    "event": "heartbeat",
+                    "event": proto.EVENT_HEARTBEAT,
                     "data": {
                         "elapsed_ms": elapsed_ms,
                         "phase": phase,
