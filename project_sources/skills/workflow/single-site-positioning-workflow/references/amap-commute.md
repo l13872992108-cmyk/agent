@@ -97,6 +97,9 @@ Step 1 需要做基于地图的等时通勤圈时，读本文件。
   .modes button.active{background:#1890ff;color:#fff;border-color:#1890ff}
   .legend div{display:flex;align-items:center;gap:6px;margin:3px 0;font-size:12px}
   .legend i{width:22px;height:12px;border-radius:2px;display:inline-block}
+  /* 兜底：即便下面的 setPrefix(false) 被漏写，也隐掉右下角 "Leaflet" 链接和它后面的 | 分隔符，只留 © 高德地图（合规需要，别删这两行） */
+  .leaflet-control-attribution a[href*="leafletjs"]{display:none}
+  .leaflet-control-attribution a[href*="leafletjs"]+span{display:none}
 </style>
 </head>
 <body>
