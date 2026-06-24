@@ -271,18 +271,27 @@ def test_parse_state_remains_thin_wrapper():
     assert state["status"] == "in_progress"
 
 
-def test_parse_state_with_reason_rejects_undeclared_stage():
-    """Populated catalog: a stage_id the manifest doesn't declare is a typo /
-    hallucination → malformed marker (mirrors the tool-use path)."""
+def test_parse_state_with_reason_accepts_undeclared_stage_with_warning(caplog):
+    """An undeclared stage_id is a cosmetic mismatch, NOT a malformed marker:
+    stage_id is a display label (resolves to None), no control field depends on
+    it. Accept the turn + emit telemetry so a model that hallucinates a stage
+    name never strands the user behind a hard csip_invalid_marker. Holds for
+    any status — not just the terminal completion turn."""
     catalog = StageCatalog(stage_labels={"s1": "S1"})
-    state, reason = parse_state_with_reason(
-        "[STATE: stage=ghost status=in_progress user_action=none]", catalog
-    )
-    assert state is None
-    assert reason == "invalid_stage_id"
+    with caplog.at_level("WARNING"):
+        state, reason = parse_state_with_reason(
+            "[STATE: stage=ghost status=in_progress user_action=none]", catalog
+        )
+    assert reason is None
+    assert state is not None
+    assert state["stage_id"] == "ghost"
+    assert state["stage_label"] is None  # unknown stage → label resolves to None
+    assert any("unknown stage_id=ghost" in r.message for r in caplog.records)
 
 
 def test_parse_state_with_reason_rejects_undeclared_gate():
+    """A gate IS a control field — the client routes approve/reject against it,
+    so an undeclared gate is genuinely broken and stays invalidating."""
     catalog = StageCatalog(stage_labels={"s1": "S1"}, gate_labels={"g1": "G1"})
     state, reason = parse_state_with_reason(
         "[STATE: stage=s1 status=waiting_for_confirmation user_action=confirm gate=phantom]",
@@ -290,3 +299,17 @@ def test_parse_state_with_reason_rejects_undeclared_gate():
     )
     assert state is None
     assert reason == "invalid_gate_id"
+
+
+def test_parse_state_with_reason_accepts_completed_with_undeclared_stage():
+    """The motivating production case: a finished workflow whose final turn
+    hallucinates a semantic stage name must still complete (observed 2026-06-24:
+    ``stage=deliver_report status=completed`` on single-site-positioning)."""
+    catalog = StageCatalog(stage_labels={"step7_decks": "Step 7"})
+    state, reason = parse_state_with_reason(
+        "[STATE: stage=deliver_report status=completed user_action=none]", catalog
+    )
+    assert reason is None
+    assert state is not None
+    assert state["is_final"] is True
+    assert state["stage_label"] is None

@@ -47,7 +47,6 @@ ParseReason = Literal[
     "invalid_status",
     "invalid_user_action",
     "gate_status_without_gate_id",
-    "invalid_stage_id",
     "invalid_gate_id",
 ]
 
@@ -90,21 +89,42 @@ def count_tools_after_last_report_state(tool_use_blocks: Iterable[Any]) -> int:
 
 
 def _validate_against_catalog(
-    stage_id: str, gate_id: str | None, catalog: StageCatalog
+    stage_id: str, gate_id: str | None, catalog: StageCatalog, *, source: str
 ) -> ParseReason | None:
-    """Reject stage/gate ids the manifest doesn't declare.
+    """Catalog conformance for the two non-vocabulary fields — asymmetric on
+    purpose, because ``stage_id`` and ``gate_id`` play different roles.
 
-    Guarded: only fires when the catalog actually declares stages/gates.
-    Conversation-mode skills declare neither (empty label maps), so skipping
-    keeps every free-form stage_id valid for them. When a skill DOES declare
-    stages, an id absent from the manifest is a model typo/hallucination —
-    treating it as a malformed marker (→ retry) beats advancing the workflow to
-    a phantom stage or surfacing a gate the client can't act on. Mirrors the
-    existing status / user_action allow-list checks, just sourced from the
-    per-skill catalog instead of the global vocabulary.
+    Both checks fire only when the catalog actually declares stages/gates;
+    conversation-mode skills declare neither (empty label maps), so every
+    free-form id stays valid for them.
+
+    **stage_id → accept + telemetry, NEVER invalidating.** ``stage_id`` is a
+    display label, not a control field: ``stage_label`` returns ``None`` for an
+    unknown id (never crashes), and nothing downstream advances on it (gate UI
+    keys off ``gate_id``, completion off ``status``, per-gate output enforcement
+    off a declared ``stage`` tag). So an undeclared stage is a cosmetic
+    mismatch, not a protocol failure — rejecting it as a malformed marker is
+    strictly worse than accepting it, because it converts an otherwise-valid
+    turn into a hard ``csip_invalid_marker`` error that strands the user.
+    Models reliably hallucinate a semantic stage name at the final delivery turn
+    (observed 2026-06-24 on single-site-positioning-workflow:
+    ``stage=deliver_report status=completed`` rejected 4× and the retry repeated
+    the same hallucination, so the finished workflow surfaced an error instead
+    of completing). We accept and emit a warning so skill authors still see the
+    drift, but the user never pays for it.
+
+    **gate_id → invalidating.** A gate IS a control field: the client routes the
+    user's approve/reject against ``gate_id``, so a gate the manifest doesn't
+    declare is genuinely broken — the action would target a nonexistent gate and
+    silently stall. Failing loud (→ retry → ``csip_invalid_marker`` only if the
+    retry also can't name a real gate) is the reliable failure mode here.
     """
     if catalog.stage_labels and stage_id not in catalog.stage_labels:
-        return "invalid_stage_id"
+        logger.warning(
+            "[%s] unknown stage_id=%s (accepted; label resolves to None)",
+            source,
+            stage_id,
+        )
     if gate_id and catalog.gate_labels and gate_id not in catalog.gate_labels:
         return "invalid_gate_id"
     return None
@@ -169,7 +189,9 @@ def parse_state_from_tool_use(
     if status in GATE_STATUSES and not gate_id:
         logger.warning("[csip-tool] gate status=%s without gate_id", status)
         return None, "gate_status_without_gate_id"
-    catalog_issue = _validate_against_catalog(stage_id, gate_id, catalog)
+    catalog_issue = _validate_against_catalog(
+        stage_id, gate_id, catalog, source="csip-tool"
+    )
     if catalog_issue is not None:
         logger.warning(
             "[csip-tool] reason=%s stage=%s gate=%s", catalog_issue, stage_id, gate_id
@@ -248,7 +270,9 @@ def parse_state_with_reason(
     if status in GATE_STATUSES and not gate_id:
         logger.warning("[csip-marker] gate status=%s without gate_id", status)
         return None, "gate_status_without_gate_id"
-    catalog_issue = _validate_against_catalog(stage_id, gate_id, catalog)
+    catalog_issue = _validate_against_catalog(
+        stage_id, gate_id, catalog, source="csip-marker"
+    )
     if catalog_issue is not None:
         logger.warning(
             "[csip-marker] reason=%s stage=%s gate=%s", catalog_issue, stage_id, gate_id

@@ -260,7 +260,10 @@ def test_non_dict_input_skipped(catalog_no_gate):
 # ---------------------------------------------------------------------------
 
 
-def test_stage_id_not_in_manifest_rejected(catalog_gated):
+def test_stage_id_not_in_manifest_accepted(catalog_gated):
+    """An undeclared stage_id is cosmetic (display label only) — accept the
+    turn rather than invalidate it, mirroring the prose path. Holds for any
+    status; the terminal-completion subcase is covered separately below."""
     blocks = [
         _block(_REPORT_STATE, {
             "stage_id": "ghost_stage",  # not declared
@@ -269,8 +272,27 @@ def test_stage_id_not_in_manifest_rejected(catalog_gated):
         }),
     ]
     state, reason = parse_state_from_tool_use(blocks, catalog_gated)
-    assert state is None
-    assert reason == "invalid_stage_id"
+    assert reason is None
+    assert state is not None
+    assert state["stage_id"] == "ghost_stage"
+    assert state["stage_label"] is None
+
+
+def test_completed_with_undeclared_stage_accepted(catalog_gated):
+    """Terminal ``status=completed`` is exempt from stage validation — an
+    unknown stage_id on a finished workflow is a cosmetic label, not a control
+    defect, so completion must not be downgraded to a hard error."""
+    blocks = [
+        _block(_REPORT_STATE, {
+            "stage_id": "deliver_report",  # hallucinated, not declared
+            "status": "completed",
+            "user_action": "none",
+        }),
+    ]
+    state, reason = parse_state_from_tool_use(blocks, catalog_gated)
+    assert reason is None
+    assert state is not None
+    assert state["is_final"] is True
 
 
 def test_gate_id_not_in_manifest_rejected(catalog_gated):
