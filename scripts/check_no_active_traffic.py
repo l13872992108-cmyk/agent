@@ -55,6 +55,7 @@ def _parse_ts(line: str) -> datetime.datetime | None:
 
 newest: datetime.datetime | None = None
 last_req: datetime.datetime | None = None
+log_ok = False
 try:
     with open("/app/logs/agent.log", errors="ignore") as fh:
         for line in fh.readlines()[-5000:]:  # tail is enough; background spams it
@@ -64,11 +65,18 @@ try:
             newest = ts
             if _REQ.search(line):
                 last_req = ts
+    log_ok = True
 except OSError as exc:
     nogo.append(f"无法读取 agent.log: {exc}")
 
 req_age = None
-if newest is not None and last_req is not None:
+if newest is None:
+    # 日志可读但取不到任何时间戳（空 / 刚轮转 / 格式漂移）—— 定不出 "now",
+    # 无法判断近期流量。与上面 DB 不可读一样 fail-closed,别静默放行。
+    # (OSError 分支已记过自己的 nogo,这里只补 "读到了但解析不出" 的情况。)
+    if log_ok:
+        nogo.append("agent.log 无可解析时间戳,无法判断近期流量,fail-closed")
+elif last_req is not None:
     req_age = (newest - last_req).total_seconds()
     if (newest - last_req) < WINDOW:
         nogo.append(f"近 {int(req_age)}s 内有 request 流量 (< {int(WINDOW.total_seconds())}s)")
