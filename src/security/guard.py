@@ -32,6 +32,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -162,6 +163,45 @@ def _deny_filename(file_path: str, tool_name: str) -> dict:
     }
 
 
+def _is_internal_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True if ``ip`` falls in any range we never want to reach outbound."""
+    return (
+        ip.is_loopback
+        or ip.is_link_local
+        or ip.is_private
+        or ip.is_multicast
+        or ip.is_unspecified
+        or ip.is_reserved
+    )
+
+
+def _ipv4_from_any_encoding(host: str) -> ipaddress.IPv4Address | None:
+    """Resolve an IPv4 literal written in any ``inet_aton``-accepted form.
+
+    ``ipaddress.ip_address`` only accepts canonical dotted-decimal
+    (``127.0.0.1``) and rejects everything else. But the downstream fetcher
+    (curl / libc ``getaddrinfo`` / most HTTP clients) treats alternate
+    encodings as numeric literals and resolves them the same way ``inet_aton``
+    does: decimal integer (``2130706433``), hex (``0x7f000001``), octal
+    (``0177.0.0.1``) and short forms (``127.1``) all reach 127.0.0.1.
+
+    So a raw ``ipaddress`` parse would send these down the "treat as hostname →
+    allow" branch and a URL whose host is ``2130706433`` would silently hit
+    loopback.
+    Normalising through ``inet_aton`` makes the internal-range check below see
+    the same address the fetch will actually connect to. IPv4-only by design —
+    ``ipaddress`` already canonicalises every IPv6 spelling.
+
+    Returns ``None`` for genuine (non-numeric) hostnames, which then fall
+    through to the DNS-rebinding / L3 path documented in the caller.
+    """
+    try:
+        packed = socket.inet_aton(host)
+    except OSError:
+        return None
+    return ipaddress.IPv4Address(packed)
+
+
 def _classify_ssrf_target(url: str) -> str | None:
     """Decide whether ``url`` resolves to an internal target. Fail-closed.
 
@@ -169,16 +209,32 @@ def _classify_ssrf_target(url: str) -> str | None:
     used in audit logs. The check has two layers:
 
     1. ``urlparse`` + scheme allowlist (only http / https).
-    2. Hostname extraction → literal-IP path uses ``ipaddress`` and rejects
+    2. Hostname extraction → literal-IP path uses ``ipaddress`` (plus
+       ``inet_aton`` normalisation for alternate IPv4 encodings) and rejects
        any of six attributes (loopback / link_local / private / multicast /
        unspecified / reserved). Non-IP hostnames are checked against
        ``BLOCKED_HOSTNAMES`` (covers ``localhost``, GCP IMDS, Docker /
        Kubernetes service DNS) and otherwise allowed.
 
-    DNS rebinding (a public hostname that later resolves to an internal IP)
-    is intentionally not handled here — it belongs at the egress firewall.
-    Resolving DNS inside this hook would block the event loop and still race
-    against the actual ``WebFetch`` resolution.
+    SCOPE / WHY THIS HOOK IS NOT THE WHOLE SSRF DEFENCE — read before
+    "fixing" what looks like a gap (see CLAUDE.md「部署硬要求」+
+    docs/92.security.md 防线表):
+
+      This hook only sees the *string in the URL field*. It deterministically
+      catches a literal internal IP (in any encoding, after the normalisation
+      above) and a known-internal hostname. It does NOT, and must not, catch
+      a *public* hostname whose DNS later resolves to an internal IP (DNS
+      rebinding, attacker-controlled A record → 10.x). Resolving DNS here
+      would block the event loop AND still race the real ``WebFetch``
+      resolution, so that class is delegated by design to the mandatory L3
+      egress firewall (reject outbound to RFC1918 / loopback / link-local).
+
+      Consequence for severity triage: a miss at THIS layer is a
+      defence-in-depth hardening item, not a "can reach internal" blocker —
+      the egress firewall is the actual gate. Alternate-encoding literal IPs
+      (handled here) are in-scope because they ARE a literal IP in the URL
+      field; DNS rebinding is out-of-scope because the string is a real public
+      host. Don't conflate the two.
     """
     try:
         parsed = urlparse(url)
@@ -200,21 +256,21 @@ def _classify_ssrf_target(url: str) -> str | None:
     if host_lower in BLOCKED_HOSTNAMES:
         return f"blocked hostname: {host_lower}"
 
-    # Try literal-IP path. ``ip_address`` raises ValueError for hostnames.
+    # Try literal-IP path. ``ip_address`` raises ValueError for hostnames AND
+    # for alternate IPv4 encodings (decimal / hex / octal / short), so fall
+    # back to ``inet_aton`` normalisation before treating the host as a name.
     try:
-        ip = ipaddress.ip_address(host_clean)
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(
+            host_clean
+        )
     except ValueError:
-        # Non-IP hostname; allow. DNS rebinding is L3 concern.
-        return None
+        ip4 = _ipv4_from_any_encoding(host_clean)
+        if ip4 is None:
+            # Genuine hostname; allow. DNS rebinding is an L3 concern.
+            return None
+        ip = ip4
 
-    if (
-        ip.is_loopback
-        or ip.is_link_local
-        or ip.is_private
-        or ip.is_multicast
-        or ip.is_unspecified
-        or ip.is_reserved
-    ):
+    if _is_internal_ip(ip):
         return f"internal IP: {ip.compressed}"
     return None
 

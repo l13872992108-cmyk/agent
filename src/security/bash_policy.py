@@ -16,8 +16,18 @@ module walks a real bash AST (via ``bashlex``) and applies:
    denylist (2026-06-22) — no skill runs model-authored Python.
 
 3. **Write target containment** — every redirect destination (``>``, ``>>``,
-   ``&>``, ``2>``) and every positional arg of write-capable utilities (``tee``,
-   ``cp``/``mv`` destinations) must resolve under the workspace root.
+   ``&>``, ``2>``, plus the clobber/read-write/fd-write forms ``>|`` / ``<>`` /
+   ``>& <path>``) must resolve under the workspace root. Redirects hung on
+   *compound* nodes (``( … )>f`` / ``{ … }>f`` / ``for…done >f`` / ``if…fi >f``)
+   are walked separately because bashlex attaches them to the compound node,
+   not a command node. Positional args of write-capable utilities (``tee``,
+   ``cp``/``mv`` destinations) must also resolve under the workspace.
+
+4. **Read-side path containment + sensitive-file guard** — every positional
+   path arg of a read-capable command must resolve inside the workspace
+   (unconditional realpath, so a bare-name symlink pointing out is caught), and
+   must not name a sensitive file (``SKILL.md`` / ``.env`` / ``*.pem`` …). This
+   makes Bash asset-dimensioned: it can't ``cat`` what Read/Write/Edit refuse.
 
 What this layer does **not** stop — the argv[0]-only check is blind to what an
 allow-listed tool does with its *following* arguments, so any allow-listed tool
@@ -66,6 +76,8 @@ from .constants import (
     BASH_EXECUTABLE_DENYLIST,
     BASH_INTERPRETER_SCRIPT_ARG,
     BASH_MAX_COMMAND_LENGTH,
+    SENSITIVE_EXTENSIONS,
+    SENSITIVE_FILENAMES,
 )
 
 # ---------------------------------------------------------------------------
@@ -184,6 +196,47 @@ def _extract_argv_and_redirects(
     return argv, redirects
 
 
+def _iter_compound_redirects(tree):
+    """Yield (op, target) for redirects hung on compound nodes.
+
+    bashlex attaches the redirect of ``( … )>f`` / ``{ … }>f`` /
+    ``for…done >f`` / ``if…fi >f`` / ``while…done >f`` to the enclosing
+    *compound* node's ``.redirects`` list, NOT to any inner ``command`` node —
+    so ``_iter_command_nodes`` + ``_extract_argv_and_redirects`` never see them.
+    Walk the whole tree and surface those redirects for containment checking.
+    """
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        for part in getattr(node, "redirects", None) or []:
+            if getattr(part, "kind", None) == "redirect":
+                op = getattr(part, "type", "?")
+                output_word = getattr(part, "output", None)
+                target = _word_value(output_word) if output_word is not None else None
+                yield (op, target)
+        for attr in (
+            "parts",
+            "list",
+            "commands",
+            "pipe",
+            "left",
+            "right",
+            "command",
+            "body",
+            "output",
+            "redirects",
+        ):
+            child = getattr(node, attr, None)
+            if child is None:
+                continue
+            if isinstance(child, (list, tuple)):
+                stack.extend(child)
+            else:
+                stack.append(child)
+
+
 # ---------------------------------------------------------------------------
 # Path containment
 # ---------------------------------------------------------------------------
@@ -219,9 +272,18 @@ def is_path_inside_workspace(path: str, workspace: Path) -> bool:
 # Per-command checks
 # ---------------------------------------------------------------------------
 
-# Subset of allowed executables that, when used with a write redirect or
-# with their own destination arg, must have that destination inside workspace.
-_REDIRECT_OPS_WRITE = frozenset({">", ">>", "&>", "2>", "1>", "&>>", "2>>"})
+# Write redirect operators whose target is ALWAYS a file path (never an fd
+# dup). bashlex normalises fd-prefixed forms (``2>`` → ``>``, ``2>>`` → ``>>``,
+# ``2>|`` → ``>|``) so we match on the post-normalisation op string. ``>|``
+# (clobber) and ``<>`` (read-write open) behave exactly like ``>`` for our
+# purposes — both create/write the target — and were previously MISSING, so
+# ``echo x >| /etc/passwd`` slipped past write containment entirely.
+# ``>&`` is handled separately below because ``2>&1`` / ``>&2`` are fd dups
+# with no path target (benign) and must not be force-denied.
+_REDIRECT_OPS_WRITE = frozenset({">", ">>", "&>", "2>", "1>", "&>>", "2>>", ">|", "<>"})
+# fd-duplication-or-write op: ``>& word`` writes to a file when ``word`` is a
+# path, but ``2>&1`` / ``>&2`` duplicate a descriptor (no path → benign).
+_REDIRECT_OP_FD_OR_WRITE = ">&"
 _FILE_PRODUCERS = frozenset({"tee", "cp", "mv", "ln", "tar", "zip", "gzip", "bzip2"})
 
 # Commands whose first positional is a pattern, not a path. We skip workspace
@@ -285,7 +347,103 @@ def _check_command(cmd_node, workspace: Path) -> PolicyViolation | None:
             )
 
     # Redirect targets — every write redirect destination must be in workspace.
+    violation = _check_redirects(redirects, argv0, workspace)
+    if violation:
+        return violation
+
+    # File-producer utilities — their destination args must also be in workspace.
+    if argv0 in _FILE_PRODUCERS:
+        violation = _check_file_producer_paths(argv0, argv, workspace)
+        if violation:
+            return violation
+
+    # Read-side path args — (a) sensitive-filename guard (asset-dimensioned, so
+    # Bash can't read what Read/Write/Edit refuse, e.g. ``cat SKILL.md``), and
+    # (b) workspace containment via unconditional realpath (so a bare-name
+    # symlink ``cat link`` that resolves outside is caught, matching the write
+    # side; ``cat /etc/passwd`` already covered too).
+    violation = _check_argv_path_args(argv0, argv, workspace)
+    if violation:
+        return violation
+
+    return None
+
+
+def _is_sensitive_arg(arg: str) -> bool:
+    """True if ``arg`` names a sensitive file the Read/Write/Edit hooks deny.
+
+    Mirrors ``guard._check_sensitive_path`` so the Bash path is asset-
+    dimensioned too: ``cat SKILL.md`` / ``cat .env`` must fail just like the
+    Read tool. Exact-name / service-account matches are unambiguous. The
+    extension match (``.pem``/``.key``/…) is gated on a path separator so a
+    bare token like a ``jq '.key'`` filter isn't mistaken for ``secrets/x.key``.
+    """
+    base = os.path.basename(arg)
+    if base in SENSITIVE_FILENAMES or base.endswith("-service-account.json"):
+        return True
+    return "/" in arg and os.path.splitext(base)[1].lower() in SENSITIVE_EXTENSIONS
+
+
+def _check_argv_path_args(
+    argv0: str,
+    argv: list[str | None],
+    workspace: Path,
+) -> PolicyViolation | None:
+    """Validate every positional arg of a read-capable command.
+
+    Unconditional ``is_path_inside_workspace`` (realpath) replaces the old
+    "looks like an escape path" pre-filter — a bare relative name still
+    resolves inside the workspace (cwd), so legitimate ops don't false-deny,
+    but a symlink that resolves *outside* is now caught on the read side too.
+    ``grep``/``awk``/``sed`` argv[1] is skipped because it's a pattern, not a
+    path.
+    """
+    skip_first = argv0 in _PATTERN_FIRST
+    positional_index = -1
+    for arg in argv[1:]:
+        if arg is None or arg.startswith("-"):
+            continue
+        positional_index += 1
+        if skip_first and positional_index == 0:
+            continue
+        if _is_sensitive_arg(arg):
+            return PolicyViolation(
+                reason=f"禁止访问敏感文件: {os.path.basename(arg)}",
+                argv0=argv0,
+                path=arg,
+            )
+        if not is_path_inside_workspace(arg, workspace):
+            return PolicyViolation(
+                reason=f"参数路径在 workspace 之外: {arg}",
+                argv0=argv0,
+                path=arg,
+            )
+    return None
+
+
+def _check_redirects(
+    redirects: list[tuple[str, str | None]],
+    argv0: str | None,
+    workspace: Path,
+) -> PolicyViolation | None:
+    """Enforce that every write-redirect destination resolves inside workspace.
+
+    Shared by per-command checks and the compound-node walk (so a redirect
+    hung on ``( … )>f`` / ``{ … }>f`` / ``for…done >f`` / ``if…fi >f`` — which
+    bashlex attaches to the compound node, not a command node — is validated
+    too).
+    """
     for op, target in redirects:
+        if op == _REDIRECT_OP_FD_OR_WRITE:
+            # ``2>&1`` / ``>&2`` → fd duplication, no path target → benign.
+            # ``>& path`` → writes to a file, enforce containment.
+            if target is not None and not is_path_inside_workspace(target, workspace):
+                return PolicyViolation(
+                    reason=f"重定向写入目标不在 workspace: {target}",
+                    argv0=argv0,
+                    path=target,
+                )
+            continue
         if op in _REDIRECT_OPS_WRITE:
             if target is None:
                 return PolicyViolation(
@@ -298,64 +456,6 @@ def _check_command(cmd_node, workspace: Path) -> PolicyViolation | None:
                     argv0=argv0,
                     path=target,
                 )
-
-    # File-producer utilities — their destination args must also be in workspace.
-    if argv0 in _FILE_PRODUCERS:
-        violation = _check_file_producer_paths(argv0, argv, workspace)
-        if violation:
-            return violation
-
-    # Read-side containment — any positional arg that *looks like an absolute
-    # or escaping path* must resolve inside workspace. Closes the gap where
-    # ``cat /etc/passwd`` would otherwise be allowed (cat is on the allowlist;
-    # only writes were checked previously). False positives on grep/awk/sed
-    # patterns are bounded by skipping argv[1] for those.
-    violation = _check_argv_escape_paths(argv0, argv, workspace)
-    if violation:
-        return violation
-
-    return None
-
-
-def _looks_like_escape_path(arg: str) -> bool:
-    """True if the arg syntactically points outside cwd (workspace).
-
-    We only validate args that have a clear escape syntax; bare relative paths
-    like ``output/data.json`` resolve inside workspace by definition (cwd is
-    the workspace) so they're skipped to keep the check cheap and false-
-    positive-free on legitimate skill ops.
-    """
-    return (
-        arg.startswith("/")
-        or arg.startswith("~")
-        or arg == ".."
-        or arg.startswith("../")
-        or "/../" in arg
-        or arg.endswith("/..")
-    )
-
-
-def _check_argv_escape_paths(
-    argv0: str,
-    argv: list[str | None],
-    workspace: Path,
-) -> PolicyViolation | None:
-    skip_first = argv0 in _PATTERN_FIRST
-    positional_index = -1
-    for arg in argv[1:]:
-        if arg is None or arg.startswith("-"):
-            continue
-        positional_index += 1
-        if skip_first and positional_index == 0:
-            continue
-        if not _looks_like_escape_path(arg):
-            continue
-        if not is_path_inside_workspace(arg, workspace):
-            return PolicyViolation(
-                reason=f"参数路径在 workspace 之外: {arg}",
-                argv0=argv0,
-                path=arg,
-            )
     return None
 
 
@@ -448,6 +548,13 @@ def evaluate_bash_command(command: str, workspace: Path) -> PolicyViolation | No
             violation = _check_command(cmd_node, workspace)
             if violation is not None:
                 return violation
+        # Redirects on compound nodes (subshell / group / for / if / while)
+        # live outside any command node — check them separately.
+        violation = _check_redirects(
+            list(_iter_compound_redirects(tree)), None, workspace
+        )
+        if violation is not None:
+            return violation
     return None
 
 

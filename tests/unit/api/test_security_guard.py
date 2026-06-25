@@ -467,6 +467,14 @@ async def test_protect_allows_skill_helper_file(protect_hook):
         "http://169.254.169.254/latest/meta-data/",  # AWS IMDS
         "http://0.0.0.0/",
         "http://255.255.255.255/",       # broadcast / reserved
+        # Alternate IPv4 encodings of an internal IP — ``ipaddress`` rejects
+        # these but the fetcher (libc inet_aton) resolves them to loopback /
+        # RFC 1918, so the hook must normalise before judging.
+        "http://2130706433/",            # 127.0.0.1 as a decimal integer
+        "http://0x7f000001/",            # 127.0.0.1 as hex
+        "http://0177.0.0.1/",            # 127.0.0.1 with an octal first octet
+        "http://127.1/",                 # 127.0.0.1 short form
+        "http://0xa000001/",             # 10.0.0.1 as hex (RFC 1918, not loopback)
         # IPv6 — loopback / link-local / private / unspecified
         "http://[::1]/",
         "http://[fe80::1]/",
@@ -500,6 +508,7 @@ async def test_block_ssrf_denies_internal_targets(url):
         "https://example.com/page",
         "https://api.openai.com/v1/messages",
         "http://93.184.216.34/",  # public IP (example.com)
+        "http://1572395042/",  # 93.184.216.34 as a decimal integer — public, must stay allowed
         "http://[2606:4700:4700::1111]/",  # Cloudflare DNS, public IPv6
     ],
 )

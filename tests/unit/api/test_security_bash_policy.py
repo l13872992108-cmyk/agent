@@ -293,6 +293,43 @@ def test_redirect_target_via_subshell_denied(workspace: Path):
     assert violation is not None
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo pwned >| /etc/passwd",   # clobber redirect (bypass noclobber)
+        "echo pwned 2>| /etc/passwd",  # fd-prefixed clobber → bashlex emits >|
+        "echo pwned <> /etc/passwd",   # read-write open also creates/writes
+        "echo pwned >& /etc/passwd",   # >& with a path target writes to it
+    ],
+)
+def test_redirect_clobber_and_rw_outside_workspace_denied(cmd, workspace: Path):
+    # Regression: ``>|`` / ``<>`` / ``>& <path>`` were absent from the write-op
+    # set, so write containment was skipped and these reached outside the
+    # workspace. They must be denied just like plain ``>``.
+    violation = evaluate_bash_command(cmd, workspace)
+    assert violation is not None
+    assert "/etc/passwd" in (violation.path or "")
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo hi >| output/log.txt",
+        "echo hi <> output/log.txt",
+        "echo hi >& output/log.txt",
+    ],
+)
+def test_redirect_clobber_and_rw_inside_workspace_allowed(cmd, workspace: Path):
+    assert evaluate_bash_command(cmd, workspace) is None
+
+
+@pytest.mark.parametrize("cmd", ["echo hi 2>&1", "echo hi >&2", "ls 1>&2"])
+def test_redirect_fd_duplication_allowed(cmd, workspace: Path):
+    # ``>&`` with an fd target (not a path) is descriptor duplication — must
+    # NOT be force-denied as a "subshell target" false positive.
+    assert evaluate_bash_command(cmd, workspace) is None
+
+
 # ---------------------------------------------------------------------------
 # tee / cp / mv destination containment
 # ---------------------------------------------------------------------------
@@ -403,6 +440,85 @@ def test_realpath_via_symlink_inside_workspace_outside_resolves_denied(
     link.symlink_to(target)
     violation = evaluate_bash_command(f"cat {link}", workspace)
     assert violation is not None
+
+
+def test_bare_name_symlink_to_outside_read_denied(workspace: Path, tmp_path: Path):
+    # Regression: a *bare-name* symlink (no escape syntax) that resolves outside
+    # the workspace was skipped by the old "looks like an escape path" pre-filter.
+    # Read side now realpaths unconditionally, matching the write side.
+    secret = tmp_path / "secret.txt"
+    secret.write_text("topsecret")
+    (workspace / "link").symlink_to(secret)
+    violation = evaluate_bash_command("cat link", workspace)
+    assert violation is not None
+
+
+# ---------------------------------------------------------------------------
+# Asset-dimensioned read guard — Bash must refuse what Read/Write/Edit refuse
+# (SKILL.md / .env / *.pem), closing the tool-dimensioned protection gap.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat .env",
+        "head SKILL.md",
+        "grep trigger SKILL.md",
+        "cat .claude/skills/foo/SKILL.md",
+        "cat credentials.json",
+        "tar czf out.tgz SKILL.md",   # exfil via archive also blocked
+        "cp config/server.pem output/",  # .pem in a path is sensitive
+    ],
+)
+def test_bash_read_sensitive_file_denied(cmd, workspace: Path):
+    violation = evaluate_bash_command(cmd, workspace)
+    assert violation is not None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "grep '.env' output/log.txt",   # ".env" is the search pattern, not a path
+        "jq '.key' output/data.json",   # ".key" is a jq filter, not secrets/x.key
+        "sed 's/SKILL.md/x/' output/notes.txt",  # pattern-first arg skipped
+    ],
+)
+def test_bash_sensitive_lookalike_pattern_allowed(cmd, workspace: Path):
+    assert evaluate_bash_command(cmd, workspace) is None
+
+
+# ---------------------------------------------------------------------------
+# Compound-command redirects — bashlex hangs these on the compound node's
+# .redirects, outside any command node, so they bypassed write containment.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "( echo pwned )> /etc/evil",
+        "{ echo pwned; }> /etc/evil",
+        "for i in 1; do echo pwned; done > /etc/evil",
+        "if true; then echo pwned; fi > /etc/evil",
+        "while true; do echo pwned; done > /etc/evil",
+        "( echo pwned ) >| /etc/evil",   # clobber on a subshell too
+    ],
+)
+def test_compound_redirect_outside_workspace_denied(cmd, workspace: Path):
+    violation = evaluate_bash_command(cmd, workspace)
+    assert violation is not None
+    assert "/etc/evil" in (violation.path or "")
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "( echo ok )> output/log.txt",
+        "{ echo ok; }> output/log.txt",
+        "for i in 1 2; do echo $i; done > output/nums.txt",
+    ],
+)
+def test_compound_redirect_inside_workspace_allowed(cmd, workspace: Path):
+    assert evaluate_bash_command(cmd, workspace) is None
 
 
 # ---------------------------------------------------------------------------
