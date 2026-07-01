@@ -43,6 +43,7 @@ from _request_usage import (
 # RequestUsage.to_dict ↔ RequestUsageInfo schema parity
 # ---------------------------------------------------------------------------
 
+
 def test_to_dict_keys_match_pydantic_model():
     """The dict shape returned by ``to_dict`` must coerce cleanly into the
     Pydantic ``RequestUsageInfo`` model exposed in API responses. If a field
@@ -76,6 +77,7 @@ def test_to_dict_grand_total_is_sum_of_buckets():
 # record_* outside a scope = no-op (never raises)
 # ---------------------------------------------------------------------------
 
+
 def test_record_functions_are_noops_when_no_scope_active():
     """Ad-hoc scripts / unit tests that import the modules without setting up
     a request boundary must not crash. Every ``record_*`` returns silently."""
@@ -91,16 +93,17 @@ def test_record_functions_are_noops_when_no_scope_active():
 # start → record → finalize lifecycle
 # ---------------------------------------------------------------------------
 
+
 def test_full_request_lifecycle_aggregates_across_sources(caplog):
     """Mirrors the runner-side flow: start, multiple turns + tool calls,
     finalize. The ``[request-usage]`` log line is the integration-side proof
     that the accumulator picked up every record."""
     acc = start_request_usage()
     try:
-        record_llm_turn(30000)         # turn 1
+        record_llm_turn(30000)  # turn 1
         record_online_search(25000)
-        record_online_search(20000)    # two parallel search calls
-        record_llm_turn(5000)          # turn 2 (after tool results)
+        record_online_search(20000)  # two parallel search calls
+        record_llm_turn(5000)  # turn 2 (after tool results)
         record_knowledge_qa(80000)
         record_summary(500)
     finally:
@@ -129,6 +132,7 @@ def test_summary_replaces_does_not_accumulate():
         record_summary(700)
         # The contextvar accumulator should hold 700, not 1200.
         from _request_usage import _current
+
         acc = _current.get()
         assert acc is not None
         assert acc.summary_tokens == 700
@@ -139,6 +143,7 @@ def test_summary_replaces_does_not_accumulate():
 # ---------------------------------------------------------------------------
 # request_usage_scope contextmanager
 # ---------------------------------------------------------------------------
+
 
 def test_scope_yields_accumulator_and_logs_on_exit(caplog):
     log = logging.getLogger("test.scope")
@@ -155,12 +160,16 @@ def test_scope_finalises_even_on_exception(caplog):
     """Critical for ``runner.batch``: any exception inside ``run_skill`` /
     ``chat`` (timeouts, prompt injection, network) must still drain the
     accumulator so the next request starts clean."""
+
+    def _record_then_raise() -> None:
+        record_llm_turn(999)
+        raise RuntimeError("boom")
+
     log = logging.getLogger("test.scope.exc")
     with caplog.at_level(logging.INFO, logger="test.scope.exc"):
         with pytest.raises(RuntimeError, match="boom"):
             with request_usage_scope(log):
-                record_llm_turn(999)
-                raise RuntimeError("boom")
+                _record_then_raise()
     # Despite the exception, finalize emitted the line with the partial usage.
     assert any(
         "[request-usage]" in r.message and "grand_total=999" in r.message
@@ -169,12 +178,14 @@ def test_scope_finalises_even_on_exception(caplog):
 
     # And the ContextVar is now clear — a fresh start sees zero.
     from _request_usage import _current
+
     assert _current.get() is None
 
 
 # ---------------------------------------------------------------------------
 # Isolation between requests (no leakage via module-level ContextVar)
 # ---------------------------------------------------------------------------
+
 
 def test_two_consecutive_requests_dont_share_accumulator(caplog):
     log = logging.getLogger("test.iso")
@@ -184,8 +195,7 @@ def test_two_consecutive_requests_dont_share_accumulator(caplog):
         with request_usage_scope(log):
             record_llm_turn(50)
     grand_totals = [
-        m for m in (r.message for r in caplog.records)
-        if "[request-usage]" in m
+        m for m in (r.message for r in caplog.records) if "[request-usage]" in m
     ]
     assert len(grand_totals) == 2
     assert "grand_total=100" in grand_totals[0]
@@ -195,6 +205,7 @@ def test_two_consecutive_requests_dont_share_accumulator(caplog):
 # ---------------------------------------------------------------------------
 # Null / zero edge cases
 # ---------------------------------------------------------------------------
+
 
 def test_record_with_zero_total_still_increments_calls():
     """Even a zero-token tool call counts as a call. Useful for tracking
@@ -218,6 +229,7 @@ def test_record_tolerates_none_total():
 # ---------------------------------------------------------------------------
 # SessionUsage — cumulative across all requests of one session
 # ---------------------------------------------------------------------------
+
 
 def test_session_usage_aggregates_across_requests(caplog):
     """A multi-turn workflow (e.g. datavibe Stage 1→6) drives several /chat
@@ -290,9 +302,9 @@ def test_session_summary_counter_only_increments_when_summary_runs():
     so the session counter reflects real summary calls, not request count."""
     sid = "sess-sum"
     _session_usage.pop(sid, None)
-    accumulate_to_session(sid, RequestUsage(llm_tokens=100))           # no summary
+    accumulate_to_session(sid, RequestUsage(llm_tokens=100))  # no summary
     accumulate_to_session(sid, RequestUsage(llm_tokens=200, summary_tokens=50))
-    accumulate_to_session(sid, RequestUsage(llm_tokens=300))           # no summary
+    accumulate_to_session(sid, RequestUsage(llm_tokens=300))  # no summary
     acc = _session_usage[sid]
     assert acc.summary_calls == 1
     assert acc.summary_tokens == 50

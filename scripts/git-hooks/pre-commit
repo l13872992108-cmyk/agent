@@ -21,6 +21,12 @@ uv run ruff check src tests packages
 echo "[pre-commit] Format check (ruff)..."
 uv run ruff format --check src packages
 
+echo "[pre-commit] Doc style check (staged markdown lines)..."
+uv run python scripts/check_doc_style.py --staged
+
+echo "[pre-commit] Static quality check (staged Python files)..."
+uv run python scripts/check_static_quality.py --staged
+
 echo "[pre-commit] Dependency vulnerability scan (pip-audit)..."
 uv run pip-audit
 

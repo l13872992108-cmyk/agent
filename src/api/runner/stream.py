@@ -26,7 +26,6 @@ from claude_agent_sdk._errors import CLIConnectionError, ProcessError
 import _load_metrics
 import config
 from _logging import get_logger, set_session
-from config import get_request_timeout
 from security import (
     check_prompt_injection,
     register_skill_content,
@@ -72,6 +71,15 @@ from .stream_publish import (
 )
 
 logger = get_logger("api.runner")
+
+__all__ = [
+    "_classify_terminal_reason",
+    "_publish_resources_mid_turn",
+    "_run_skill_stream_producer",
+    "_stream_producer",
+    "demote_gate_state_if_stage_outputs_missing",
+    "demote_terminal_state_if_outputs_missing",
+]
 
 
 # ---------------------------------------------------------------------------
@@ -179,7 +187,7 @@ async def _stream_producer(
             session_id,
             csip.read_skill_raw(skill_name, workspace),
         )
-        timeout = get_request_timeout(project_name)
+        timeout = config.get_request_timeout(project_name)
 
         # Wrap "connect + query + drive" so we can retry once when the
         # first attempt fails with an orphan ``--resume`` ID. ``pool``
@@ -329,6 +337,7 @@ async def _stream_producer(
             try:
                 await client.disconnect()
             except Exception:
+                # Fresh stream client teardown is best-effort while reporting error.
                 pass
         if is_cancel:
             raise
@@ -427,7 +436,7 @@ async def _run_skill_stream_producer(
             skill_prompt.prompt = f"{skill_prompt.prompt}\n\n{attachments_note}"
         catalog = skill_prompt.catalog
         register_skill_content(session_id, skill_prompt.raw_content)
-        timeout = get_request_timeout(project_name)
+        timeout = config.get_request_timeout(project_name)
 
         client, used_pool = await _acquire_stream_client(session_id, options)
         pool.mark_in_use(session_id)
@@ -512,6 +521,7 @@ async def _run_skill_stream_producer(
             try:
                 await client.disconnect()
             except Exception:
+                # Fresh stream client teardown is best-effort while reporting error.
                 pass
         if is_cancel:
             raise

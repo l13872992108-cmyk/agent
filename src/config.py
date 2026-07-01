@@ -289,8 +289,8 @@ _EXPECTED_HOOK_REGISTRY: dict[HookEvent, dict[str | None, set[str]]] = {
 # The registry shape is invariant across sessions — factories produce hooks
 # with identical names every call — so we verify once per process. Pinning
 # this avoids the per-turn cost of re-walking the registry (microseconds but
-# pure dead work). Reset to False in tests when injecting synthetic registries.
-_hook_registry_verified: bool = False
+# pure dead work). Tests reset the flag when injecting synthetic registries.
+_hook_registry_state: dict[str, bool] = {"verified": False}
 
 
 def _registered_hook_names(
@@ -316,11 +316,10 @@ def _verify_hook_registry(registry: dict[HookEvent, list[HookMatcher]]) -> None:
     """Raise if any required hook in ``_EXPECTED_HOOK_REGISTRY`` is missing.
 
     Fails closed at session creation rather than degrading silently. Cached
-    across calls via ``_hook_registry_verified`` since the registry shape
+    across calls via ``_hook_registry_state`` since the registry shape
     is invariant.
     """
-    global _hook_registry_verified
-    if _hook_registry_verified:
+    if _hook_registry_state["verified"]:
         return
 
     missing = [
@@ -338,7 +337,7 @@ def _verify_hook_registry(registry: dict[HookEvent, list[HookMatcher]]) -> None:
             "Hook registry verification failed — required security hooks missing:\n  "
             + "\n  ".join(missing)
         )
-    _hook_registry_verified = True
+    _hook_registry_state["verified"] = True
 
 
 _ONLINE_SEARCH_TOOL_NAME = os.environ.get(

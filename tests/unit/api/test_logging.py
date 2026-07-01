@@ -15,6 +15,7 @@ import _logging
 # Context variables
 # ---------------------------------------------------------------------------
 
+
 def test_default_context_is_dash():
     # Each test runs in its own asyncio task → ContextVars are isolated.
     assert _logging.current_session() == "-"
@@ -38,6 +39,7 @@ def test_session_context_restores_previous_value():
 # ---------------------------------------------------------------------------
 # Logger adapter
 # ---------------------------------------------------------------------------
+
 
 def test_adapter_prefixes_message_with_session_and_request(caplog):
     _logging.set_session("zzzz9999")
@@ -71,6 +73,7 @@ def test_adapter_uses_dash_when_context_unset(caplog, monkeypatch):
 # @timed decorator
 # ---------------------------------------------------------------------------
 
+
 def test_timed_decorator_on_sync_function_emits_start_and_end(caplog):
     @_logging.timed("sync_op")
     def work():
@@ -93,8 +96,12 @@ async def test_timed_decorator_on_async_function_emits_duration(caplog):
         return "ok"
 
     with caplog.at_level("INFO"):
-        assert await work() == "ok"
-    end_msg = next((r.getMessage() for r in caplog.records if "[async_op] end" in r.getMessage()), None)
+        result = await work()
+        assert result == "ok"
+    end_msg = next(
+        (r.getMessage() for r in caplog.records if "[async_op] end" in r.getMessage()),
+        None,
+    )
     assert end_msg is not None
     # duration_ms should be > 0 (we slept 10ms)
     assert "duration_ms=" in end_msg
@@ -114,6 +121,7 @@ def test_timed_decorator_logs_end_even_on_exception(caplog):
 # timing context manager
 # ---------------------------------------------------------------------------
 
+
 def test_timing_context_manager_emits_start_and_end(caplog):
     with caplog.at_level("INFO"):
         with _logging.timing("ctx_block", logger_name="test.ctx"):
@@ -127,6 +135,7 @@ def test_timing_context_manager_emits_start_and_end(caplog):
 # configure_logging — handler installation + rotation
 # ---------------------------------------------------------------------------
 
+
 def test_configure_logging_installs_console_handler(tmp_path):
     _logging.configure_logging(level="INFO", log_dir=None)
     root = logging.getLogger()
@@ -137,7 +146,8 @@ def test_configure_logging_installs_rotating_file_handler(tmp_path):
     _logging.configure_logging(level="INFO", log_dir=tmp_path)
     root = logging.getLogger()
     rotating = [
-        h for h in root.handlers
+        h
+        for h in root.handlers
         if isinstance(h, logging.handlers.TimedRotatingFileHandler)
     ]
     assert rotating, "TimedRotatingFileHandler not installed"
@@ -174,6 +184,7 @@ def test_configure_logging_writes_to_file(tmp_path):
 # Reset after each test — handlers from configure_logging persist otherwise.
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture(autouse=True)
 def _restore_root_logger():
     yield
@@ -183,5 +194,6 @@ def _restore_root_logger():
         try:
             h.close()
         except Exception:
+            # Logging handler cleanup is best-effort during fixture teardown.
             pass
     root.setLevel(logging.WARNING)

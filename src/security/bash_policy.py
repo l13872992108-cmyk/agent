@@ -89,7 +89,7 @@ from .constants import (
 # closes on the unquoted token ``EOF``. The quotes only suppress body
 # expansion, which is irrelevant to our security check (we don't recurse into
 # heredoc bodies — they're stdin data, not commands).
-_HEREDOC_QUOTED_MARKER_RE = re.compile(r"(<<-?\s*)['\"](\w+)['\"]")
+_HEREDOC_QUOTED_MARKER_RE = re.compile(r"(<<-?\s*)['\"]([\w-]+)['\"]")
 
 
 def _normalise_for_parser(command: str) -> str:
@@ -273,18 +273,38 @@ def is_path_inside_workspace(path: str, workspace: Path) -> bool:
 # ---------------------------------------------------------------------------
 
 # Write redirect operators whose target is ALWAYS a file path (never an fd
-# dup). bashlex normalises fd-prefixed forms (``2>`` → ``>``, ``2>>`` → ``>>``,
-# ``2>|`` → ``>|``) so we match on the post-normalisation op string. ``>|``
-# (clobber) and ``<>`` (read-write open) behave exactly like ``>`` for our
-# purposes — both create/write the target — and were previously MISSING, so
-# ``echo x >| /etc/passwd`` slipped past write containment entirely.
+# dup).
+#
+# Canonical post-normalization operators expected from bashlex are ``>``, ``>>``,
+# ``>|``, ``<>``, ``&>``, and ``&>>``. ``>|`` (clobber) and ``<>`` (read-write
+# open) are write-capable for our purposes.
+#
+# Some parser/version/context combinations may still surface fd-prefixed forms
+# such as ``1>``, ``2>``, and ``2>>``, so we keep them as compatibility aliases
+# to avoid parser-coupled gaps.
 # ``>&`` is handled separately below because ``2>&1`` / ``>&2`` are fd dups
 # with no path target (benign) and must not be force-denied.
-_REDIRECT_OPS_WRITE = frozenset({">", ">>", "&>", "2>", "1>", "&>>", "2>>", ">|", "<>"})
+_REDIRECT_OPS_WRITE_CANONICAL = frozenset({">", ">>", "&>", "&>>", ">|", "<>"})
+_REDIRECT_OPS_WRITE_COMPAT = frozenset({"1>", "2>", "2>>"})
+_REDIRECT_OPS_WRITE = _REDIRECT_OPS_WRITE_CANONICAL | _REDIRECT_OPS_WRITE_COMPAT
 # fd-duplication-or-write op: ``>& word`` writes to a file when ``word`` is a
 # path, but ``2>&1`` / ``>&2`` duplicate a descriptor (no path → benign).
 _REDIRECT_OP_FD_OR_WRITE = ">&"
-_FILE_PRODUCERS = frozenset({"tee", "cp", "mv", "ln", "tar", "zip", "gzip", "bzip2"})
+# Utilities that can create or overwrite filesystem content as part of normal
+# operation. Keep per-item risk notes here because this set drives security
+# policy decisions.
+_FILE_PRODUCERS = frozenset(
+    {
+        "tee",  # Writes stdin to one or more explicit output paths.
+        "cp",  # Copies data into destination path(s); may overwrite existing files.
+        "mv",  # Moves/renames into destination path; can overwrite through symlinks.
+        "ln",  # Creates hard/symbolic links; symlinks can target containment bypasses.
+        "tar",  # Writes/extracts archives; some options can execute commands.
+        "zip",  # Creates/updates archive files at destination paths.
+        "gzip",  # Produces compressed outputs or rewrites originals depending on flags.
+        "bzip2",  # Produces compressed outputs or rewrites originals depending on flags.
+    }
+)
 
 # Commands whose first positional is a pattern, not a path. We skip workspace
 # containment on argv[1] for these so ``grep '/etc' file`` doesn't false-deny
@@ -375,13 +395,18 @@ def _is_sensitive_arg(arg: str) -> bool:
     Mirrors ``guard._check_sensitive_path`` so the Bash path is asset-
     dimensioned too: ``cat SKILL.md`` / ``cat .env`` must fail just like the
     Read tool. Exact-name / service-account matches are unambiguous. The
-    extension match (``.pem``/``.key``/…) is gated on a path separator so a
-    bare token like a ``jq '.key'`` filter isn't mistaken for ``secrets/x.key``.
+    extension match (``.pem``/``.key``/…) is gated on a directory component so
+    a bare token like a ``jq '.key'`` filter isn't mistaken for
+    ``secrets/x.key``.
     """
     base = os.path.basename(arg)
     if base in SENSITIVE_FILENAMES or base.endswith("-service-account.json"):
         return True
-    return "/" in arg and os.path.splitext(base)[1].lower() in SENSITIVE_EXTENSIONS
+    has_directory_component = "/" in arg or "\\" in arg
+    return (
+        has_directory_component
+        and os.path.splitext(base)[1].lower() in SENSITIVE_EXTENSIONS
+    )
 
 
 def _check_argv_path_args(
@@ -504,7 +529,7 @@ def _check_file_producer_paths(
             continue
         # Only flag args that look like paths (contain / or .) — bare names
         # like "archive" are typically inside cwd anyway.
-        if "/" in arg and not is_path_inside_workspace(arg, workspace):
+        if ("/" in arg or "." in arg) and not is_path_inside_workspace(arg, workspace):
             return PolicyViolation(
                 reason=f"{argv0} 路径参数不在 workspace: {arg}",
                 argv0=argv0,

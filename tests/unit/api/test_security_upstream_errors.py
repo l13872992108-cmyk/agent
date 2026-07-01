@@ -73,16 +73,19 @@ def test_squid_header_echo_is_classified():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("body", [
-    "dial tcp: connection refused",
-    "read tcp 10.0.0.1->10.0.0.2: connection reset by peer",
-    "lookup api.example.com: no such host\nName or service not known",
-    "getaddrinfo: nodename nor servname provided, or not known",
-    "Temporary failure in name resolution",
-    "connect: network is unreachable",
-    "proxyconnect tcp: dial tcp: lookup ...",
-    "connect: no route to host",
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "dial tcp: connection refused",
+        "read tcp 10.0.0.1->10.0.0.2: connection reset by peer",
+        "lookup api.example.com: no such host\nName or service not known",
+        "getaddrinfo: nodename nor servname provided, or not known",
+        "Temporary failure in name resolution",
+        "connect: network is unreachable",
+        "proxyconnect tcp: dial tcp: lookup ...",
+        "connect: no route to host",
+    ],
+)
 def test_network_signatures_are_classified(body):
     result = classify_upstream_error(body)
     assert result is not None, f"expected classification for: {body!r}"
@@ -127,12 +130,15 @@ def test_unrelated_prose_is_none():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", [
-    "ERROR: The requested URL could not be retrieved",
-    "Access Denied. Access control configuration prevents your request",
-    "Generated Tue, 21 May 2026 by proxy.example (squid/5.7)",
-    "X-Squid-Error: ERR_DNS_FAIL 0",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ERROR: The requested URL could not be retrieved",
+        "Access Denied. Access control configuration prevents your request",
+        "Generated Tue, 21 May 2026 by proxy.example (squid/5.7)",
+        "X-Squid-Error: ERR_DNS_FAIL 0",
+    ],
+)
 def test_squid_signature_triggers_output_pattern(text):
     """If a squid body ever reaches ``scan_output_patterns`` (i.e. classifier
     was bypassed somewhere), the scanner reports ``egress_proxy_leak`` so
@@ -181,13 +187,16 @@ def test_reported_error_hidden_even_without_status():
     assert category in (UPSTREAM_AUTH, UPSTREAM_QUOTA)
 
 
-@pytest.mark.parametrize("body", [
-    "You've reached your usage limit for this billing cycle.",
-    "Insufficient credits. Upgrade to get more.",
-    "Your quota will be refreshed in the next cycle.",
-    "out of credits",
-    "exceeded your current quota",
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "You've reached your usage limit for this billing cycle.",
+        "Insufficient credits. Upgrade to get more.",
+        "Your quota will be refreshed in the next cycle.",
+        "out of credits",
+        "exceeded your current quota",
+    ],
+)
 def test_quota_signatures_hidden(body):
     result = safe_result_message(body)
     assert result is not None, f"expected hide for: {body!r}"
@@ -195,12 +204,15 @@ def test_quota_signatures_hidden(body):
     assert category == UPSTREAM_QUOTA
 
 
-@pytest.mark.parametrize("body", [
-    "Failed to authenticate.",
-    '{"error": {"type": "authentication_error", "message": "invalid x-api-key"}}',
-    "permission_error: your key lacks access",
-    "invalid bearer token",
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Failed to authenticate.",
+        '{"error": {"type": "authentication_error", "message": "invalid x-api-key"}}',
+        "permission_error: your key lacks access",
+        "invalid bearer token",
+    ],
+)
 def test_auth_signatures_hidden(body):
     result = safe_result_message(body)
     assert result is not None, f"expected hide for: {body!r}"
@@ -229,8 +241,14 @@ def test_reported_content_policy_error_is_hidden_at_boundary():
     safe_msg, category = result
     assert category == UPSTREAM_CONTENT_POLICY
     for leak in (
-        "litellm", "azure", "gpt-5", "content management policy",
-        "ContentPolicyViolation", "ResponsibleAIPolicy", "jailbreak", "400",
+        "litellm",
+        "azure",
+        "gpt-5",
+        "content management policy",
+        "ContentPolicyViolation",
+        "ResponsibleAIPolicy",
+        "jailbreak",
+        "400",
     ):
         assert leak.lower() not in safe_msg.lower(), f"leaked: {leak!r}"
 
@@ -244,15 +262,20 @@ def test_content_policy_hidden_without_status():
     assert category == UPSTREAM_CONTENT_POLICY
 
 
-@pytest.mark.parametrize("body", [
-    "The response was filtered due to the prompt triggering Azure OpenAI's "
-    "content management policy.",
-    "litellm.ContentPolicyViolationError: content_policy_violation",
-    "Prompt Shield detected a jailbreak attempt",
-    "'content_filter_result': {'hate': {'filtered': True}}",
-    "Your request was rejected as a result of our safety system.",
-    "ResponsibleAIPolicyViolation",
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        (
+            "The response was filtered due to the prompt triggering Azure OpenAI's "
+            "content management policy."
+        ),
+        "litellm.ContentPolicyViolationError: content_policy_violation",
+        "Prompt Shield detected a jailbreak attempt",
+        "'content_filter_result': {'hate': {'filtered': True}}",
+        "Your request was rejected as a result of our safety system.",
+        "ResponsibleAIPolicyViolation",
+    ],
+)
 def test_content_policy_signatures_hidden(body):
     result = safe_result_message(body)
     assert result is not None, f"expected hide for: {body!r}"
@@ -263,9 +286,12 @@ def test_content_policy_signatures_hidden(body):
 def test_benign_prose_mentioning_content_passes_through():
     """Don't false-positive on ordinary assistant prose that happens to say
     'content' or 'policy' without the moderation-rejection shape."""
-    assert safe_result_message(
-        "I reviewed the content policy document and summarised section 3.",
-    ) is None
+    assert (
+        safe_result_message(
+            "I reviewed the content policy document and summarised section 3.",
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize("status", [401, 402, 403, 429, 500, 502, 503, 529])
@@ -282,7 +308,8 @@ def test_hard_status_backstop_hides_unrecognised_body(status):
 def test_egress_body_still_classified_via_boundary():
     """safe_result_message delegates to the egress classifier first."""
     result = safe_result_message(
-        "ERROR: The requested URL could not be retrieved", api_status=403,
+        "ERROR: The requested URL could not be retrieved",
+        api_status=403,
     )
     assert result is not None
     _, category = result

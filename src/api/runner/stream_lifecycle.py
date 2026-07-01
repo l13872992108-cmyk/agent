@@ -137,6 +137,7 @@ async def _finalize_streaming_lifecycle(
         try:
             await t
         except (asyncio.CancelledError, Exception):
+            # Sibling task drain is best-effort during stream shutdown.
             pass
 
     sub_count = getattr(main_channel, "subscriber_count", None)

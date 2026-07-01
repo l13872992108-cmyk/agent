@@ -36,6 +36,31 @@ from . import workspace as _ws
 
 logger = get_logger(__name__)
 
+__all__ = [
+    "_ASYNC_RESUME_MAX_ATTEMPTS",
+    "_RESUME_CONCURRENCY",
+    "_RESUME_MAX_TOTAL",
+    "_build_resume_nudge",
+    "_classify_async_error",
+    "_in_use",
+    "_pool",
+    "_pool_last_use",
+    "_pool_stats",
+    "_provision_workspace",
+    "_run_skill_stream_producer",
+    "_stream_producer",
+    "_workspace_for",
+    "chat",
+    "continue_async",
+    "evict_idle_clients",
+    "inflight",
+    "interrupt_turn",
+    "resume_orphaned_turns",
+    "run_skill",
+    "shutdown_pool",
+    "start_async",
+]
+
 
 # ---------------------------------------------------------------------------
 # Re-exports — historical public surface, used by routes + tests.

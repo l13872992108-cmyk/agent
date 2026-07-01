@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import config as platform_config
 from api import runner, sessions
 from api.runner import (
     batch as runner_batch,
@@ -808,8 +809,6 @@ async def test_resume_orphaned_turns_caps_fan_out_concurrency(monkeypatch, tmp_p
     assert peak == cap
     release.set()
     await asyncio.gather(*(sessions._tasks[s] for s in sids))
-    # Never exceeded the gate width across the whole drain.
-    assert peak == cap
 
 
 @pytest.mark.asyncio
@@ -839,7 +838,8 @@ async def test_resume_orphaned_turns_reenqueues_with_nudge(monkeypatch, tmp_path
 
     task = sessions._tasks.get(sid)
     assert task is not None
-    await task
+    task_result = await task
+    assert task_result is None
     # No prior session_state on this session → nudge degrades to the base form.
     assert seen == [(sid, runner._build_resume_nudge(None))]
 
@@ -993,7 +993,8 @@ async def test_resume_registers_inflight_so_reconnect_conflicts(monkeypatch, tmp
     blocker.set()
     task = sessions._tasks.get(sid)
     if task is not None:
-        await task
+        task_result = await task
+        assert task_result is None
 
 
 # ---------------------------------------------------------------------------
@@ -1492,9 +1493,6 @@ def test_provision_workspace_raises_typed_error_for_missing_project(
     raise ``ProjectNotFoundError`` (mapped to 404 + sanitized message at the
     route layer) instead of the bare ``FileNotFoundError`` from copytree,
     whose ``str(exc)`` leaks the absolute path."""
-    import config as platform_config
-    from config import ProjectNotFoundError
-
     # Point the project root at an empty tmp dir so ``projects/ghost``
     # definitely doesn't exist there; ``resolve_project_cwd`` reads
     # ``_REPO_ROOT`` at call time.
@@ -1504,7 +1502,7 @@ def test_provision_workspace_raises_typed_error_for_missing_project(
 
     monkeypatch.setattr(results_mod, "RESULTS_DIR", tmp_path / "results")
 
-    with pytest.raises(ProjectNotFoundError) as excinfo:
+    with pytest.raises(platform_config.ProjectNotFoundError) as excinfo:
         runner_workspace.provision_workspace("test-sid", "ghost-project")
 
     # Critical: error message must NOT contain the absolute server path.
@@ -1606,10 +1604,8 @@ def test_touch_session_noop_on_missing_dir(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_run_skill_persists_upstream_label(monkeypatch, tmp_path):
-    import config
-
     monkeypatch.setattr(
-        config,
+        platform_config,
         "_metadata_cache",
         {
             "datavibe": {

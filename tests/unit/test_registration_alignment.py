@@ -25,7 +25,7 @@ import pkgutil
 import tomllib
 from pathlib import Path
 
-from mcp_servers import ALL_MCP_TOOL_NAMES
+import mcp_servers
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _METADATA_TOML = _REPO_ROOT / "project_sources" / "metadata.toml"
@@ -38,11 +38,11 @@ _ALWAYS_MOUNTED = frozenset({"platform"})
 def _server_name(full_tool_name: str) -> str:
     """``mcp__<server>__<tool>`` → ``<server>``."""
     assert full_tool_name.startswith("mcp__"), full_tool_name
-    return full_tool_name[len("mcp__"):].split("__", 1)[0]
+    return full_tool_name[len("mcp__") :].split("__", 1)[0]
 
 
 def _available_optin_servers() -> set[str]:
-    return {_server_name(t) for t in ALL_MCP_TOOL_NAMES} - _ALWAYS_MOUNTED
+    return {_server_name(t) for t in mcp_servers.ALL_MCP_TOOL_NAMES} - _ALWAYS_MOUNTED
 
 
 def test_metadata_mcp_optins_resolve_to_known_servers() -> None:
@@ -77,14 +77,12 @@ def test_each_module_tool_names_rolled_into_aggregator() -> None:
     Catches the case where a new server module declares ``TOOL_NAMES`` but
     ``mcp_servers/__init__.py`` forgets to import + concat them.
     """
-    import mcp_servers as pkg
-
-    aggregator = set(ALL_MCP_TOOL_NAMES)
+    aggregator = set(mcp_servers.ALL_MCP_TOOL_NAMES)
     missing: list[str] = []
-    for mod_info in pkgutil.iter_modules(pkg.__path__):
+    for mod_info in pkgutil.iter_modules(mcp_servers.__path__):
         if mod_info.name.startswith("_"):
             continue
-        module = importlib.import_module(f"{pkg.__name__}.{mod_info.name}")
+        module = importlib.import_module(f"{mcp_servers.__name__}.{mod_info.name}")
         tool_names = getattr(module, "TOOL_NAMES", None)
         if not isinstance(tool_names, tuple) or not tool_names:
             continue

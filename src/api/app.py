@@ -536,6 +536,7 @@ async def lifespan(app: FastAPI):
             try:
                 await task
             except asyncio.CancelledError:
+                # Background tasks are expected to be cancelled during shutdown.
                 pass
         # Phase 2 graceful drain — MUST run before ``shutdown_pool``: latch
         # shutdown mode (so tearing-down tasks can't downgrade their status)

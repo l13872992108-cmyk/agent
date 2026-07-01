@@ -39,7 +39,6 @@ import re
 import pytest
 
 import mcp_servers
-from mcp_servers import ALL_MCP_TOOL_NAMES
 
 _MCP_NAME_SHAPE = re.compile(r"^mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+$")
 
@@ -73,6 +72,7 @@ def _modules_with_tool_names() -> list[tuple[str, tuple[str, ...]]]:
 # Forward: every module's TOOL_NAMES is in ALL_MCP_TOOL_NAMES.
 # ---------------------------------------------------------------------------
 
+
 def test_every_server_module_is_aggregated() -> None:
     """A new MCP server that adds ``TOOL_NAMES`` but forgets to wire into
     ``ALL_MCP_TOOL_NAMES`` ships a sanitize-denylist hole — model can leak
@@ -87,7 +87,7 @@ def test_every_server_module_is_aggregated() -> None:
         "got none — either the package is empty or the discovery walk broke"
     )
 
-    aggregated = set(ALL_MCP_TOOL_NAMES)
+    aggregated = set(mcp_servers.ALL_MCP_TOOL_NAMES)
     missing_by_module: dict[str, list[str]] = {}
     for mod_name, names in modules:
         gap = [n for n in names if n not in aggregated]
@@ -105,6 +105,7 @@ def test_every_server_module_is_aggregated() -> None:
 # Reverse: ALL_MCP_TOOL_NAMES has no orphan entries.
 # ---------------------------------------------------------------------------
 
+
 def test_aggregated_names_all_trace_to_a_module() -> None:
     """A name in ``ALL_MCP_TOOL_NAMES`` that no module declares is dead
     weight after a rename / removal. Less severe than the forward case
@@ -116,7 +117,7 @@ def test_aggregated_names_all_trace_to_a_module() -> None:
     for _mod_name, names in modules:
         union.update(names)
 
-    orphans = [n for n in ALL_MCP_TOOL_NAMES if n not in union]
+    orphans = [n for n in mcp_servers.ALL_MCP_TOOL_NAMES if n not in union]
     assert not orphans, (
         f"ALL_MCP_TOOL_NAMES contains entries that no current "
         f"mcp_servers submodule declares (likely leftover from a rename "
@@ -128,7 +129,8 @@ def test_aggregated_names_all_trace_to_a_module() -> None:
 # Shape: every aggregated name matches ``mcp__<server>__<tool>``.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("name", ALL_MCP_TOOL_NAMES)
+
+@pytest.mark.parametrize("name", mcp_servers.ALL_MCP_TOOL_NAMES)
 def test_aggregated_name_matches_mcp_shape(name: str) -> None:
     """Anything that doesn't match ``mcp__<server>__<tool>`` shape will slip
     past ``_MCP_TOOL_NAME_RE`` (the shape regex in ``security/sanitize.py``)
@@ -145,6 +147,7 @@ def test_aggregated_name_matches_mcp_shape(name: str) -> None:
 # No duplicates — registration is idempotent but duplicates signal a bug.
 # ---------------------------------------------------------------------------
 
+
 def test_no_duplicate_names_in_aggregate() -> None:
     """Two modules accidentally exporting the same ``mcp__server__tool``
     name (or one module double-listing) would still pass registration
@@ -152,7 +155,7 @@ def test_no_duplicate_names_in_aggregate() -> None:
     one of them won't actually serve the tool. Fail loud at CI."""
     seen = set()
     duplicates = []
-    for name in ALL_MCP_TOOL_NAMES:
+    for name in mcp_servers.ALL_MCP_TOOL_NAMES:
         if name in seen:
             duplicates.append(name)
         seen.add(name)

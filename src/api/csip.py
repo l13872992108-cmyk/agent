@@ -838,7 +838,16 @@ def _load_skill(
     if not skill_path.exists():
         logger.warning("[skill-missing] SKILL.md missing at %s", skill_path)
         return None
-    content = skill_path.read_text(encoding="utf-8")
+    try:
+        content = skill_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.error(
+            "[skill-read-failed] %s: unable to read SKILL.md at %s: %s",
+            skill_name,
+            skill_path,
+            exc,
+        )
+        raise FrontmatterInvalidError(skill_name, "skill file read failed") from exc
     frontmatter = _parse_frontmatter_strict(content, skill_name)
     if frontmatter is None:
         # No frontmatter delimiters — legitimate skill without CSIP block.
@@ -985,4 +994,16 @@ def load_catalog(skill_name: str, workspace_dir: str) -> StageCatalog:
 # from ``api.sdk_options`` so existing callers (`csip.build_options(...)`)
 # keep working; new code should import from ``api.sdk_options``.
 
-from .sdk_options import build_options  # noqa: E402,F401  (back-compat re-export)
+from .sdk_options import build_options  # noqa: E402  (back-compat re-export)
+
+__all__ = [
+    "ALLOWED_STATUSES",
+    "ALLOWED_USER_ACTIONS",
+    "GATE_STATUSES",
+    "_CSIP_STATE_CHANNEL",
+    "_MARKER_REFERENCE_FOOTER",
+    "_MARKER_REFERENCE_HEADER",
+    "_OUTPUTS_BLOCK_HEADER",
+    "_format_marker_quick_reference",
+    "build_options",
+]

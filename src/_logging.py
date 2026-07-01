@@ -239,6 +239,7 @@ def _record_stage_safe(label: str, duration_ms: float) -> None:
 
         record_stage(label, duration_ms)
     except Exception:
+        # Logging must remain fail-soft even during import teardown.
         pass
 
 
@@ -319,6 +320,7 @@ class TimedSizeRotatingFileHandler(logging.handlers.TimedRotatingFileHandler):
                 try:
                     os.remove(f)
                 except OSError:
+                    # Rotation cleanup is best-effort; stale backups are harmless.
                     pass
         if not self.delay:
             self.stream = self._open()

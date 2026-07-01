@@ -191,7 +191,7 @@ TCP 流量永远没出去过 squid 的 eth1——被拦在应用层。
 
 ### 4.4 litellm 协议网关（per-project upstream，`deploy/litellm.env` 存在即自动启用）
 
-平台讲 Anthropic `/v1/messages`；要把某项目换成 OpenAI 协议上游（如 qwen），插一个 litellm sidecar 做翻译。仅当项目在 `metadata.toml` 配了 `upstream = "<label>"` 且该 label 的 `.env` profile（`UPSTREAM_<KEY>_BASE_URL`）指向网关时走这条；`config.py:build_agent_options` 按 project 把 `ANTHROPIC_BASE_URL=http://skill-litellm:4000` + auth + model 注入 `ClaudeAgentOptions.env`（SDK 把这份 env 叠加在 `os.environ` 之上传给 `claude` CLI 子进程）。未配 `upstream` 的项目仍走 §4.1 的默认全局 `ANTHROPIC_BASE_URL`。
+平台采用 Anthropic `/v1/messages` 协议；要把某项目换成 OpenAI 协议上游（如 qwen），插一个 litellm sidecar 做翻译。仅当项目在 `metadata.toml` 配了 `upstream = "<label>"` 且该 label 的 `.env` profile（`UPSTREAM_<KEY>_BASE_URL`）指向网关时走这条；`config.py:build_agent_options` 按 project 把 `ANTHROPIC_BASE_URL=http://skill-litellm:4000` + auth + model 注入 `ClaudeAgentOptions.env`（SDK 把这份 env 叠加在 `os.environ` 之上传给 `claude` CLI 子进程）。未配 `upstream` 的项目仍走 §4.1 的默认全局 `ANTHROPIC_BASE_URL`。
 
 ```
 [app 容器]

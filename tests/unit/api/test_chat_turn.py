@@ -14,6 +14,7 @@ from api.csip import StageCatalog
 # Fake SDK objects — mirror the duck-typed shape collect_turn expects.
 # ---------------------------------------------------------------------------
 
+
 class _FakeTextBlock:
     def __init__(self, text: str):
         self.text = text
@@ -105,8 +106,14 @@ class _FakeServerToolResultBlock:
 
 
 class _FakeRateLimitInfo:
-    def __init__(self, *, status="allowed_warning", rate_limit_type="five_hour",
-                 utilization=0.85, resets_at=1700000000):
+    def __init__(
+        self,
+        *,
+        status="allowed_warning",
+        rate_limit_type="five_hour",
+        utilization=0.85,
+        resets_at=1700000000,
+    ):
         self.status = status
         self.rate_limit_type = rate_limit_type
         self.utilization = utilization
@@ -136,7 +143,10 @@ def _patch_sdk_types(monkeypatch):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _turn(text: str, *, session_id="sdk-x", duration_ms=100, cost_usd=0.001, skill_use=False) -> list:
+
+def _turn(
+    text: str, *, session_id="sdk-x", duration_ms=100, cost_usd=0.001, skill_use=False
+) -> list:
     """Build one turn's worth of streamed messages."""
     blocks = [_FakeTextBlock(text)]
     if skill_use:
@@ -155,6 +165,7 @@ def _turn(text: str, *, session_id="sdk-x", duration_ms=100, cost_usd=0.001, ski
 # Happy path
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_consume_stream_sanitizes_per_block_log_snippets(caplog):
     """Regression: ``[turn-text]`` / ``[turn-thinking]`` / ``[turn-tool-result]``
@@ -164,7 +175,8 @@ async def test_consume_stream_sanitizes_per_block_log_snippets(caplog):
     import logging
 
     class _Thinking:
-        def __init__(self, text: str): self.thinking = text
+        def __init__(self, text: str):
+            self.thinking = text
 
     class _ToolResult:
         def __init__(self, content: str):
@@ -179,15 +191,14 @@ async def test_consume_stream_sanitizes_per_block_log_snippets(caplog):
         ),
         _Thinking("URL is http://192.168.1.10/admin and api_key=hunter2"),
         _ToolResult("found at http://172.16.0.4/svc, password='p@ss'"),
-        _FakeTextBlock(
-            "wrap up [STATE: stage=s1 status=completed user_action=none]"
-        ),
+        _FakeTextBlock("wrap up [STATE: stage=s1 status=completed user_action=none]"),
     ]
     client = _FakeClient([[_FakeAssistantMessage(blocks), _FakeResultMessage()]])
 
     # Patch the SDK isinstance targets used by ``_consume_stream`` for
     # thinking and tool-result blocks too.
     import api.chat.turn as stream_mod_inner
+
     original_thinking = getattr(stream_mod_inner, "ThinkingBlock", None)
     original_tool_result = getattr(stream_mod_inner, "ToolResultBlock", None)
     stream_mod_inner.ThinkingBlock = _Thinking  # type: ignore[attr-defined]
@@ -226,6 +237,7 @@ async def test_consume_stream_scans_after_strip_markers(caplog):
     text so the audit log isn't flooded with false-positive
     ``skill_manifest_leak`` hits on every turn."""
     import logging
+
     text = (
         "Some perfectly normal turn output. The conclusion is X.\n"
         "[STATE: stage=s1 status=completed user_action=none]"
@@ -296,6 +308,7 @@ def _state_source_lines(records: list) -> list[str]:
 async def test_audit_state_source_tool_use_success(caplog):
     """Valid tool_use args → source=tool_use, tool_reason=- (no failure to report)."""
     import logging
+
     tool = _report_state_block(stage_id="s1", status="in_progress", user_action="none")
     client = _FakeClient([_turn_with_tool("doing work.", tool)])
     audit = logging.getLogger("audit")
@@ -312,7 +325,9 @@ async def test_audit_state_source_tool_use_success(caplog):
     assert "status=in_progress" in line
     assert "retry=False" in line
     assert "tool_reason=-" in line
-    assert "session=" in line  # value depends on contextvar; just verify field is present
+    assert (
+        "session=" in line
+    )  # value depends on contextvar; just verify field is present
 
 
 @pytest.mark.asyncio
@@ -320,8 +335,11 @@ async def test_audit_state_source_tool_malformed_then_prose(caplog):
     """tool_use args invalid AND prose marker present → source=prose,
     tool_reason=invalid_status. This is the diagnostic case Phase 2 needs."""
     import logging
+
     bad_tool = _report_state_block(
-        stage_id="s1", status="made_up", user_action="none",
+        stage_id="s1",
+        status="made_up",
+        user_action="none",
     )
     text_with_prose = "doing. [STATE: stage=s1 status=in_progress user_action=none]"
     client = _FakeClient([_turn_with_tool(text_with_prose, bad_tool)])
@@ -345,9 +363,10 @@ async def test_audit_state_source_tool_malformed_then_prose(caplog):
 async def test_audit_state_source_no_tool_call(caplog):
     """No tool_use call → tool_reason=no_marker. Prose marker present → source=prose."""
     import logging
-    client = _FakeClient([_turn(
-        "doing. [STATE: stage=s1 status=in_progress user_action=none]"
-    )])
+
+    client = _FakeClient(
+        [_turn("doing. [STATE: stage=s1 status=in_progress user_action=none]")]
+    )
     audit = logging.getLogger("audit")
     audit.addHandler(caplog.handler)
     audit.setLevel(logging.INFO)
@@ -368,6 +387,7 @@ async def test_audit_state_source_prose_wins_over_valid_tool(caplog):
     not take precedence. This was the inverse before B; reverting this
     behavior would re-enable the Phase 1 failure modes."""
     import logging
+
     tool = _report_state_block(stage_id="s1", status="in_progress", user_action="none")
     text_with_prose = "doing. [STATE: stage=s1 status=in_progress user_action=none]"
     client = _FakeClient([_turn_with_tool(text_with_prose, tool)])
@@ -401,9 +421,9 @@ async def test_collect_turn_dedupes_repeated_text_chunks(monkeypatch):
     repeated = [
         _FakeAssistantMessage([_FakeTextBlock("hello")]),
         _FakeAssistantMessage([_FakeTextBlock("hello")]),  # dup
-        _FakeAssistantMessage([
-            _FakeTextBlock("[STATE: stage=s1 status=in_progress user_action=none]")
-        ]),
+        _FakeAssistantMessage(
+            [_FakeTextBlock("[STATE: stage=s1 status=in_progress user_action=none]")]
+        ),
         _FakeResultMessage(session_id="sdk-x", duration_ms=10, cost_usd=0.0),
     ]
     client = _FakeClient([repeated])
@@ -415,9 +435,12 @@ async def test_collect_turn_dedupes_repeated_text_chunks(monkeypatch):
 # Retry path (TD-006)
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_collect_turn_retries_when_marker_missing():
-    first = _turn("I forgot the marker.", session_id="sdk-x", duration_ms=50, cost_usd=0.005)
+    first = _turn(
+        "I forgot the marker.", session_id="sdk-x", duration_ms=50, cost_usd=0.005
+    )
     retry = _turn(
         "[STATE: stage=s1 status=completed user_action=none]",
         session_id="sdk-y",
@@ -435,7 +458,9 @@ async def test_collect_turn_retries_when_marker_missing():
 @pytest.mark.asyncio
 async def test_collect_turn_keeps_first_prose_after_retry():
     """The user-visible body must come from the first turn; the retry is only the marker."""
-    first = _turn("Here is my analysis.", session_id="sdk-x", duration_ms=50, cost_usd=0.005)
+    first = _turn(
+        "Here is my analysis.", session_id="sdk-x", duration_ms=50, cost_usd=0.005
+    )
     retry = _turn(
         "[STATE: stage=s1 status=completed user_action=none]",
         session_id="sdk-y",
@@ -476,7 +501,10 @@ async def test_collect_turn_retry_falls_back_to_unstructured():
 async def test_collect_turn_skips_retry_when_disabled():
     client = _FakeClient([_turn("no marker")])
     result = await stream_mod.collect_turn(
-        client, StageCatalog(), timeout=5, allow_retry=False,  # type: ignore[arg-type]
+        client,
+        StageCatalog(),
+        timeout=5,
+        allow_retry=False,  # type: ignore[arg-type]
     )
     assert result["session_state"]["status"] == "unstructured"
     assert client.queries == []
@@ -486,12 +514,21 @@ async def test_collect_turn_skips_retry_when_disabled():
 # Cost / duration accounting after retry
 # ---------------------------------------------------------------------------
 
+
 def test_merge_retry_frame_sums_cost_and_duration():
     first = stream_mod._TurnFrame(
-        text="t1", skill_loaded=False, sdk_session_id="a", duration_ms=100, cost_usd=0.5,
+        text="t1",
+        skill_loaded=False,
+        sdk_session_id="a",
+        duration_ms=100,
+        cost_usd=0.5,
     )
     retry = stream_mod._TurnFrame(
-        text="t2", skill_loaded=False, sdk_session_id="b", duration_ms=50, cost_usd=0.2,
+        text="t2",
+        skill_loaded=False,
+        sdk_session_id="b",
+        duration_ms=50,
+        cost_usd=0.2,
     )
     merged = stream_mod._merge_retry_frame(first, retry)
     assert merged.duration_ms == 150
@@ -501,10 +538,18 @@ def test_merge_retry_frame_sums_cost_and_duration():
 
 def test_merge_retry_frame_preserves_first_session_when_retry_missing_it():
     first = stream_mod._TurnFrame(
-        text="t1", skill_loaded=False, sdk_session_id="a", duration_ms=100, cost_usd=0.1,
+        text="t1",
+        skill_loaded=False,
+        sdk_session_id="a",
+        duration_ms=100,
+        cost_usd=0.1,
     )
     retry = stream_mod._TurnFrame(
-        text="t2", skill_loaded=False, sdk_session_id=None, duration_ms=None, cost_usd=None,
+        text="t2",
+        skill_loaded=False,
+        sdk_session_id=None,
+        duration_ms=None,
+        cost_usd=None,
     )
     merged = stream_mod._merge_retry_frame(first, retry)
     assert merged.sdk_session_id == "a"
@@ -514,10 +559,18 @@ def test_merge_retry_frame_preserves_first_session_when_retry_missing_it():
 
 def test_merge_retry_frame_returns_none_for_both_none():
     first = stream_mod._TurnFrame(
-        text="", skill_loaded=False, sdk_session_id=None, duration_ms=None, cost_usd=None,
+        text="",
+        skill_loaded=False,
+        sdk_session_id=None,
+        duration_ms=None,
+        cost_usd=None,
     )
     retry = stream_mod._TurnFrame(
-        text="", skill_loaded=False, sdk_session_id=None, duration_ms=None, cost_usd=None,
+        text="",
+        skill_loaded=False,
+        sdk_session_id=None,
+        duration_ms=None,
+        cost_usd=None,
     )
     merged = stream_mod._merge_retry_frame(first, retry)
     assert merged.duration_ms is None
@@ -528,17 +581,23 @@ def test_merge_retry_frame_returns_none_for_both_none():
 # Timeout
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_collect_turn_raises_timeout_when_stream_hangs(monkeypatch):
     class _HangingStream:
-        def __aiter__(self): return self
+        def __aiter__(self):
+            return self
+
         async def __anext__(self):
             await asyncio.sleep(10)
             raise StopAsyncIteration
 
     class _HangingClient:
-        async def query(self, prompt: str) -> None: ...
-        def receive_response(self): return _HangingStream()
+        async def query(self, prompt: str) -> None:
+            return None
+
+        def receive_response(self):
+            return _HangingStream()
 
     with pytest.raises(asyncio.TimeoutError):
         await stream_mod.collect_turn(_HangingClient(), StageCatalog(), timeout=1)  # type: ignore[arg-type]
@@ -552,14 +611,18 @@ async def test_collect_turn_raises_timeout_when_stream_hangs(monkeypatch):
 # mode that motivated the rewrite.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("phrase", [
-    "STOP",
-    "Do not continue the workflow",
-    "Do not advance to the next stage",
-    "Do not call any tool",
-    "for the turn you just finished",
-    "ONLY that single marker line",
-])
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "STOP",
+        "Do not continue the workflow",
+        "Do not advance to the next stage",
+        "Do not call any tool",
+        "for the turn you just finished",
+        "ONLY that single marker line",
+    ],
+)
 def test_retry_nudge_carries_explicit_stop_directives(phrase):
     """Each phrase corresponds to a previously-observed failure mode in
     audit logs. Removing any one of them silently re-opens the door for
@@ -576,10 +639,18 @@ async def test_retry_nudge_actually_dispatched_to_client_with_stop_directives():
     is robust to whitespace tweaks but catches semantic regression."""
     text_no_marker = "Stage 3.5 done. Now I proceed to Stage 4..."
     text_with_marker = "[STATE: stage=s1 status=completed user_action=none]"
-    client = _FakeClient([
-        [_FakeAssistantMessage([_FakeTextBlock(text_no_marker)]), _FakeResultMessage()],
-        [_FakeAssistantMessage([_FakeTextBlock(text_with_marker)]), _FakeResultMessage()],
-    ])
+    client = _FakeClient(
+        [
+            [
+                _FakeAssistantMessage([_FakeTextBlock(text_no_marker)]),
+                _FakeResultMessage(),
+            ],
+            [
+                _FakeAssistantMessage([_FakeTextBlock(text_with_marker)]),
+                _FakeResultMessage(),
+            ],
+        ]
+    )
     await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
     assert len(client.queries) == 1
     nudge_sent = client.queries[0]
@@ -596,26 +667,37 @@ async def test_retry_nudge_actually_dispatched_to_client_with_stop_directives():
 # analysis (count, success-rate, which stage triggers most often).
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_collect_turn_logs_retry_result_on_success(caplog):
     """When retry rescues a missing marker, audit log must record
     ``outcome=success`` plus the resolved stage/gate so ops can grep
     "how often does retry actually save the turn"."""
     import logging
+
     text_no_marker = "I forgot the marker line."
     text_with_marker = "[STATE: stage=s1 status=in_progress user_action=none]"
-    client = _FakeClient([
-        # First turn: no marker → triggers retry
-        [_FakeAssistantMessage([_FakeTextBlock(text_no_marker)]),
-         _FakeResultMessage()],
-        # Retry turn: marker present
-        [_FakeAssistantMessage([_FakeTextBlock(text_with_marker)]),
-         _FakeResultMessage(duration_ms=12345)],
-    ])
+    client = _FakeClient(
+        [
+            # First turn: no marker → triggers retry
+            [
+                _FakeAssistantMessage([_FakeTextBlock(text_no_marker)]),
+                _FakeResultMessage(),
+            ],
+            # Retry turn: marker present
+            [
+                _FakeAssistantMessage([_FakeTextBlock(text_with_marker)]),
+                _FakeResultMessage(duration_ms=12345),
+            ],
+        ]
+    )
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.INFO)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.INFO)
     try:
-        await stream_mod.collect_turn(client, StageCatalog(stage_labels={"s1": "First"}), timeout=5)  # type: ignore[arg-type]
+        await stream_mod.collect_turn(
+            client, StageCatalog(stage_labels={"s1": "First"}), timeout=5
+        )  # type: ignore[arg-type]
     finally:
         app_logger.removeHandler(caplog.handler)
     log = "\n".join(r.getMessage() for r in caplog.records)
@@ -636,14 +718,20 @@ async def test_collect_turn_logs_retry_result_on_fallback(caplog):
     row must record ``outcome=fallback_unstructured`` so ops can spot
     pathological skills where the model never recovers."""
     import logging
+
     bad_text = "still no marker, sorry"
-    client = _FakeClient([
-        [_FakeAssistantMessage([_FakeTextBlock(bad_text)]), _FakeResultMessage()],
-        [_FakeAssistantMessage([_FakeTextBlock(bad_text)]),
-         _FakeResultMessage(duration_ms=999)],
-    ])
+    client = _FakeClient(
+        [
+            [_FakeAssistantMessage([_FakeTextBlock(bad_text)]), _FakeResultMessage()],
+            [
+                _FakeAssistantMessage([_FakeTextBlock(bad_text)]),
+                _FakeResultMessage(duration_ms=999),
+            ],
+        ]
+    )
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.INFO)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.INFO)
     try:
         result = await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
     finally:
@@ -662,10 +750,12 @@ async def test_collect_turn_does_not_log_retry_result_when_no_retry(caplog):
     turns. Healthy turns must stay quiet to keep the audit log signal-rich
     (otherwise ``grep "[csip-retry-result]"`` ratio is meaningless)."""
     import logging
+
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _FakeClient([_turn(text)])
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.INFO)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.INFO)
     try:
         await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
     finally:
@@ -681,15 +771,22 @@ async def test_collect_turn_does_not_log_retry_result_when_retry_disabled(caplog
     nudge sent, no retry audit row. Pin so a refactor that always emits
     the audit row (even for the bypass path) doesn't spam the log."""
     import logging
+
     bad_text = "no marker here"
-    client = _FakeClient([
-        [_FakeAssistantMessage([_FakeTextBlock(bad_text)]), _FakeResultMessage()],
-    ])
+    client = _FakeClient(
+        [
+            [_FakeAssistantMessage([_FakeTextBlock(bad_text)]), _FakeResultMessage()],
+        ]
+    )
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.INFO)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.INFO)
     try:
         await stream_mod.collect_turn(
-            client, StageCatalog(), timeout=5, allow_retry=False,  # type: ignore[arg-type]
+            client,
+            StageCatalog(),
+            timeout=5,
+            allow_retry=False,  # type: ignore[arg-type]
         )
     finally:
         app_logger.removeHandler(caplog.handler)
@@ -705,14 +802,18 @@ async def test_collect_turn_does_not_log_retry_result_when_retry_disabled(caplog
 # 60s floor so per-project overrides propagate naturally.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("main_timeout,expected", [
-    (60, 60),     # tiny project: floor wins, retry == floor
-    (240, 60),    # 60 vs 60 — boundary; floor still applies
-    (300, 75),    # default project: 75s — small bump above floor
-    (600, 150),   # medium: 150s
-    (1800, 450),  # datavibe: 450s — was the empirically-failing regression
-    (3600, 900),  # extreme: 15min retry, still bounded by main wait
-])
+
+@pytest.mark.parametrize(
+    "main_timeout,expected",
+    [
+        (60, 60),  # tiny project: floor wins, retry == floor
+        (240, 60),  # 60 vs 60 — boundary; floor still applies
+        (300, 75),  # default project: 75s — small bump above floor
+        (600, 150),  # medium: 150s
+        (1800, 450),  # datavibe: 450s — was the empirically-failing regression
+        (3600, 900),  # extreme: 15min retry, still bounded by main wait
+    ],
+)
 def test_compute_retry_timeout_scales_with_main_timeout(main_timeout, expected):
     """Pin the proportional retry-budget formula. The 60s floor protects
     small projects from arithmetic underflows; the //4 ratio gives heavy
@@ -735,15 +836,18 @@ def test_retry_timeout_floor_is_at_least_one_minute():
 # stream additions; previously silently dropped by the isinstance chain.
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_consume_stream_logs_server_tool_use(caplog):
     """ServerToolUseBlock used to flow as ``content=[]`` on older SDKs. After
     0.1.65 they reach the consumer; ``_consume_stream`` must log them so
     operators can audit advisor / web_search / code_execution invocations."""
     import logging
+
     blocks = [
-        _FakeServerToolUseBlock(name="advisor", id="adv-1",
-                                input={"question": "best practice for X"}),
+        _FakeServerToolUseBlock(
+            name="advisor", id="adv-1", input={"question": "best practice for X"}
+        ),
         _FakeTextBlock("done\n[STATE: stage=s1 status=completed user_action=none]"),
     ]
     client = _FakeClient([[_FakeAssistantMessage(blocks), _FakeResultMessage()]])
@@ -765,9 +869,11 @@ async def test_consume_stream_logs_server_tool_use(caplog):
 @pytest.mark.asyncio
 async def test_consume_stream_logs_server_tool_result(caplog):
     import logging
+
     blocks = [
-        _FakeServerToolResultBlock(tool_use_id="srv-9",
-                                   content={"results": ["a", "b"]}),
+        _FakeServerToolResultBlock(
+            tool_use_id="srv-9", content={"results": ["a", "b"]}
+        ),
         _FakeTextBlock("ok\n[STATE: stage=s1 status=completed user_action=none]"),
     ]
     client = _FakeClient([[_FakeAssistantMessage(blocks), _FakeResultMessage()]])
@@ -809,7 +915,10 @@ async def test_collect_turn_logs_context_usage_when_enabled(caplog, monkeypatch)
                 "isAutoCompactEnabled": True,
                 "rawMaxTokens": 200000,
                 "categories": [],
-                "memoryFiles": [], "mcpTools": [], "agents": [], "gridRows": [],
+                "memoryFiles": [],
+                "mcpTools": [],
+                "agents": [],
+                "gridRows": [],
             }
 
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
@@ -842,16 +951,26 @@ async def test_collect_turn_normalizes_percentage_shape_fraction(caplog, monkeyp
 
     class _Client(_FakeClient):
         async def get_context_usage(self):
-            return {"model": "m", "totalTokens": 100, "maxTokens": 1000,
-                    "percentage": 0.5, "isAutoCompactEnabled": False,
-                    "rawMaxTokens": 1000, "categories": [],
-                    "memoryFiles": [], "mcpTools": [], "agents": [], "gridRows": []}
+            return {
+                "model": "m",
+                "totalTokens": 100,
+                "maxTokens": 1000,
+                "percentage": 0.5,
+                "isAutoCompactEnabled": False,
+                "rawMaxTokens": 1000,
+                "categories": [],
+                "memoryFiles": [],
+                "mcpTools": [],
+                "agents": [],
+                "gridRows": [],
+            }
 
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _Client([_turn(text)])
     monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.INFO)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.INFO)
     try:
         await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
     finally:
@@ -861,7 +980,9 @@ async def test_collect_turn_normalizes_percentage_shape_fraction(caplog, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_collect_turn_normalizes_percentage_shape_already_percent(caplog, monkeypatch):
+async def test_collect_turn_normalizes_percentage_shape_already_percent(
+    caplog, monkeypatch
+):
     """If the SDK ever returns an already-formatted percentage (>1), the
     heuristic must NOT multiply again. Defensive — protects against a
     silent SDK shape change that would otherwise log "5000.00%"."""
@@ -869,16 +990,26 @@ async def test_collect_turn_normalizes_percentage_shape_already_percent(caplog, 
 
     class _Client(_FakeClient):
         async def get_context_usage(self):
-            return {"model": "m", "totalTokens": 100, "maxTokens": 1000,
-                    "percentage": 50.0, "isAutoCompactEnabled": False,
-                    "rawMaxTokens": 1000, "categories": [],
-                    "memoryFiles": [], "mcpTools": [], "agents": [], "gridRows": []}
+            return {
+                "model": "m",
+                "totalTokens": 100,
+                "maxTokens": 1000,
+                "percentage": 50.0,
+                "isAutoCompactEnabled": False,
+                "rawMaxTokens": 1000,
+                "categories": [],
+                "memoryFiles": [],
+                "mcpTools": [],
+                "agents": [],
+                "gridRows": [],
+            }
 
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _Client([_turn(text)])
     monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.INFO)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.INFO)
     try:
         await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
     finally:
@@ -903,7 +1034,8 @@ async def test_collect_turn_context_usage_handles_missing_fields(caplog, monkeyp
     client = _Client([_turn(text)])
     monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.INFO)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.INFO)
     try:
         await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
     finally:
@@ -921,16 +1053,26 @@ async def test_consume_stream_handles_rate_limit_before_assistant_message(caplog
     consumer must not crash; should log audit + then keep draining the
     stream until a ResultMessage arrives."""
     import logging
+
     rate_event = _FakeRateLimitEvent()
-    client = _FakeClient([[
-        rate_event,  # arrives first
-        _FakeAssistantMessage([_FakeTextBlock(
-            "got it\n[STATE: stage=s1 status=completed user_action=none]"
-        )]),
-        _FakeResultMessage(),
-    ]])
+    client = _FakeClient(
+        [
+            [
+                rate_event,  # arrives first
+                _FakeAssistantMessage(
+                    [
+                        _FakeTextBlock(
+                            "got it\n[STATE: stage=s1 status=completed user_action=none]"
+                        )
+                    ]
+                ),
+                _FakeResultMessage(),
+            ]
+        ]
+    )
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.WARNING)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.WARNING)
     try:
         frame = await stream_mod._consume_stream(client)  # type: ignore[arg-type]
     finally:
@@ -942,12 +1084,15 @@ async def test_consume_stream_handles_rate_limit_before_assistant_message(caplog
 
 
 @pytest.mark.asyncio
-async def test_consume_stream_handles_multiple_server_tool_blocks_in_one_message(caplog):
+async def test_consume_stream_handles_multiple_server_tool_blocks_in_one_message(
+    caplog,
+):
     """A single AssistantMessage can carry multiple ServerToolUseBlocks
     when the model batches advisor / web_search calls. Each must be logged
     independently — pin the loop body so a refactor that early-breaks the
     block iteration is caught."""
     import logging
+
     blocks = [
         _FakeServerToolUseBlock(name="web_search", id="srv-A"),
         _FakeServerToolUseBlock(name="advisor", id="srv-B"),
@@ -956,7 +1101,8 @@ async def test_consume_stream_handles_multiple_server_tool_blocks_in_one_message
     ]
     client = _FakeClient([[_FakeAssistantMessage(blocks), _FakeResultMessage()]])
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.INFO)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.INFO)
     try:
         await stream_mod._consume_stream(client)  # type: ignore[arg-type]  # type: ignore[arg-type]
     finally:
@@ -989,6 +1135,7 @@ async def test_collect_turn_skips_context_usage_when_disabled(monkeypatch):
 async def test_collect_turn_swallows_context_usage_errors(monkeypatch):
     """The probe must NEVER fail a turn — a flaky CLI control channel,
     transient timeout, or attribute mismatch should degrade silently."""
+
     class _Client(_FakeClient):
         async def get_context_usage(self):
             raise RuntimeError("control channel closed")
@@ -1005,6 +1152,7 @@ async def test_collect_turn_swallows_context_usage_errors(monkeypatch):
 async def test_collect_turn_swallows_context_usage_timeout(monkeypatch):
     """A stuck ``get_context_usage()`` must not extend turn duration past
     the configured probe timeout."""
+
     class _Client(_FakeClient):
         async def get_context_usage(self):
             await asyncio.sleep(10)
@@ -1019,9 +1167,13 @@ async def test_collect_turn_swallows_context_usage_timeout(monkeypatch):
 
 
 class _FakeStreamEvent:
-    def __init__(self, *, event=None, uuid="ev-1", session_id="sdk-x", parent_tool_use_id=None):
-        self.event = event or {"type": "content_block_delta",
-                                "delta": {"type": "text_delta", "text": "tok"}}
+    def __init__(
+        self, *, event=None, uuid="ev-1", session_id="sdk-x", parent_tool_use_id=None
+    ):
+        self.event = event or {
+            "type": "content_block_delta",
+            "delta": {"type": "text_delta", "text": "tok"},
+        }
         self.uuid = uuid
         self.session_id = session_id
         self.parent_tool_use_id = parent_tool_use_id
@@ -1034,15 +1186,21 @@ async def test_consume_stream_drops_partial_stream_events(monkeypatch):
     boundaries; partials are dropped silently."""
     monkeypatch.setattr(stream_mod, "StreamEvent", _FakeStreamEvent)
 
-    blocks = [_FakeTextBlock(
-        "hello world\n[STATE: stage=s1 status=completed user_action=none]"
-    )]
-    client = _FakeClient([[
-        _FakeAssistantMessage(blocks),
-        _FakeStreamEvent(),
-        _FakeStreamEvent(event={"type": "message_stop"}),
-        _FakeResultMessage(session_id="sdk-x", duration_ms=10, cost_usd=0.0),
-    ]])
+    blocks = [
+        _FakeTextBlock(
+            "hello world\n[STATE: stage=s1 status=completed user_action=none]"
+        )
+    ]
+    client = _FakeClient(
+        [
+            [
+                _FakeAssistantMessage(blocks),
+                _FakeStreamEvent(),
+                _FakeStreamEvent(event={"type": "message_stop"}),
+                _FakeResultMessage(session_id="sdk-x", duration_ms=10, cost_usd=0.0),
+            ]
+        ]
+    )
     frame = await stream_mod._consume_stream(client)  # type: ignore[arg-type]
     assert "hello world" in frame.text
 
@@ -1055,20 +1213,28 @@ async def test_consume_stream_logs_api_error_status_on_errored_result(caplog):
     must carry the HTTP status, subtype, and stop_reason — those three
     classify the failure for ops without echoing model output."""
     import logging
-    blocks = [_FakeTextBlock(
-        "I tried but the call failed.\n[STATE: stage=s1 status=blocked user_action=retry]"
-    )]
-    client = _FakeClient([[
-        _FakeAssistantMessage(blocks),
-        _FakeResultMessage(
-            is_error=True,
-            api_error_status=429,
-            subtype="error_during_execution",
-            stop_reason="rate_limit",
-        ),
-    ]])
+
+    blocks = [
+        _FakeTextBlock(
+            "I tried but the call failed.\n[STATE: stage=s1 status=blocked user_action=retry]"
+        )
+    ]
+    client = _FakeClient(
+        [
+            [
+                _FakeAssistantMessage(blocks),
+                _FakeResultMessage(
+                    is_error=True,
+                    api_error_status=429,
+                    subtype="error_during_execution",
+                    stop_reason="rate_limit",
+                ),
+            ]
+        ]
+    )
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.WARNING)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.WARNING)
     try:
         await stream_mod._consume_stream(client)  # type: ignore[arg-type]  # type: ignore[arg-type]
     finally:
@@ -1086,10 +1252,12 @@ async def test_consume_stream_does_not_log_error_on_success(caplog):
     Successful turns must stay quiet at WARNING — otherwise ops dashboards
     light up red on every healthy turn."""
     import logging
+
     text = "all good\n[STATE: stage=s1 status=completed user_action=none]"
     client = _FakeClient([_turn(text)])
     app_logger = logging.getLogger("api.chat.turn")
-    app_logger.addHandler(caplog.handler); app_logger.setLevel(logging.WARNING)
+    app_logger.addHandler(caplog.handler)
+    app_logger.setLevel(logging.WARNING)
     try:
         await stream_mod._consume_stream(client)  # type: ignore[arg-type]  # type: ignore[arg-type]
     finally:
@@ -1104,17 +1272,30 @@ async def test_consume_stream_logs_rate_limit_event(caplog):
     pressure; we record it as audit-only (non-blocking) so operators can
     spot when a slow turn was actually a rate-limit warmup."""
     import logging
-    rate_event = _FakeRateLimitEvent(info=_FakeRateLimitInfo(
-        status="allowed_warning", rate_limit_type="five_hour",
-        utilization=0.95, resets_at=1700000000,
-    ))
-    client = _FakeClient([[
-        _FakeAssistantMessage([_FakeTextBlock(
-            "ok\n[STATE: stage=s1 status=completed user_action=none]"
-        )]),
-        rate_event,
-        _FakeResultMessage(),
-    ]])
+
+    rate_event = _FakeRateLimitEvent(
+        info=_FakeRateLimitInfo(
+            status="allowed_warning",
+            rate_limit_type="five_hour",
+            utilization=0.95,
+            resets_at=1700000000,
+        )
+    )
+    client = _FakeClient(
+        [
+            [
+                _FakeAssistantMessage(
+                    [
+                        _FakeTextBlock(
+                            "ok\n[STATE: stage=s1 status=completed user_action=none]"
+                        )
+                    ]
+                ),
+                rate_event,
+                _FakeResultMessage(),
+            ]
+        ]
+    )
 
     app_logger = logging.getLogger("api.chat.turn")
     app_logger.addHandler(caplog.handler)
@@ -1144,18 +1325,28 @@ async def test_consume_stream_hides_upstream_error_surfaced_as_textblock():
         "limit for this billing cycle. Upgrade to get more: "
         "https://www.kimi.com/code/console?from=quota-upgrade"
     )
-    client = _FakeClient([[
-        _FakeAssistantMessage([_FakeTextBlock(raw)]),
-        _FakeResultMessage(
-            result=raw, is_error=True, api_error_status=403, subtype="error",
-        ),
-    ]])
+    client = _FakeClient(
+        [
+            [
+                _FakeAssistantMessage([_FakeTextBlock(raw)]),
+                _FakeResultMessage(
+                    result=raw,
+                    is_error=True,
+                    api_error_status=403,
+                    subtype="error",
+                ),
+            ]
+        ]
+    )
     frame = await stream_mod._consume_stream(client)  # type: ignore[arg-type]
-    assert "服务暂时不可用" in frame.text          # safe fallback present
+    assert "服务暂时不可用" in frame.text  # safe fallback present
     low = frame.text.lower()
     for leak in (
-        "kimi", "usage limit", "failed to authenticate",
-        "quota-upgrade", "upgrade to get more",
+        "kimi",
+        "usage limit",
+        "failed to authenticate",
+        "quota-upgrade",
+        "upgrade to get more",
     ):
         assert leak not in low, f"leaked upstream detail {leak!r} in {frame.text!r}"
 
@@ -1168,6 +1359,7 @@ async def test_consume_stream_hides_upstream_error_surfaced_as_textblock():
 # restart then had no sdk_session_id → reconcile downgraded it to ``error``
 # (lost work). The ``on_sdk_session_id`` hook binds it the moment it appears.
 # ---------------------------------------------------------------------------
+
 
 class _RaisingStream:
     """Yields a few messages, then raises — simulates a mid-turn crash/restart."""
@@ -1203,10 +1395,18 @@ async def test_consume_stream_early_binds_session_id_from_first_message():
     async def _hook(sid: str) -> None:
         seen.append(sid)
 
-    client = _FakeClient([[
-        _FakeAssistantMessage([_FakeTextBlock("working...")], session_id="sdk-early"),
-        _FakeResultMessage(session_id="sdk-early", duration_ms=10, cost_usd=0.0),
-    ]])
+    client = _FakeClient(
+        [
+            [
+                _FakeAssistantMessage(
+                    [_FakeTextBlock("working...")], session_id="sdk-early"
+                ),
+                _FakeResultMessage(
+                    session_id="sdk-early", duration_ms=10, cost_usd=0.0
+                ),
+            ]
+        ]
+    )
     await stream_mod._consume_stream(client, on_sdk_session_id=_hook)  # type: ignore[arg-type]
     assert seen == ["sdk-early"]
 
@@ -1239,11 +1439,15 @@ async def test_consume_stream_early_bind_fires_exactly_once():
     async def _hook(sid: str) -> None:
         calls.append(sid)
 
-    client = _FakeClient([[
-        _FakeAssistantMessage([_FakeTextBlock("a")], session_id="sdk-1"),
-        _FakeAssistantMessage([_FakeTextBlock("b")], session_id="sdk-1"),
-        _FakeResultMessage(session_id="sdk-1", duration_ms=10, cost_usd=0.0),
-    ]])
+    client = _FakeClient(
+        [
+            [
+                _FakeAssistantMessage([_FakeTextBlock("a")], session_id="sdk-1"),
+                _FakeAssistantMessage([_FakeTextBlock("b")], session_id="sdk-1"),
+                _FakeResultMessage(session_id="sdk-1", duration_ms=10, cost_usd=0.0),
+            ]
+        ]
+    )
     await stream_mod._consume_stream(client, on_sdk_session_id=_hook)  # type: ignore[arg-type]
     assert calls == ["sdk-1"]
 
@@ -1252,13 +1456,18 @@ async def test_consume_stream_early_bind_fires_exactly_once():
 async def test_consume_stream_early_bind_failure_does_not_break_turn():
     """The hook is best-effort durability — a persist failure is swallowed so a
     transient DB write error can't fail an otherwise-healthy turn."""
+
     async def _hook(sid: str) -> None:
         raise OSError("disk full")
 
-    client = _FakeClient([[
-        _FakeAssistantMessage([_FakeTextBlock("hello")], session_id="sdk-9"),
-        _FakeResultMessage(session_id="sdk-9", duration_ms=10, cost_usd=0.0),
-    ]])
+    client = _FakeClient(
+        [
+            [
+                _FakeAssistantMessage([_FakeTextBlock("hello")], session_id="sdk-9"),
+                _FakeResultMessage(session_id="sdk-9", duration_ms=10, cost_usd=0.0),
+            ]
+        ]
+    )
     frame = await stream_mod._consume_stream(client, on_sdk_session_id=_hook)  # type: ignore[arg-type]
     assert "hello" in frame.text
     assert frame.sdk_session_id == "sdk-9"

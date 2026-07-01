@@ -157,7 +157,6 @@ async def _drive_stream_turn(
     # flapping blocked→final.
     pending_outputs_issues: list[tuple[str, str]] | None = None
     pending_demoted_state: dict | None = None
-    outputs_retry_attempted = False
     session_state: dict | None = None
     duration_ms: int | None = None
     cost_usd: float | None = None
@@ -214,25 +213,13 @@ async def _drive_stream_turn(
                     )
                     if term_issues and term_gated is not None:
                         # Workflow claims complete but a required declared output
-                        # is missing. First miss: DON'T publish the blocked state
-                        # — defer it and let the post-drain outputs-retry nudge
+                        # is missing. Don't publish the blocked state yet:
+                        # defer it and let the post-drain outputs-retry nudge
                         # the model (most misses are a mis-named file it can
-                        # rename in one shot). If we already burned the retry,
-                        # demote for real and hand the blocked state back.
-                        if not outputs_retry_attempted:
-                            pending_outputs_issues = term_issues
-                            pending_demoted_state = term_gated
-                            skip_publish = True
-                        else:
-                            outputs_gate_blocked = True
-                            data = term_gated
-                            evt = {"event": proto.EVENT_STATE, "data": term_gated}
-                            logger.warning(
-                                "[outputs-gate] workflow-complete demoted to "
-                                "blocked (post-retry) — required output(s) "
-                                "missing: %s",
-                                [f"{n}:{r}" for n, r in term_issues],
-                            )
+                        # rename in one shot).
+                        pending_outputs_issues = term_issues
+                        pending_demoted_state = term_gated
+                        skip_publish = True
                     else:
                         # Not terminal (or terminal & complete) — try the
                         # per-step gate guard: an intermediate file tagged for the
@@ -426,8 +413,7 @@ async def _drive_stream_turn(
         # one skill. Bounded to one attempt; if the file is still missing after
         # the nudge we publish the deferred blocked state so the workflow never
         # locks as complete with a required deliverable absent.
-        if pending_outputs_issues is not None and not outputs_retry_attempted:
-            outputs_retry_attempted = True
+        if pending_outputs_issues is not None:
             from .batch import (
                 _OUTPUTS_RETRY_TIMEOUT_CAP,
                 _apply_output_block_escalation,

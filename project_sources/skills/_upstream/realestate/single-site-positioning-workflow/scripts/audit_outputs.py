@@ -23,21 +23,35 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import sys
 from pathlib import Path
 
 ALLOWED_TYPES = {
-    "pie", "bar", "stacked_bar", "line", "quadrant", "radar",
-    "funnel", "scatter", "waterfall", "heatmap", "sankey", "treemap",
+    "pie",
+    "bar",
+    "stacked_bar",
+    "line",
+    "quadrant",
+    "radar",
+    "funnel",
+    "scatter",
+    "waterfall",
+    "heatmap",
+    "sankey",
+    "treemap",
     "external_html",
 }
 # Required fields per chart type (beyond the universal id/type/data_layer/source).
 TYPE_FIELDS = {
-    "pie": ["data"], "funnel": ["data"], "treemap": ["data"],
-    "bar": ["categories", "series"], "stacked_bar": ["categories", "series"],
+    "pie": ["data"],
+    "funnel": ["data"],
+    "treemap": ["data"],
+    "bar": ["categories", "series"],
+    "stacked_bar": ["categories", "series"],
     "line": ["categories", "series"],
-    "radar": ["indicators", "series"], "scatter": ["series"],
-    "quadrant": ["items"], "waterfall": ["categories", "values"],
+    "radar": ["indicators", "series"],
+    "scatter": ["series"],
+    "quadrant": ["items"],
+    "waterfall": ["categories", "values"],
     "heatmap": ["xCategories", "yCategories", "data"],
     "sankey": ["nodes", "links"],
     "external_html": ["path"],
@@ -48,8 +62,17 @@ REPORT_CHAPTERS = [f"第 {i} 章" for i in range(1, 10)]
 
 # 受限词表（visualization-spec.zh-CN.md 硬规则 3）—— PPT「拟用图表」字段只能从此处选
 ALLOWED_CHART_VOCAB = ALLOWED_TYPES | {
-    "map", "chord", "sunburst", "bubble", "box", "tornado", "grouped_bar",
-    "area", "timeline", "matrix_table", "card",
+    "map",
+    "chord",
+    "sunburst",
+    "bubble",
+    "box",
+    "tornado",
+    "grouped_bar",
+    "area",
+    "timeline",
+    "matrix_table",
+    "card",
 }
 # 应该 heatmap 的命名特征（硬规则 1：矩阵必须色块化）
 MATRIX_NAMING_RE = re.compile(r"矩阵|mapping|适配|覆盖|对标|互斥|交叉", re.I)
@@ -57,25 +80,53 @@ MATRIX_NAMING_RE = re.compile(r"矩阵|mapping|适配|覆盖|对标|互斥|交�
 VAGUE_CHART_RE = re.compile(r"(?:[^a-z_])(?:[A-Za-z一-鿿]+?)(?:图)(?!表)")
 # 受限词表里的中文/英文别名 → 标准类型
 CHART_ALIASES = {
-    "热力图": "heatmap", "热力": "heatmap", "色块": "heatmap",
-    "桑基": "sankey", "桑基图": "sankey", "弦图": "chord",
-    "雷达": "radar", "雷达图": "radar",
-    "瀑布": "waterfall", "瀑布图": "waterfall",
-    "漏斗": "funnel", "漏斗图": "funnel",
-    "散点": "scatter", "散点图": "scatter", "气泡": "bubble", "气泡图": "bubble",
-    "树图": "treemap", "矩形树图": "treemap", "旭日图": "sunburst",
-    "饼图": "pie", "环形图": "pie",
-    "条形图": "bar", "柱状图": "bar", "堆叠条": "stacked_bar", "堆叠条形图": "stacked_bar",
-    "分组条": "grouped_bar", "分组条形图": "grouped_bar",
-    "折线": "line", "折线图": "line", "面积图": "area",
-    "四象限": "quadrant", "象限图": "quadrant",
-    "龙卷风": "tornado", "龙卷风图": "tornado", "箱线图": "box",
-    "地图": "map", "等时圈地图": "external_html", "等时圈": "external_html",
-    "时间线": "timeline", "甘特": "timeline",
-    "卡片": "card", "对照表": "matrix_table",
+    "热力图": "heatmap",
+    "热力": "heatmap",
+    "色块": "heatmap",
+    "桑基": "sankey",
+    "桑基图": "sankey",
+    "弦图": "chord",
+    "雷达": "radar",
+    "雷达图": "radar",
+    "瀑布": "waterfall",
+    "瀑布图": "waterfall",
+    "漏斗": "funnel",
+    "漏斗图": "funnel",
+    "散点": "scatter",
+    "散点图": "scatter",
+    "气泡": "bubble",
+    "气泡图": "bubble",
+    "树图": "treemap",
+    "矩形树图": "treemap",
+    "旭日图": "sunburst",
+    "饼图": "pie",
+    "环形图": "pie",
+    "条形图": "bar",
+    "柱状图": "bar",
+    "堆叠条": "stacked_bar",
+    "堆叠条形图": "stacked_bar",
+    "分组条": "grouped_bar",
+    "分组条形图": "grouped_bar",
+    "折线": "line",
+    "折线图": "line",
+    "面积图": "area",
+    "四象限": "quadrant",
+    "象限图": "quadrant",
+    "龙卷风": "tornado",
+    "龙卷风图": "tornado",
+    "箱线图": "box",
+    "地图": "map",
+    "等时圈地图": "external_html",
+    "等时圈": "external_html",
+    "时间线": "timeline",
+    "甘特": "timeline",
+    "卡片": "card",
+    "对照表": "matrix_table",
 }
 # "测试"排除合法的"压力测试"；test/demo 用词边界避免误伤英文词内片段
-PLACEHOLDER_RE = re.compile(r"(?<!压力)测试|示例|占位|样例|待填|todo|placeholder|\btest\b|\bdemo\b|xxx", re.I)
+PLACEHOLDER_RE = re.compile(
+    r"(?<!压力)测试|示例|占位|样例|待填|todo|placeholder|\btest\b|\bdemo\b|xxx", re.I
+)
 
 results: list[tuple[str, str]] = []  # (level, message)
 
@@ -126,15 +177,20 @@ def _parse_chapter_figure_list(chapter_text: str) -> list[dict[str, str]]:
             continue
         if not re.match(r"fig-[\w\-]+$", cells[0]):
             continue
-        rows.append({"id": cells[0], "type": cells[1], "name": cells[2], "source": cells[3]})
+        rows.append(
+            {"id": cells[0], "type": cells[1], "name": cells[2], "source": cells[3]}
+        )
     return rows
 
 
 def audit_figures(path: str) -> list[dict]:
     try:
         figs = json.loads(Path(path).read_text(encoding="utf-8"))
-    except Exception as e:  # noqa: BLE001
-        add("FAIL", f"figures.json 无法解析: {e}")
+    except OSError as e:
+        add("FAIL", f"figures.json 文件读取失败: {e}")
+        return []
+    except json.JSONDecodeError as e:
+        add("FAIL", f"figures.json JSON 解析失败: {e}")
         return []
     if isinstance(figs, dict):
         figs = figs.get("figures", [])
@@ -155,12 +211,20 @@ def audit_figures(path: str) -> list[dict]:
             if not f.get(field):
                 add("FAIL", f"{tag}: 缺通用字段 «{field}»")
         if f.get("data_layer") and f["data_layer"] not in LAYERS:
-            add("FAIL", f"{tag}: data_layer «{f['data_layer']}» 非法（应 fact/inference/hypothesis）")
+            add(
+                "FAIL",
+                f"{tag}: data_layer «{f['data_layer']}» 非法（应 fact/inference/hypothesis）",
+            )
         # 特定陷阱：heatmap 写成了 ECharts 原生的 xAxis/yAxis（会渲染空白）
-        if t == "heatmap" and ("xAxis" in f or "yAxis" in f) and not (
-            f.get("xCategories") and f.get("yCategories")
+        if (
+            t == "heatmap"
+            and ("xAxis" in f or "yAxis" in f)
+            and not (f.get("xCategories") and f.get("yCategories"))
         ):
-            add("FAIL", f"{tag}: heatmap 用了 xAxis/yAxis，应改名为 xCategories/yCategories（否则渲染空白）")
+            add(
+                "FAIL",
+                f"{tag}: heatmap 用了 xAxis/yAxis，应改名为 xCategories/yCategories（否则渲染空白）",
+            )
         else:
             for field in TYPE_FIELDS.get(t, []):
                 if not f.get(field):
@@ -169,17 +233,22 @@ def audit_figures(path: str) -> list[dict]:
         for lab in _labels(f):
             if PLACEHOLDER_RE.search(lab):
                 add("WARN", f"{tag}: 疑似占位/测试标签「{lab}」，成品应清理")
-                break
         # 结论 caption（visualization-spec 通用原则要求）
         cap = (f.get("caption") or "").strip()
         if not cap:
-            add("WARN", f"{tag}: 缺结论 caption（≤30 字，'这张图说明 X，因此 Y'）——读图人不该猜")
+            add(
+                "WARN",
+                f"{tag}: 缺结论 caption（≤30 字，'这张图说明 X，因此 Y'）——读图人不该猜",
+            )
         elif len(cap) > 60:
             add("WARN", f"{tag}: caption 过长 ({len(cap)} 字)，建议 ≤30 字结论")
         # 硬规则 1：矩阵命名必须 heatmap
         title = str(f.get("title") or "")
         if MATRIX_NAMING_RE.search(title) and t not in {"heatmap", "matrix_table"}:
-            add("WARN", f"{tag}: 标题含「矩阵/对标/覆盖/适配」但 type=«{t}» — 硬规则 1 要求色块 heatmap，不要 markdown 表")
+            add(
+                "WARN",
+                f"{tag}: 标题含「矩阵/对标/覆盖/适配」但 type=«{t}» — 硬规则 1 要求色块 heatmap，不要 markdown 表",
+            )
         if f.get("id"):
             ids[f["id"]] = ids.get(f["id"], 0) + 1
 
@@ -190,8 +259,11 @@ def audit_figures(path: str) -> list[dict]:
     total = len(figs)
     ratio = bar_n / total if total else 0
     if ratio > BAR_RATIO_LIMIT:
-        add("WARN", f"bar 占比 {bar_n}/{total}={ratio:.0%} 超 {BAR_RATIO_LIMIT:.0%}"
-                    " — 逐图复核选型：矩阵→heatmap / 映射→sankey / 等时圈→地图 / 事实→表格")
+        add(
+            "WARN",
+            f"bar 占比 {bar_n}/{total}={ratio:.0%} 超 {BAR_RATIO_LIMIT:.0%}"
+            " — 逐图复核选型：矩阵→heatmap / 映射→sankey / 等时圈→地图 / 事实→表格",
+        )
     else:
         add("PASS", f"bar 占比 {bar_n}/{total}={ratio:.0%}（≤{BAR_RATIO_LIMIT:.0%}）")
 
@@ -203,11 +275,16 @@ def audit_figures(path: str) -> list[dict]:
         if m:
             chapter_prefixes.add(m.group(1))
     if total >= 5 and len(chapter_prefixes) < 5:
-        add("WARN",
+        add(
+            "WARN",
             f"图表分布过窄：{total} 张图只覆盖 {len(chapter_prefixes)} 个章节前缀 ({sorted(chapter_prefixes)}) — "
-            "硬要求 3 + 5 要求图表穿插，不允许集中尾部或集中 Step 7")
+            "硬要求 3 + 5 要求图表穿插，不允许集中尾部或集中 Step 7",
+        )
     elif chapter_prefixes:
-        add("PASS", f"图表分布覆盖 {len(chapter_prefixes)} 个章节前缀 ({sorted(chapter_prefixes)})")
+        add(
+            "PASS",
+            f"图表分布覆盖 {len(chapter_prefixes)} 个章节前缀 ({sorted(chapter_prefixes)})",
+        )
 
     add("PASS", f"figures.json 共 {total} 张，字段校验完成")
     return figs
@@ -244,11 +321,26 @@ def audit_report(path: str, fig_ids: set[str]) -> list[dict[str, str]]:
                 add("FAIL", f"«{name}» 应出图 {fid} 未在 figures.json 注册")
             # 硬规则 3：类型必须在受限词表内
             chart_type = row["type"].lower()
-            if chart_type and chart_type not in ALLOWED_CHART_VOCAB and chart_type not in CHART_ALIASES:
-                add("WARN", f"«{name}» {fid} 类型 «{row['type']}» 不在受限词表（硬规则 3）")
+            if (
+                chart_type
+                and chart_type not in ALLOWED_CHART_VOCAB
+                and chart_type not in CHART_ALIASES
+            ):
+                add(
+                    "WARN",
+                    f"«{name}» {fid} 类型 «{row['type']}» 不在受限词表（硬规则 3）",
+                )
             # 硬规则 1：矩阵命名要 heatmap
-            if MATRIX_NAMING_RE.search(row["name"]) and chart_type not in {"heatmap", "matrix_table", "热力图", "热力"}:
-                add("WARN", f"«{name}» {fid} 名含「矩阵/对标/覆盖」但类型 «{row['type']}» 非 heatmap（硬规则 1）")
+            if MATRIX_NAMING_RE.search(row["name"]) and chart_type not in {
+                "heatmap",
+                "matrix_table",
+                "热力图",
+                "热力",
+            }:
+                add(
+                    "WARN",
+                    f"«{name}» {fid} 名含「矩阵/对标/覆盖」但类型 «{row['type']}» 非 heatmap（硬规则 1）",
+                )
 
     if all_declared:
         add("PASS", f"母版报告各章「本章应出图」共声明 {len(all_declared)} 张图")
@@ -277,7 +369,11 @@ def audit_ppt(path: str, fig_ids: set[str]) -> None:
     else:
         add("WARN", "PPT 计划里没发现 figure id 引用（每页应引用 figures.json 的图）")
 
-    if re.search(r"[3三]\s*份\s*PPT", text) and "不再" not in text and "而非" not in text:
+    if (
+        re.search(r"[3三]\s*份\s*PPT", text)
+        and "不再" not in text
+        and "而非" not in text
+    ):
         add("WARN", "PPT 计划疑似仍是 3 份（应为单份分对象章节）")
 
     # 硬规则 3：PPT「拟用图表」字段必须在受限词表
@@ -302,11 +398,16 @@ def audit_ppt(path: str, fig_ids: set[str]) -> None:
                     vague_hits.append(m.group(1))
     vague_hits = sorted(set(vague_hits))
     if vague_hits:
-        add("WARN", f"PPT 拟用图表含含糊词 {vague_hits[:6]}{'…' if len(vague_hits)>6 else ''} — 硬规则 3 要求受限词表，不允许「XX图/结构图/趋势图」等")
+        add(
+            "WARN",
+            f"PPT 拟用图表含含糊词 {vague_hits[:6]}{'…' if len(vague_hits) > 6 else ''} — 硬规则 3 要求受限词表，不允许「XX图/结构图/趋势图」等",
+        )
 
 
 def audit_competitors(names: str, report: str | None, figs: list[dict]) -> None:
-    raw = (Path(report).read_text(encoding="utf-8") if report else "") + json.dumps(figs, ensure_ascii=False)
+    raw = (Path(report).read_text(encoding="utf-8") if report else "") + json.dumps(
+        figs, ensure_ascii=False
+    )
     hay = _norm(raw)  # 归一化：去掉空格/·/-等，减少变体误报
     for nm in [n.strip() for n in names.split(",") if n.strip()]:
         # 候选：原名 + 去掉"及未来二期/及二期"等尾巴的核心名
@@ -315,7 +416,10 @@ def audit_competitors(names: str, report: str | None, figs: list[dict]) -> None:
         if found:
             add("PASS", f"竞品已纳入: {nm}")
         else:
-            add("WARN", f"竞品「{nm}」未匹配到 — 注意「玖/九、·、及未来二期」等变体，请人工确认是否真漏")
+            add(
+                "WARN",
+                f"竞品「{nm}」未匹配到 — 注意「玖/九、·、及未来二期」等变体，请人工确认是否真漏",
+            )
 
 
 def main() -> int:
@@ -343,7 +447,9 @@ def main() -> int:
         print(f"{mark} {msg}")
 
     print("\n=== 汇总 ===")
-    print(f"FAIL {len(fails)} · WARN {len(warns)} · PASS {sum(1 for l, _ in results if l == 'PASS')}")
+    print(
+        f"FAIL {len(fails)} · WARN {len(warns)} · PASS {sum(1 for level, _ in results if level == 'PASS')}"
+    )
     if fails:
         print("结论：不通过 — 有硬错，必须就地修复后重跑审计。")
         return 1

@@ -22,6 +22,7 @@ from tests.unit.api.conftest import make_stub_provision_workspace
 # code path doesn't choke on missing methods.
 # ---------------------------------------------------------------------------
 
+
 class _FakeClient:
     instances: list[_FakeClient] = []
 
@@ -32,11 +33,20 @@ class _FakeClient:
         self.queries: list[str] = []
         _FakeClient.instances.append(self)
 
-    async def connect(self): self.connected = True
-    async def disconnect(self): self.disconnected = True
-    async def query(self, prompt: str): self.queries.append(prompt)
-    async def interrupt(self): pass
-    def receive_response(self): raise NotImplementedError
+    async def connect(self):
+        self.connected = True
+
+    async def disconnect(self):
+        self.disconnected = True
+
+    async def query(self, prompt: str):
+        self.queries.append(prompt)
+
+    async def interrupt(self):
+        pass
+
+    def receive_response(self):
+        raise NotImplementedError
 
 
 @pytest.fixture(autouse=True)
@@ -59,9 +69,13 @@ async def _seeded_session(monkeypatch, tmp_path):
     """Seed a session via run_skill (with mocks) so chat_stream can find it."""
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path)
+    )
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _fake_collect(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         return {
             "message": "seeded",
             "skill_loaded": False,
@@ -76,8 +90,10 @@ async def _seeded_session(monkeypatch, tmp_path):
 
     sid = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid, skill_name="demo",
-        topic="seed", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="seed",
+        project_name="datavibe",
     )
     return sid
 
@@ -86,23 +102,37 @@ async def _seeded_session(monkeypatch, tmp_path):
 # Tests
 # ---------------------------------------------------------------------------
 
+
 async def test_producer_publishes_turn_start_through_done(monkeypatch, _seeded_session):
     sid = _seeded_session
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "main", {"event": "text_chunk", "data": {"text": "hello"}}
-        yield "main", {"event": "turn_end", "data": {
-            "done": True, "duration_ms": 5, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": True,
+                    "duration_ms": 5,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
     async def fake_summary(text, **kw):
         return "clean summary"
+
     from api.chat import summary as summary_mod
+
     monkeypatch.setattr(summary_mod, "generate_clean_summary", fake_summary)
 
     main_ch = EventChannel()
@@ -110,8 +140,11 @@ async def test_producer_publishes_turn_start_through_done(monkeypatch, _seeded_s
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     received = [evt async for evt in sub]
@@ -130,10 +163,20 @@ async def test_producer_publishes_thinking_to_sidecar(monkeypatch, _seeded_sessi
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "thinking", {"event": "thinking_delta", "data": {"text": "hmm"}}
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -144,8 +187,11 @@ async def test_producer_publishes_thinking_to_sidecar(monkeypatch, _seeded_sessi
     thinking_sub = await thinking_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     main_events = [e async for e in main_sub]
@@ -159,10 +205,20 @@ async def test_producer_skips_summary_when_not_done(monkeypatch, _seeded_session
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -172,8 +228,11 @@ async def test_producer_skips_summary_when_not_done(monkeypatch, _seeded_session
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     types = [e["event"] async for e in sub]
@@ -198,14 +257,19 @@ async def test_producer_emits_error_on_exception(monkeypatch, _seeded_session):
     thinking_sub = await thinking_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     main_events = [e async for e in main_sub]
     thinking_events = [e async for e in thinking_sub]
-    assert any(e["event"] == "error" and e["data"]["code"] == "stream_failed"
-               for e in main_events)
+    assert any(
+        e["event"] == "error" and e["data"]["code"] == "stream_failed"
+        for e in main_events
+    )
     assert any(e["event"] == "error" for e in thinking_events)
 
 
@@ -217,17 +281,29 @@ async def test_producer_records_turn_status_done(monkeypatch, _seeded_session):
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "main", {"event": "text_chunk", "data": {"text": "raw answer"}}
-        yield "main", {"event": "turn_end", "data": {
-            "done": True, "duration_ms": 5, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": True,
+                    "duration_ms": 5,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
     from api.chat import summary as summary_mod
+
     async def fake_summary(text, **kw):
         return "clean summary"
+
     monkeypatch.setattr(summary_mod, "generate_clean_summary", fake_summary)
 
     main_ch = EventChannel()
@@ -235,8 +311,11 @@ async def test_producer_records_turn_status_done(monkeypatch, _seeded_session):
     await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     turn = sessions.get_turn_status(sid)
@@ -266,8 +345,11 @@ async def test_producer_records_turn_status_error(monkeypatch, _seeded_session):
     await thinking_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     turn = sessions.get_turn_status(sid)
@@ -281,24 +363,39 @@ async def test_producer_404_when_session_missing(monkeypatch):
     main_sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id="nope", feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id="nope",
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     events = [e async for e in main_sub]
     assert any(e["event"] == "error" for e in events)
 
 
-async def test_producer_registers_thinking_channel_during_run(monkeypatch, _seeded_session):
+async def test_producer_registers_thinking_channel_during_run(
+    monkeypatch, _seeded_session
+):
     sid = _seeded_session
     captured: dict[str, Any] = {"during": None}
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         captured["during"] = inflight.get_thinking_channel(sid)
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -306,8 +403,11 @@ async def test_producer_registers_thinking_channel_during_run(monkeypatch, _seed
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     assert captured["during"] is thinking_ch
@@ -333,10 +433,20 @@ async def test_no_subscriber_watchdog_triggers_interrupt(monkeypatch, _seeded_se
         # Long-running fake turn; never publishes to main_channel so there's
         # nothing for a hypothetical subscriber to consume even if attached.
         await asyncio.sleep(2.0)
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -344,12 +454,18 @@ async def test_no_subscriber_watchdog_triggers_interrupt(monkeypatch, _seeded_se
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     # No main subscriber attached. (Sidecar subscriber added — must not count.)
-    thinking_sub = await thinking_ch.subscribe()  # noqa: F841
+    thinking_sub = await thinking_ch.subscribe()
+    assert thinking_sub is not None
 
-    producer = asyncio.create_task(runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
-    ))
+    producer = asyncio.create_task(
+        runner._stream_producer(
+            session_id=sid,
+            feedback="hi",
+            lang="zh",
+            main_channel=main_ch,
+            thinking_channel=thinking_ch,
+        )
+    )
     # Wait long enough for watchdog to fire (grace 200ms + poll interval).
     await asyncio.sleep(1.0)
     # Cancel producer to clean up; the watchdog should already have fired.
@@ -357,6 +473,7 @@ async def test_no_subscriber_watchdog_triggers_interrupt(monkeypatch, _seeded_se
     try:
         await producer
     except asyncio.CancelledError:
+        # Cancellation is the expected cleanup path after the watchdog fires.
         pass
 
     assert sid in interrupt_calls
@@ -366,26 +483,41 @@ async def test_no_subscriber_watchdog_triggers_interrupt(monkeypatch, _seeded_se
 # _run_skill_stream_producer — first-turn streaming producer
 # ---------------------------------------------------------------------------
 
+
 async def test_run_skill_stream_producer_publishes_through_done(monkeypatch, tmp_path):
     """Fake stream_turn produces a done turn; producer emits warnings + summary
     + done trailers and persists session metadata."""
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path)
+    )
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "main", {"event": "text_chunk", "data": {"text": "hello"}}
-        yield "main", {"event": "turn_end", "data": {
-            "done": True, "duration_ms": 5, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-fresh", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": True,
+                    "duration_ms": 5,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-fresh",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
 
     async def fake_summary(text, **kw):
         return "clean summary"
+
     from api.chat import summary as summary_mod
+
     monkeypatch.setattr(summary_mod, "generate_clean_summary", fake_summary)
 
     sid = sessions.new_session_id()
@@ -420,10 +552,14 @@ async def test_run_skill_stream_producer_publishes_through_done(monkeypatch, tmp
     assert sessions.get_sdk_session(sid) == "sdk-fresh"
 
 
-async def test_run_skill_stream_producer_emits_error_on_exception(monkeypatch, tmp_path):
+async def test_run_skill_stream_producer_emits_error_on_exception(
+    monkeypatch, tmp_path
+):
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path)
+    )
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         raise RuntimeError("boom")
@@ -449,27 +585,42 @@ async def test_run_skill_stream_producer_emits_error_on_exception(monkeypatch, t
 
     main_events = [e async for e in main_sub]
     thinking_events = [e async for e in thinking_sub]
-    assert any(e["event"] == "error" and e["data"]["code"] == "stream_failed"
-               for e in main_events)
+    assert any(
+        e["event"] == "error" and e["data"]["code"] == "stream_failed"
+        for e in main_events
+    )
     assert any(e["event"] == "error" for e in thinking_events)
 
 
 async def test_run_skill_stream_producer_registers_thinking_channel(
-    monkeypatch, tmp_path,
+    monkeypatch,
+    tmp_path,
 ):
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path)
+    )
 
     sid = sessions.new_session_id()
     captured: dict[str, Any] = {"during": None}
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         captured["during"] = inflight.get_thinking_channel(sid)
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-fresh", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-fresh",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
 
@@ -502,10 +653,20 @@ async def test_heartbeat_emitted_during_long_silence(monkeypatch, _seeded_sessio
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         # Long silence — heartbeats should fire here.
         await asyncio.sleep(1.2)
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -515,8 +676,11 @@ async def test_heartbeat_emitted_during_long_silence(monkeypatch, _seeded_sessio
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     received = [evt async for evt in sub]
@@ -542,10 +706,20 @@ async def test_heartbeat_label_matches_current_phase(monkeypatch, _seeded_sessio
         # Quiet window long enough that the 500ms quiet-after_ms is
         # exceeded and several heartbeats fire.
         await asyncio.sleep(1.2)
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -555,8 +729,11 @@ async def test_heartbeat_label_matches_current_phase(monkeypatch, _seeded_sessio
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     received = [evt async for evt in sub]
@@ -585,10 +762,20 @@ async def test_heartbeat_stops_after_turn_end(monkeypatch, _seeded_session):
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -598,19 +785,24 @@ async def test_heartbeat_stops_after_turn_end(monkeypatch, _seeded_session):
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     received = [evt async for evt in sub]
     # Find the index of done; nothing after it should be a heartbeat.
     done_indices = [i for i, e in enumerate(received) if e["event"] == "done"]
     assert done_indices, "expected a done event"
-    after_done = received[done_indices[-1] + 1:]
+    after_done = received[done_indices[-1] + 1 :]
     assert not any(e["event"] == "heartbeat" for e in after_done)
 
 
-async def test_watchdog_does_not_fire_when_subscriber_attached(monkeypatch, _seeded_session):
+async def test_watchdog_does_not_fire_when_subscriber_attached(
+    monkeypatch, _seeded_session
+):
     sid = _seeded_session
     monkeypatch.setenv("STREAM_NO_SUBSCRIBER_GRACE_MS", "200")
 
@@ -624,10 +816,20 @@ async def test_watchdog_does_not_fire_when_subscriber_attached(monkeypatch, _see
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         await asyncio.sleep(0.6)
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -635,11 +837,15 @@ async def test_watchdog_does_not_fire_when_subscriber_attached(monkeypatch, _see
     main_ch = EventChannel()
     thinking_ch = EventChannel()
     # Real main subscriber — keeps the turn alive.
-    main_sub = await main_ch.subscribe()  # noqa: F841
+    main_sub = await main_ch.subscribe()
+    assert main_sub is not None
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     assert interrupt_calls == []  # never fired
@@ -648,6 +854,7 @@ async def test_watchdog_does_not_fire_when_subscriber_attached(monkeypatch, _see
 # ---------------------------------------------------------------------------
 # Orphan resume-id fallback (self-heal when sdk_session_id outlives jsonl)
 # ---------------------------------------------------------------------------
+
 
 async def test_producer_self_heals_on_orphan_resume_id(monkeypatch, _seeded_session):
     """When ``claude --resume <stale-uuid>`` exits 1 with the
@@ -691,7 +898,8 @@ async def test_producer_self_heals_on_orphan_resume_id(monkeypatch, _seeded_sess
             # In production this is populated by the SDK's stderr callback
             # before ProcessError surfaces; here we inject it directly.
             platform_config._SDK_STDERR_BUFFERS[session_id] = __import__(
-                "collections", fromlist=["deque"],
+                "collections",
+                fromlist=["deque"],
             ).deque(
                 ["No conversation found with session ID: sdk-seed"],
                 maxlen=50,
@@ -718,7 +926,9 @@ async def test_producer_self_heals_on_orphan_resume_id(monkeypatch, _seeded_sess
 
     async def fake_summary(text, **kw):
         return "clean"
+
     from api.chat import summary as summary_mod
+
     monkeypatch.setattr(summary_mod, "generate_clean_summary", fake_summary)
 
     main_ch = EventChannel()
@@ -726,8 +936,11 @@ async def test_producer_self_heals_on_orphan_resume_id(monkeypatch, _seeded_sess
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="continue", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="continue",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     types = [e["event"] async for e in sub]
@@ -757,7 +970,9 @@ async def test_producer_self_heals_on_orphan_resume_id(monkeypatch, _seeded_sess
     assert platform_config.recent_sdk_stderr(sid) == []
 
 
-async def test_orphan_detector_rejects_unrelated_process_errors(monkeypatch, _seeded_session):
+async def test_orphan_detector_rejects_unrelated_process_errors(
+    monkeypatch, _seeded_session
+):
     """Non-orphan ProcessError (OOM, auth fail, etc.) must NOT trigger the
     self-heal path — the producer should surface them as errors like any
     other exception."""
@@ -765,7 +980,8 @@ async def test_orphan_detector_rejects_unrelated_process_errors(monkeypatch, _se
 
     # Stderr buffer with a non-orphan line — must NOT match the regex.
     platform_config._SDK_STDERR_BUFFERS[sid] = __import__(
-        "collections", fromlist=["deque"],
+        "collections",
+        fromlist=["deque"],
     ).deque(
         ["fatal: out of memory while parsing tool output"],
         maxlen=50,
@@ -783,8 +999,11 @@ async def test_orphan_detector_rejects_unrelated_process_errors(monkeypatch, _se
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     types = [e["event"] async for e in sub]
@@ -822,22 +1041,44 @@ async def test_terminal_reason_workflow_complete(monkeypatch, _seeded_session):
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         # status=completed + is_final=True → terminal_reason=workflow_complete
-        yield "main", {"event": "state", "data": {
-            "status": "completed", "is_final": True, "stage_id": "s",
-            "gate_id": None, "user_action_required": "none",
-        }}
-        yield "main", {"event": "turn_end", "data": {
-            "done": True, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-            "parse_reason": None,
-        }}
+        yield (
+            "main",
+            {
+                "event": "state",
+                "data": {
+                    "status": "completed",
+                    "is_final": True,
+                    "stage_id": "s",
+                    "gate_id": None,
+                    "user_action_required": "none",
+                },
+            },
+        )
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": True,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                    "parse_reason": None,
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
     async def fake_summary(text, **kw):
         return "clean"
+
     from api.chat import summary as summary_mod
+
     monkeypatch.setattr(summary_mod, "generate_clean_summary", fake_summary)
 
     main_ch = EventChannel()
@@ -845,8 +1086,11 @@ async def test_terminal_reason_workflow_complete(monkeypatch, _seeded_session):
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     events = [e async for e in sub]
@@ -875,30 +1119,61 @@ async def test_retry_recovered_state_republished_to_wire(monkeypatch, _seeded_se
             # First drain: model forgets the marker → no state event, which
             # forces the no-marker retry nudge.
             yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
-            yield "main", {"event": "turn_end", "data": {
-                "done": True, "duration_ms": 3, "cost_usd": 0.0,
-                "sdk_session_id": "sdk-seed", "skill_loaded": False,
-                "turn_id": "t", "parse_reason": "no_marker",
-            }}
+            yield (
+                "main",
+                {
+                    "event": "turn_end",
+                    "data": {
+                        "done": True,
+                        "duration_ms": 3,
+                        "cost_usd": 0.0,
+                        "sdk_session_id": "sdk-seed",
+                        "skill_loaded": False,
+                        "turn_id": "t",
+                        "parse_reason": "no_marker",
+                    },
+                },
+            )
         else:
             # Retry drain: marker recovered, status=completed + is_final=True.
-            yield "main", {"event": "state", "data": {
-                "status": "completed", "is_final": True,
-                "stage_id": "final_report", "gate_id": None,
-                "user_action_required": "none",
-            }}
-            yield "main", {"event": "turn_end", "data": {
-                "done": True, "duration_ms": 2, "cost_usd": 0.0,
-                "sdk_session_id": "sdk-seed", "skill_loaded": False,
-                "turn_id": "t", "parse_reason": None,
-            }}
+            yield (
+                "main",
+                {
+                    "event": "state",
+                    "data": {
+                        "status": "completed",
+                        "is_final": True,
+                        "stage_id": "final_report",
+                        "gate_id": None,
+                        "user_action_required": "none",
+                    },
+                },
+            )
+            yield (
+                "main",
+                {
+                    "event": "turn_end",
+                    "data": {
+                        "done": True,
+                        "duration_ms": 2,
+                        "cost_usd": 0.0,
+                        "sdk_session_id": "sdk-seed",
+                        "skill_loaded": False,
+                        "turn_id": "t",
+                        "parse_reason": None,
+                    },
+                },
+            )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
+
     async def fake_summary(text, **kw):
         return "clean"
+
     from api.chat import summary as summary_mod
+
     monkeypatch.setattr(summary_mod, "generate_clean_summary", fake_summary)
 
     main_ch = EventChannel()
@@ -906,8 +1181,11 @@ async def test_retry_recovered_state_republished_to_wire(monkeypatch, _seeded_se
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     events = [e async for e in sub]
@@ -927,16 +1205,34 @@ async def test_terminal_reason_awaiting_gate(monkeypatch, _seeded_session):
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         # status=waiting_for_confirmation + gate_id → awaiting_gate
-        yield "main", {"event": "state", "data": {
-            "status": "waiting_for_confirmation", "is_final": False,
-            "stage_id": "final_report", "gate_id": "gate_report",
-            "user_action_required": "confirm",
-        }}
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-            "parse_reason": None,
-        }}
+        yield (
+            "main",
+            {
+                "event": "state",
+                "data": {
+                    "status": "waiting_for_confirmation",
+                    "is_final": False,
+                    "stage_id": "final_report",
+                    "gate_id": "gate_report",
+                    "user_action_required": "confirm",
+                },
+            },
+        )
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                    "parse_reason": None,
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -947,8 +1243,11 @@ async def test_terminal_reason_awaiting_gate(monkeypatch, _seeded_session):
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     events = [e async for e in sub]
@@ -961,16 +1260,34 @@ async def test_terminal_reason_awaiting_user(monkeypatch, _seeded_session):
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         # user_action_required=provide_info, no gate → awaiting_user
-        yield "main", {"event": "state", "data": {
-            "status": "waiting_for_input", "is_final": False,
-            "stage_id": "requirement_clarification", "gate_id": None,
-            "user_action_required": "provide_info",
-        }}
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-            "parse_reason": None,
-        }}
+        yield (
+            "main",
+            {
+                "event": "state",
+                "data": {
+                    "status": "waiting_for_input",
+                    "is_final": False,
+                    "stage_id": "requirement_clarification",
+                    "gate_id": None,
+                    "user_action_required": "provide_info",
+                },
+            },
+        )
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                    "parse_reason": None,
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -981,8 +1298,11 @@ async def test_terminal_reason_awaiting_user(monkeypatch, _seeded_session):
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     events = [e async for e in sub]
@@ -994,16 +1314,34 @@ async def test_terminal_reason_auto_continuing(monkeypatch, _seeded_session):
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         # in_progress + no gate + user_action=none → auto_continuing
-        yield "main", {"event": "state", "data": {
-            "status": "in_progress", "is_final": False,
-            "stage_id": "social_deep_dive", "gate_id": None,
-            "user_action_required": "none",
-        }}
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-            "parse_reason": None,
-        }}
+        yield (
+            "main",
+            {
+                "event": "state",
+                "data": {
+                    "status": "in_progress",
+                    "is_final": False,
+                    "stage_id": "social_deep_dive",
+                    "gate_id": None,
+                    "user_action_required": "none",
+                },
+            },
+        )
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                    "parse_reason": None,
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -1014,8 +1352,11 @@ async def test_terminal_reason_auto_continuing(monkeypatch, _seeded_session):
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     events = [e async for e in sub]
@@ -1033,11 +1374,21 @@ async def test_terminal_reason_ambiguous_when_no_marker(monkeypatch, _seeded_ses
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         call_count["n"] += 1
         # Both passes: no state event, parse_reason=no_marker.
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-            "parse_reason": "no_marker",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                    "parse_reason": "no_marker",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -1048,8 +1399,11 @@ async def test_terminal_reason_ambiguous_when_no_marker(monkeypatch, _seeded_ses
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     events = [e async for e in sub]
@@ -1060,7 +1414,8 @@ async def test_terminal_reason_ambiguous_when_no_marker(monkeypatch, _seeded_ses
 
 
 async def test_terminal_reason_invalid_marker_publishes_csip_error(
-    monkeypatch, _seeded_session,
+    monkeypatch,
+    _seeded_session,
 ):
     """Both passes produce malformed markers (e.g. gate status without
     gate_id). Producer publishes ``event:error code=csip_invalid_marker``
@@ -1078,11 +1433,21 @@ async def test_terminal_reason_invalid_marker_publishes_csip_error(
         # No state event because parse_state_with_reason returned
         # (None, "gate_status_without_gate_id") — but parse_reason
         # propagates via turn_end so drive can classify.
-        yield "main", {"event": "turn_end", "data": {
-            "done": False, "duration_ms": 1, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-seed", "skill_loaded": False, "turn_id": "t",
-            "parse_reason": "gate_status_without_gate_id",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": False,
+                    "duration_ms": 1,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                    "parse_reason": "gate_status_without_gate_id",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -1093,8 +1458,11 @@ async def test_terminal_reason_invalid_marker_publishes_csip_error(
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     events = [e async for e in sub]
@@ -1115,7 +1483,8 @@ async def test_terminal_reason_invalid_marker_publishes_csip_error(
 
 
 async def test_terminal_reason_invalid_marker_recovers_on_retry(
-    monkeypatch, _seeded_session,
+    monkeypatch,
+    _seeded_session,
 ):
     """First pass is malformed, retry produces a clean marker. The clean
     marker wins — terminal_reason classifies from the recovered state,
@@ -1129,25 +1498,53 @@ async def test_terminal_reason_invalid_marker_recovers_on_retry(
         call_count["n"] += 1
         if call_count["n"] == 1:
             # First pass malformed.
-            yield "main", {"event": "turn_end", "data": {
-                "done": False, "duration_ms": 1, "cost_usd": 0.0,
-                "sdk_session_id": "sdk-seed", "skill_loaded": False,
-                "turn_id": "t1", "parse_reason": "invalid_status",
-            }}
+            yield (
+                "main",
+                {
+                    "event": "turn_end",
+                    "data": {
+                        "done": False,
+                        "duration_ms": 1,
+                        "cost_usd": 0.0,
+                        "sdk_session_id": "sdk-seed",
+                        "skill_loaded": False,
+                        "turn_id": "t1",
+                        "parse_reason": "invalid_status",
+                    },
+                },
+            )
         else:
             # Retry produces clean marker; state event tells drive
             # ``csip_logged = True`` and the parse_reason on turn_end
             # is None.
-            yield "main", {"event": "state", "data": {
-                "status": "in_progress", "is_final": False,
-                "stage_id": "s", "gate_id": None,
-                "user_action_required": "none",
-            }}
-            yield "main", {"event": "turn_end", "data": {
-                "done": False, "duration_ms": 1, "cost_usd": 0.0,
-                "sdk_session_id": "sdk-seed", "skill_loaded": False,
-                "turn_id": "t2", "parse_reason": None,
-            }}
+            yield (
+                "main",
+                {
+                    "event": "state",
+                    "data": {
+                        "status": "in_progress",
+                        "is_final": False,
+                        "stage_id": "s",
+                        "gate_id": None,
+                        "user_action_required": "none",
+                    },
+                },
+            )
+            yield (
+                "main",
+                {
+                    "event": "turn_end",
+                    "data": {
+                        "done": False,
+                        "duration_ms": 1,
+                        "cost_usd": 0.0,
+                        "sdk_session_id": "sdk-seed",
+                        "skill_loaded": False,
+                        "turn_id": "t2",
+                        "parse_reason": None,
+                    },
+                },
+            )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
@@ -1158,8 +1555,11 @@ async def test_terminal_reason_invalid_marker_recovers_on_retry(
     sub = await main_ch.subscribe()
 
     await runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
+        session_id=sid,
+        feedback="hi",
+        lang="zh",
+        main_channel=main_ch,
+        thinking_channel=thinking_ch,
     )
 
     events = [e async for e in sub]
@@ -1188,30 +1588,70 @@ def test_classify_terminal_reason_unit_cases():
     assert classify({"status": "unstructured"}, False) == "ambiguous"
     assert classify({"status": "unstructured"}, True) == "invalid_marker"
     # is_final beats everything else.
-    assert classify({
-        "status": "completed", "is_final": True,
-        "gate_id": "g", "user_action_required": "confirm",
-    }, False) == "workflow_complete"
+    assert (
+        classify(
+            {
+                "status": "completed",
+                "is_final": True,
+                "gate_id": "g",
+                "user_action_required": "confirm",
+            },
+            False,
+        )
+        == "workflow_complete"
+    )
     # gate beats user_action.
-    assert classify({
-        "status": "waiting_for_confirmation", "is_final": False,
-        "gate_id": "g", "user_action_required": "confirm",
-    }, False) == "awaiting_gate"
+    assert (
+        classify(
+            {
+                "status": "waiting_for_confirmation",
+                "is_final": False,
+                "gate_id": "g",
+                "user_action_required": "confirm",
+            },
+            False,
+        )
+        == "awaiting_gate"
+    )
     # user_action without gate.
-    assert classify({
-        "status": "waiting_for_input", "is_final": False,
-        "gate_id": None, "user_action_required": "provide_info",
-    }, False) == "awaiting_user"
+    assert (
+        classify(
+            {
+                "status": "waiting_for_input",
+                "is_final": False,
+                "gate_id": None,
+                "user_action_required": "provide_info",
+            },
+            False,
+        )
+        == "awaiting_user"
+    )
     # in_progress, clean.
-    assert classify({
-        "status": "in_progress", "is_final": False,
-        "gate_id": None, "user_action_required": "none",
-    }, False) == "auto_continuing"
+    assert (
+        classify(
+            {
+                "status": "in_progress",
+                "is_final": False,
+                "gate_id": None,
+                "user_action_required": "none",
+            },
+            False,
+        )
+        == "auto_continuing"
+    )
     # ``user_action_required = None`` is treated as "none" for auto-continue.
-    assert classify({
-        "status": "in_progress", "is_final": False,
-        "gate_id": None, "user_action_required": None,
-    }, False) == "auto_continuing"
+    assert (
+        classify(
+            {
+                "status": "in_progress",
+                "is_final": False,
+                "gate_id": None,
+                "user_action_required": None,
+            },
+            False,
+        )
+        == "auto_continuing"
+    )
 
 
 def test_demote_terminal_state_if_outputs_missing(tmp_path):
@@ -1225,7 +1665,14 @@ def test_demote_terminal_state_if_outputs_missing(tmp_path):
     demote = runner_stream.demote_terminal_state_if_outputs_missing
     ws = tmp_path / "ws"
     (ws / "output").mkdir(parents=True)
-    outputs = [SimpleNamespace(name="positioning-report.md", required=True, media_type="text/markdown", description=None)]
+    outputs = [
+        SimpleNamespace(
+            name="positioning-report.md",
+            required=True,
+            media_type="text/markdown",
+            description=None,
+        )
+    ]
     terminal = {"status": "completed", "is_final": True, "stage_id": "step7"}
 
     # Required file missing → demoted (copy), original left untouched.
@@ -1313,7 +1760,11 @@ def test_demote_gate_state_if_stage_outputs_missing(tmp_path):
 
     # A different stage's gate → this stage's missing file is irrelevant.
     (ws / "output" / "step1-isochrone.html").unlink()
-    other = {"status": "waiting_for_input", "is_final": False, "stage_id": "step2_sectors"}
+    other = {
+        "status": "waiting_for_input",
+        "is_final": False,
+        "stage_id": "step2_sectors",
+    }
     out, issues3 = demote(other, str(ws), outputs)
     assert issues3 == []
     assert out is other
@@ -1382,7 +1833,10 @@ def test_demote_gate_blocks_on_invalid_figures_content(tmp_path, monkeypatch):
         "run",
         lambda *_a, **_k: _Done(
             _json.dumps(
-                {"ok": False, "failures": [{"id": "fig-x", "error": "node not in nodes[]"}]}
+                {
+                    "ok": False,
+                    "failures": [{"id": "fig-x", "error": "node not in nodes[]"}],
+                }
             ).encode()
         ),
     )
@@ -1413,7 +1867,9 @@ class _CollectChannel:
         self.events.append(event)
 
 
-async def test_publish_resources_mid_turn_emits_when_files_present(tmp_results_dir, tmp_path):
+async def test_publish_resources_mid_turn_emits_when_files_present(
+    tmp_results_dir, tmp_path
+):
     """A non-final turn that wrote declared outputs (report at Stage 6, paused
     at the report-confirm gate) registers them and emits a resources frame —
     so the result panel shows the file now, not only at workflow done."""
@@ -1422,14 +1878,19 @@ async def test_publish_resources_mid_turn_emits_when_files_present(tmp_results_d
     out.mkdir(parents=True)
     (out / "insight-report.md").write_text("# 报告", encoding="utf-8")
     (out / "insight-report.html").write_text("<html/>", encoding="utf-8")
-    catalog = csip.StageCatalog(outputs=(
-        csip.OutputSpec(name="insight-report.md", media_type="text/markdown"),
-        csip.OutputSpec(name="insight-report.html", media_type="text/html"),
-    ))
+    catalog = csip.StageCatalog(
+        outputs=(
+            csip.OutputSpec(name="insight-report.md", media_type="text/markdown"),
+            csip.OutputSpec(name="insight-report.html", media_type="text/html"),
+        )
+    )
     ch = _CollectChannel()
 
     await runner_stream._publish_resources_mid_turn(
-        session_id="sess-gate", workspace=str(ws), catalog=catalog, main_channel=ch,
+        session_id="sess-gate",
+        workspace=str(ws),
+        catalog=catalog,
+        main_channel=ch,
     )
 
     assert len(ch.events) == 1
@@ -1439,11 +1900,16 @@ async def test_publish_resources_mid_turn_emits_when_files_present(tmp_results_d
     assert names == {"insight-report.md", "insight-report.html"}
 
 
-async def test_publish_resources_mid_turn_noop_without_outputs(tmp_results_dir, tmp_path):
+async def test_publish_resources_mid_turn_noop_without_outputs(
+    tmp_results_dir, tmp_path
+):
     """csip-less / no declared outputs → nothing registered, no frame emitted."""
     ch = _CollectChannel()
     await runner_stream._publish_resources_mid_turn(
-        session_id="s", workspace=str(tmp_path), catalog=csip.StageCatalog(), main_channel=ch,
+        session_id="s",
+        workspace=str(tmp_path),
+        catalog=csip.StageCatalog(),
+        main_channel=ch,
     )
     assert ch.events == []
 
@@ -1457,7 +1923,9 @@ async def test_stream_outputs_retry_resolves_on_rename(monkeypatch, tmp_path):
     out.mkdir()
     (out / "report.md").write_text("# body", encoding="utf-8")  # wrong name on disk
     catalog = csip.StageCatalog(
-        outputs=(csip.OutputSpec(name="positioning-report.md", media_type="text/markdown"),)
+        outputs=(
+            csip.OutputSpec(name="positioning-report.md", media_type="text/markdown"),
+        )
     )
 
     calls = {"n": 0}
@@ -1465,28 +1933,77 @@ async def test_stream_outputs_retry_resolves_on_rename(monkeypatch, tmp_path):
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         calls["n"] += 1
         if calls["n"] == 1:
-            yield "main", {"event": "state", "data": {
-                "status": "completed", "is_final": True, "stage_id": "step6"}}
-            yield "main", {"event": "turn_end", "data": {
-                "done": True, "duration_ms": 5, "cost_usd": 0.0, "sdk_session_id": "s"}}
+            yield (
+                "main",
+                {
+                    "event": "state",
+                    "data": {
+                        "status": "completed",
+                        "is_final": True,
+                        "stage_id": "step6",
+                    },
+                },
+            )
+            yield (
+                "main",
+                {
+                    "event": "turn_end",
+                    "data": {
+                        "done": True,
+                        "duration_ms": 5,
+                        "cost_usd": 0.0,
+                        "sdk_session_id": "s",
+                    },
+                },
+            )
         else:  # retry: model renames to the declared canonical name, re-confirms
             (out / "positioning-report.md").write_text("# body", encoding="utf-8")
-            yield "main", {"event": "text_chunk", "data": {"text": "已按声明文件名补齐"}}
-            yield "main", {"event": "state", "data": {
-                "status": "completed", "is_final": True, "stage_id": "step6"}}
-            yield "main", {"event": "turn_end", "data": {
-                "done": True, "duration_ms": 3, "cost_usd": 0.0}}
+            yield (
+                "main",
+                {"event": "text_chunk", "data": {"text": "已按声明文件名补齐"}},
+            )
+            yield (
+                "main",
+                {
+                    "event": "state",
+                    "data": {
+                        "status": "completed",
+                        "is_final": True,
+                        "stage_id": "step6",
+                    },
+                },
+            )
+            yield (
+                "main",
+                {
+                    "event": "turn_end",
+                    "data": {"done": True, "duration_ms": 3, "cost_usd": 0.0},
+                },
+            )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
 
     client = _FakeClient()
     mc = _CollectChannel()
-    (done_flag, _text, state, _dur, _cost, _sdk, terminal_reason) = (
-        await runner_stream._drive_stream_turn(
-            session_id="sid", client=client, catalog=catalog, workspace=str(tmp_path),
-            timeout=30, lang="zh", main_channel=mc, thinking_channel=_CollectChannel(),
-            phase_state={"current": None, "last_event_at": 0.0}, raw_text_sink=[],
-        )
+    (
+        done_flag,
+        _text,
+        state,
+        _dur,
+        _cost,
+        _sdk,
+        terminal_reason,
+    ) = await runner_stream._drive_stream_turn(
+        session_id="sid",
+        client=client,
+        catalog=catalog,
+        workspace=str(tmp_path),
+        timeout=30,
+        lang="zh",
+        main_channel=mc,
+        thinking_channel=_CollectChannel(),
+        phase_state={"current": None, "last_event_at": 0.0},
+        raw_text_sink=[],
     )
 
     assert sum("[平台校验]" in q for q in client.queries) == 1  # one nudge, not a loop
@@ -1494,7 +2011,9 @@ async def test_stream_outputs_retry_resolves_on_rename(monkeypatch, tmp_path):
     assert state is not None and state.get("is_final") is True
     assert terminal_reason == "workflow_complete"
     states = [e["data"] for e in mc.events if e["event"] == "state"]
-    assert states and all(s.get("status") != "blocked" for s in states)  # blocked deferred
+    assert states and all(
+        s.get("status") != "blocked" for s in states
+    )  # blocked deferred
     assert any(s.get("is_final") for s in states)
 
 
@@ -1505,29 +2024,61 @@ async def test_stream_outputs_retry_blocks_when_still_missing(monkeypatch, tmp_p
     out = tmp_path / "output"
     out.mkdir()
     catalog = csip.StageCatalog(
-        outputs=(csip.OutputSpec(name="positioning-report.md", media_type="text/markdown"),)
+        outputs=(
+            csip.OutputSpec(name="positioning-report.md", media_type="text/markdown"),
+        )
     )
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         # both the initial claim and the retry leave the file unwritten
-        yield "main", {"event": "state", "data": {
-            "status": "completed", "is_final": True, "stage_id": "step6"}}
-        yield "main", {"event": "turn_end", "data": {
-            "done": True, "duration_ms": 2, "cost_usd": 0.0, "sdk_session_id": "s"}}
+        yield (
+            "main",
+            {
+                "event": "state",
+                "data": {"status": "completed", "is_final": True, "stage_id": "step6"},
+            },
+        )
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": True,
+                    "duration_ms": 2,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "s",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
 
     client = _FakeClient()
     mc = _CollectChannel()
-    (done_flag, _text, state, _dur, _cost, _sdk, terminal_reason) = (
-        await runner_stream._drive_stream_turn(
-            session_id="sid", client=client, catalog=catalog, workspace=str(tmp_path),
-            timeout=30, lang="zh", main_channel=mc, thinking_channel=_CollectChannel(),
-            phase_state={"current": None, "last_event_at": 0.0}, raw_text_sink=[],
-        )
+    (
+        done_flag,
+        _text,
+        state,
+        _dur,
+        _cost,
+        _sdk,
+        terminal_reason,
+    ) = await runner_stream._drive_stream_turn(
+        session_id="sid",
+        client=client,
+        catalog=catalog,
+        workspace=str(tmp_path),
+        timeout=30,
+        lang="zh",
+        main_channel=mc,
+        thinking_channel=_CollectChannel(),
+        phase_state={"current": None, "last_event_at": 0.0},
+        raw_text_sink=[],
     )
 
-    assert sum("[平台校验]" in q for q in client.queries) == 1  # nudged once, not looped
+    assert (
+        sum("[平台校验]" in q for q in client.queries) == 1
+    )  # nudged once, not looped
     assert done_flag is False  # never locks complete
     assert state is not None and state.get("status") == "blocked"
     assert state.get("is_final") is False
@@ -1538,7 +2089,9 @@ async def test_stream_outputs_retry_blocks_when_still_missing(monkeypatch, tmp_p
     assert any(s.get("status") == "blocked" for s in states)
 
 
-async def test_stream_outputs_retry_escalates_to_manual_intervention(monkeypatch, tmp_path):
+async def test_stream_outputs_retry_escalates_to_manual_intervention(
+    monkeypatch, tmp_path
+):
     """After _OUTPUTS_BLOCK_MAX consecutive blocks (counter carried on the
     persisted session_state) the demoted state flips user_action to
     manual_intervention so the client stops auto-prompting a stuck model."""
@@ -1547,23 +2100,47 @@ async def test_stream_outputs_retry_escalates_to_manual_intervention(monkeypatch
     out = tmp_path / "output"
     out.mkdir()
     catalog = csip.StageCatalog(
-        outputs=(csip.OutputSpec(name="positioning-report.md", media_type="text/markdown"),)
+        outputs=(
+            csip.OutputSpec(name="positioning-report.md", media_type="text/markdown"),
+        )
     )
 
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
-        yield "main", {"event": "state", "data": {
-            "status": "completed", "is_final": True, "stage_id": "step6"}}
-        yield "main", {"event": "turn_end", "data": {
-            "done": True, "duration_ms": 2, "cost_usd": 0.0, "sdk_session_id": "s"}}
+        yield (
+            "main",
+            {
+                "event": "state",
+                "data": {"status": "completed", "is_final": True, "stage_id": "step6"},
+            },
+        )
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": True,
+                    "duration_ms": 2,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "s",
+                },
+            },
+        )
 
     monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
 
     client = _FakeClient()
     mc = _CollectChannel()
     (_done, _t, state, _d, _c, _s, _tr) = await runner_stream._drive_stream_turn(
-        session_id="sid", client=client, catalog=catalog, workspace=str(tmp_path),
-        timeout=30, lang="zh", main_channel=mc, thinking_channel=_CollectChannel(),
-        phase_state={"current": None, "last_event_at": 0.0}, raw_text_sink=[],
+        session_id="sid",
+        client=client,
+        catalog=catalog,
+        workspace=str(tmp_path),
+        timeout=30,
+        lang="zh",
+        main_channel=mc,
+        thinking_channel=_CollectChannel(),
+        phase_state={"current": None, "last_event_at": 0.0},
+        raw_text_sink=[],
         prior_output_block_count=_OUTPUTS_BLOCK_MAX - 1,
     )
 

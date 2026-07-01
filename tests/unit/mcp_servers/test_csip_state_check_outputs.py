@@ -15,11 +15,6 @@ import _logging
 import mcp_servers.csip_state as csipmod
 from api import csip
 from api.runner import outputs_probe
-from mcp_servers.csip_state import (
-    CHECK_RESULT_BLOCKED,
-    CHECK_RESULT_ERROR,
-    CHECK_RESULT_PASS,
-)
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +52,7 @@ def test_check_outputs_all_present(monkeypatch, tmp_path):
 
     res = _call()
     assert not res.get("is_error")
-    assert _text(res).startswith(CHECK_RESULT_PASS)
+    assert _text(res).startswith(csipmod.CHECK_RESULT_PASS)
     assert "positioning-report.md" in _text(res)
 
 
@@ -72,7 +67,7 @@ def test_check_outputs_reports_missing_with_rename_hint(monkeypatch, tmp_path):
     monkeypatch.setattr(csip, "load_catalog", lambda *a, **k: _catalog())
 
     t = _text(_call())
-    assert t.startswith(CHECK_RESULT_BLOCKED)
+    assert t.startswith(csipmod.CHECK_RESULT_BLOCKED)
     assert "positioning-report.md" in t  # the missing declared name
     assert "report.md" in t  # present-files hint → model can rename, not regen
 
@@ -81,14 +76,14 @@ def test_check_outputs_no_session_context():
     _logging.set_session("-")
     res = _call()
     assert res.get("is_error") is True
-    assert _text(res).startswith(CHECK_RESULT_ERROR)
+    assert _text(res).startswith(csipmod.CHECK_RESULT_ERROR)
 
 
 def test_check_outputs_session_unavailable(monkeypatch):
     monkeypatch.setattr("api.sessions.get", lambda sid: None)
     res = _call()
     assert res.get("is_error") is True
-    assert _text(res).startswith(CHECK_RESULT_ERROR)
+    assert _text(res).startswith(csipmod.CHECK_RESULT_ERROR)
 
 
 def test_probe_required_outputs_detects_missing(monkeypatch, tmp_path):

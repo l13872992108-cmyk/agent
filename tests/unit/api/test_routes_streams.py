@@ -21,6 +21,7 @@ from tests.unit.api.conftest import make_stub_provision_workspace
 # Fakes
 # ---------------------------------------------------------------------------
 
+
 class _FakeClient:
     instances: list[_FakeClient] = []
 
@@ -28,11 +29,20 @@ class _FakeClient:
         self.options = options
         _FakeClient.instances.append(self)
 
-    async def connect(self): pass
-    async def disconnect(self): pass
-    async def query(self, prompt: str): pass
-    async def interrupt(self): pass
-    def receive_response(self): raise NotImplementedError
+    async def connect(self):
+        pass
+
+    async def disconnect(self):
+        pass
+
+    async def query(self, prompt: str):
+        pass
+
+    async def interrupt(self):
+        pass
+
+    def receive_response(self):
+        raise NotImplementedError
 
 
 def _parse_sse(raw: str) -> list[dict]:
@@ -45,11 +55,11 @@ def _parse_sse(raw: str) -> list[dict]:
                 cur = {}
             continue
         if line.startswith("event: "):
-            cur["event"] = line[len("event: "):]
+            cur["event"] = line[len("event: ") :]
         elif line.startswith("data: "):
-            cur["data"] = json.loads(line[len("data: "):])
+            cur["data"] = json.loads(line[len("data: ") :])
         elif line.startswith("id: "):
-            cur["id"] = line[len("id: "):]
+            cur["id"] = line[len("id: ") :]
     if cur:
         events.append(cur)
     return events
@@ -59,13 +69,18 @@ def _parse_sse(raw: str) -> list[dict]:
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture
 async def seeded_session(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path))
+    monkeypatch.setattr(
+        runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path)
+    )
 
-    async def _fake_collect(client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None):
+    async def _fake_collect(
+        client, catalog, *, timeout, allow_retry=True, on_sdk_session_id=None
+    ):
         return {
             "message": "seeded",
             "skill_loaded": False,
@@ -75,11 +90,14 @@ async def seeded_session(monkeypatch, tmp_path):
             "duration_ms": 1,
             "cost_usd": 0.0,
         }
+
     monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
     sid = sessions.new_session_id()
     await runner.run_skill(
-        session_id=sid, skill_name="demo",
-        topic="seed", project_name="datavibe",
+        session_id=sid,
+        skill_name="demo",
+        topic="seed",
+        project_name="datavibe",
     )
     return sid
 
@@ -95,11 +113,13 @@ def _enable_endpoints(monkeypatch):
 # /chat/stream
 # ---------------------------------------------------------------------------
 
+
 async def test_chat_stream_404_when_endpoint_disabled(monkeypatch):
     monkeypatch.setenv("STREAM_ENDPOINT_ENABLED", "false")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as ac:
         resp = await ac.post(
-            "/api/v1/sessions/whatever/chat/stream", json={"feedback": "hi"},
+            "/api/v1/sessions/whatever/chat/stream",
+            json={"feedback": "hi"},
         )
     assert resp.status_code == 404
 
@@ -116,21 +136,34 @@ async def test_chat_stream_404_when_session_unknown():
 async def test_chat_stream_happy_path_yields_sse(monkeypatch, seeded_session):
     sid = seeded_session
 
-    async def fake_producer(*, session_id, feedback, lang,
-                            main_channel, thinking_channel):
-        await main_channel.publish({
-            "event": "turn_start",
-            "data": {"turn_id": "t", "started_at": "2026-05-09T00:00:00+00:00"},
-        })
-        await main_channel.publish({
-            "event": "text_chunk", "data": {"text": "hello"},
-        })
-        await main_channel.publish({
-            "event": "turn_end",
-            "data": {"done": True, "duration_ms": 5, "cost_usd": 0.0,
-                     "sdk_session_id": "sdk-seed", "skill_loaded": False,
-                     "turn_id": "t"},
-        })
+    async def fake_producer(
+        *, session_id, feedback, lang, main_channel, thinking_channel
+    ):
+        await main_channel.publish(
+            {
+                "event": "turn_start",
+                "data": {"turn_id": "t", "started_at": "2026-05-09T00:00:00+00:00"},
+            }
+        )
+        await main_channel.publish(
+            {
+                "event": "text_chunk",
+                "data": {"text": "hello"},
+            }
+        )
+        await main_channel.publish(
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": True,
+                    "duration_ms": 5,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-seed",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            }
+        )
         await main_channel.publish({"event": "done", "data": {}})
         await main_channel.close()
         await thinking_channel.close()
@@ -156,10 +189,14 @@ async def test_chat_stream_happy_path_yields_sse(monkeypatch, seeded_session):
 async def test_chat_stream_409_on_inflight_conflict(seeded_session):
     sid = seeded_session
     await inflight.acquire_stream(
-        sid, inflight.fingerprint("other prompt"), EventChannel,
+        sid,
+        inflight.fingerprint("other prompt"),
+        EventChannel,
     )
     try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as ac:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://t"
+        ) as ac:
             resp = await ac.post(
                 f"/api/v1/sessions/{sid}/chat/stream",
                 json={"feedback": "hi"},
@@ -172,6 +209,7 @@ async def test_chat_stream_409_on_inflight_conflict(seeded_session):
 # ---------------------------------------------------------------------------
 # /thinking/stream
 # ---------------------------------------------------------------------------
+
 
 async def test_thinking_stream_404_when_disabled(monkeypatch):
     monkeypatch.setenv("STREAM_THINKING_SIDECAR_ENABLED", "false")
@@ -194,21 +232,26 @@ async def test_thinking_stream_404_when_no_inflight_turn(seeded_session):
 
 
 async def test_chat_stream_fan_out_two_subscribers_share_one_producer(
-    monkeypatch, seeded_session,
+    monkeypatch,
+    seeded_session,
 ):
     """Same session + same prompt → second connection attaches to the live
     channel; both clients see the same events; producer runs exactly once."""
     sid = seeded_session
     producer_calls: list[str] = []
 
-    async def fake_producer(*, session_id, feedback, lang,
-                            main_channel, thinking_channel):
+    async def fake_producer(
+        *, session_id, feedback, lang, main_channel, thinking_channel
+    ):
         producer_calls.append(session_id)
         # Slow start so both connections subscribe before any publish.
         await asyncio.sleep(0.05)
-        await main_channel.publish({
-            "event": "text_chunk", "data": {"text": "shared event"},
-        })
+        await main_channel.publish(
+            {
+                "event": "text_chunk",
+                "data": {"text": "shared event"},
+            }
+        )
         await main_channel.publish({"event": "done", "data": {}})
         await main_channel.close()
         await thinking_channel.close()
@@ -217,8 +260,9 @@ async def test_chat_stream_fan_out_two_subscribers_share_one_producer(
     monkeypatch.setattr(runner, "_stream_producer", fake_producer)
 
     async def _hit():
-        async with AsyncClient(transport=ASGITransport(app=app),
-                               base_url="http://t", timeout=5) as ac:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://t", timeout=5
+        ) as ac:
             return await ac.post(
                 f"/api/v1/sessions/{sid}/chat/stream",
                 json={"feedback": "shared-prompt"},
@@ -236,7 +280,8 @@ async def test_chat_stream_fan_out_two_subscribers_share_one_producer(
 
 
 async def test_chat_stream_interrupt_emits_error_to_main_and_sidecar(
-    monkeypatch, seeded_session,
+    monkeypatch,
+    seeded_session,
 ):
     """When the producer is cancelled mid-stream, both main and sidecar
     subscribers receive event: error before the streams close."""
@@ -258,29 +303,40 @@ async def test_chat_stream_interrupt_emits_error_to_main_and_sidecar(
     main_sub = await main_ch.subscribe()
     thinking_sub = await thinking_ch.subscribe()
 
-    producer_task = asyncio.create_task(runner._stream_producer(
-        session_id=sid, feedback="hi", lang="zh",
-        main_channel=main_ch, thinking_channel=thinking_ch,
-    ))
+    producer_task = asyncio.create_task(
+        runner._stream_producer(
+            session_id=sid,
+            feedback="hi",
+            lang="zh",
+            main_channel=main_ch,
+            thinking_channel=thinking_ch,
+        )
+    )
     # Let producer kick off + emit turn_start.
     await asyncio.sleep(0.05)
     producer_task.cancel()
     try:
         await producer_task
     except asyncio.CancelledError:
+        # Cancellation is the expected cleanup path after collecting events.
         pass
 
     main_events = [e async for e in main_sub]
     thinking_events = [e async for e in thinking_sub]
-    assert any(e["event"] == "error" and e["data"]["code"] == "interrupted"
-               for e in main_events)
-    assert any(e["event"] == "error" and e["data"]["code"] == "interrupted"
-               for e in thinking_events)
+    assert any(
+        e["event"] == "error" and e["data"]["code"] == "interrupted"
+        for e in main_events
+    )
+    assert any(
+        e["event"] == "error" and e["data"]["code"] == "interrupted"
+        for e in thinking_events
+    )
 
 
 # ---------------------------------------------------------------------------
 # /conversations/{skill}/start/stream
 # ---------------------------------------------------------------------------
+
 
 async def test_start_stream_404_when_endpoint_disabled(monkeypatch):
     monkeypatch.setenv("STREAM_ENDPOINT_ENABLED", "false")
@@ -297,23 +353,44 @@ async def test_start_stream_happy_path_yields_sse(monkeypatch):
     leading session_id frame is the first event the client sees."""
     captured_sid: dict[str, str] = {}
 
-    async def fake_producer(*, session_id, skill_name, topic, project_name,
-                             lang, main_channel, thinking_channel, upstream=None,
-                             attachments=None):
+    async def fake_producer(
+        *,
+        session_id,
+        skill_name,
+        topic,
+        project_name,
+        lang,
+        main_channel,
+        thinking_channel,
+        upstream=None,
+        attachments=None,
+    ):
         captured_sid["sid"] = session_id
-        await main_channel.publish({
-            "event": "turn_start",
-            "data": {"turn_id": "t", "started_at": "2026-05-09T00:00:00+00:00"},
-        })
-        await main_channel.publish({
-            "event": "text_chunk", "data": {"text": "hello"},
-        })
-        await main_channel.publish({
-            "event": "turn_end",
-            "data": {"done": True, "duration_ms": 5, "cost_usd": 0.0,
-                     "sdk_session_id": "sdk-new", "skill_loaded": False,
-                     "turn_id": "t"},
-        })
+        await main_channel.publish(
+            {
+                "event": "turn_start",
+                "data": {"turn_id": "t", "started_at": "2026-05-09T00:00:00+00:00"},
+            }
+        )
+        await main_channel.publish(
+            {
+                "event": "text_chunk",
+                "data": {"text": "hello"},
+            }
+        )
+        await main_channel.publish(
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": True,
+                    "duration_ms": 5,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-new",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            }
+        )
         await main_channel.publish({"event": "done", "data": {}})
         await main_channel.close()
         await thinking_channel.close()
@@ -343,7 +420,11 @@ async def test_start_stream_creates_new_session_in_db(monkeypatch, tmp_path):
     """After the producer runs, sessions.get(sid) should return metadata."""
     monkeypatch.setattr(runner_stream, "ClaudeSDKClient", _FakeClient)
     monkeypatch.setattr(runner_batch, "ClaudeSDKClient", _FakeClient)
-    monkeypatch.setattr(runner_workspace, "provision_workspace", make_stub_provision_workspace(tmp_path, skill_name="datavibe"))
+    monkeypatch.setattr(
+        runner_workspace,
+        "provision_workspace",
+        make_stub_provision_workspace(tmp_path, skill_name="datavibe"),
+    )
 
     from api.chat import stream_events
     from api.chat import summary as summary_mod
@@ -351,10 +432,20 @@ async def test_start_stream_creates_new_session_in_db(monkeypatch, tmp_path):
     async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
         yield "main", {"event": "turn_start", "data": {"turn_id": "t"}}
         yield "main", {"event": "text_chunk", "data": {"text": "ok"}}
-        yield "main", {"event": "turn_end", "data": {
-            "done": True, "duration_ms": 5, "cost_usd": 0.0,
-            "sdk_session_id": "sdk-new", "skill_loaded": False, "turn_id": "t",
-        }}
+        yield (
+            "main",
+            {
+                "event": "turn_end",
+                "data": {
+                    "done": True,
+                    "duration_ms": 5,
+                    "cost_usd": 0.0,
+                    "sdk_session_id": "sdk-new",
+                    "skill_loaded": False,
+                    "turn_id": "t",
+                },
+            },
+        )
 
     async def fake_summary(text, **kw):
         return "clean summary"
@@ -388,17 +479,22 @@ async def test_thinking_stream_yields_thinking_chunks(seeded_session):
     async def _emit():
         # Small delay so the SSE consumer has subscribed before publish.
         await asyncio.sleep(0.05)
-        await thinking_ch.publish({
-            "event": "thinking_chunk", "data": {"text": "deep thoughts"},
-        })
+        await thinking_ch.publish(
+            {
+                "event": "thinking_chunk",
+                "data": {"text": "deep thoughts"},
+            }
+        )
         await thinking_ch.close()
 
     try:
         emit_task = asyncio.create_task(_emit())
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t",
-                                timeout=5) as ac:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://t", timeout=5
+        ) as ac:
             resp = await ac.get(f"/api/v1/sessions/{sid}/thinking/stream")
-        await emit_task
+        emit_result = await emit_task
+        assert emit_result is None
         assert resp.status_code == 200
         events = _parse_sse(resp.text)
         types = [e["event"] for e in events]

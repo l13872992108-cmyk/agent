@@ -9,10 +9,9 @@ import math
 import os
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import requests
-
 
 MODE_ENDPOINTS = {
     "driving": "https://restapi.amap.com/v5/direction/driving",
@@ -30,40 +29,91 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--config", required=True, help="Path to JSON config")
     parser.add_argument("--output", required=True, help="Path to JSON output")
-    parser.add_argument("--dry-run", action="store_true", help="Do not execute API calls; emit a manifest only")
-    parser.add_argument("--execute", action="store_true", help="Execute routing requests")
-    parser.add_argument("--api-key", help="Amap Web Service API key; falls back to AMAP_WEBSERVICE_KEY")
-    parser.add_argument("--sample-bearing-step", type=int, default=30, help="Bearing step in degrees for sample points")
-    parser.add_argument("--sample-distance-km", type=float, default=12.0, help="Single-ring radial sampling distance in km; used when --sample-distances-km is not set")
-    parser.add_argument("--sample-distances-km", help="Comma-separated multi-ring radial sampling distances in km (e.g. '4,8,12,16,20'); enables true isochrone polygon construction. Overrides --sample-distance-km.")
-    parser.add_argument("--mock-response-file", help="JSON file for deterministic test responses")
-    parser.add_argument("--output-geojson", help="Path to write isochrone polygons as GeoJSON (execute mode only; requires multi-ring sampling)")
-    parser.add_argument("--output-html", help="Path to write a self-contained AMap HTML rendering the isochrones (requires --output-geojson)")
-    parser.add_argument("--amap-js-key", help="AMap JavaScript Web API key for the HTML map (this is the JS API key, distinct from the Web Service routing key)")
-    parser.add_argument("--amap-js-security-code", help="AMap JS API security code (安全密钥). Recommended for production keys.")
-    parser.add_argument("--isochrone-modes", default="driving,transit", help="Comma list of modes to include in isochrone polygons (subset of travel_modes); default 'driving,transit'")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Do not execute API calls; emit a manifest only",
+    )
+    parser.add_argument(
+        "--execute", action="store_true", help="Execute routing requests"
+    )
+    parser.add_argument(
+        "--api-key", help="Amap Web Service API key; falls back to AMAP_WEBSERVICE_KEY"
+    )
+    parser.add_argument(
+        "--sample-bearing-step",
+        type=int,
+        default=30,
+        help="Bearing step in degrees for sample points",
+    )
+    parser.add_argument(
+        "--sample-distance-km",
+        type=float,
+        default=12.0,
+        help="Single-ring radial sampling distance in km; used when --sample-distances-km is not set",
+    )
+    parser.add_argument(
+        "--sample-distances-km",
+        help="Comma-separated multi-ring radial sampling distances in km (e.g. '4,8,12,16,20'); enables true isochrone polygon construction. Overrides --sample-distance-km.",
+    )
+    parser.add_argument(
+        "--mock-response-file", help="JSON file for deterministic test responses"
+    )
+    parser.add_argument(
+        "--output-geojson",
+        help="Path to write isochrone polygons as GeoJSON (execute mode only; requires multi-ring sampling)",
+    )
+    parser.add_argument(
+        "--output-html",
+        help="Path to write a self-contained AMap HTML rendering the isochrones (requires --output-geojson)",
+    )
+    parser.add_argument(
+        "--amap-js-key",
+        help="AMap JavaScript Web API key for the HTML map (this is the JS API key, distinct from the Web Service routing key)",
+    )
+    parser.add_argument(
+        "--amap-js-security-code",
+        help="AMap JS API security code (安全密钥). Recommended for production keys.",
+    )
+    parser.add_argument(
+        "--isochrone-modes",
+        default="driving,transit",
+        help="Comma list of modes to include in isochrone polygons (subset of travel_modes); default 'driving,transit'",
+    )
     return parser.parse_args()
 
 
-def parse_distances(args: argparse.Namespace, config_payload: Optional[dict[str, Any]] = None) -> list[float]:
+def parse_distances(
+    args: argparse.Namespace, config_payload: dict[str, Any] | None = None
+) -> list[float]:
     if args.sample_distances_km:
-        values = [float(x.strip()) for x in args.sample_distances_km.split(",") if x.strip()]
+        values = [
+            float(x.strip()) for x in args.sample_distances_km.split(",") if x.strip()
+        ]
         if not values:
             raise ValueError("--sample-distances-km parsed to empty list")
         return sorted(values)
     if config_payload and config_payload.get("sample_distances_km"):
         raw = config_payload["sample_distances_km"]
-        values = [float(x) for x in raw] if isinstance(raw, list) else [float(x.strip()) for x in str(raw).split(",") if x.strip()]
+        values = (
+            [float(x) for x in raw]
+            if isinstance(raw, list)
+            else [float(x.strip()) for x in str(raw).split(",") if x.strip()]
+        )
         if values:
             print(f"[info] using sample_distances_km from config: {values}")
             return sorted(values)
-    print("[warn] no multi-ring distances set; falling back to single ring at "
-          f"{args.sample_distance_km} km — isochrone polygons will be coarse. "
-          "Set 'sample_distances_km':[4,8,12,16,20] in config or --sample-distances-km on CLI for true isochrones.")
+    print(
+        "[warn] no multi-ring distances set; falling back to single ring at "
+        f"{args.sample_distance_km} km — isochrone polygons will be coarse. "
+        "Set 'sample_distances_km':[4,8,12,16,20] in config or --sample-distances-km on CLI for true isochrones."
+    )
     return [float(args.sample_distance_km)]
 
 
-def destination_point(lng: float, lat: float, distance_km: float, bearing_deg: float) -> dict[str, float]:
+def destination_point(
+    lng: float, lat: float, distance_km: float, bearing_deg: float
+) -> dict[str, float]:
     radius_km = 6371.0
     bearing = math.radians(bearing_deg)
     lat1 = math.radians(lat)
@@ -82,11 +132,15 @@ def destination_point(lng: float, lat: float, distance_km: float, bearing_deg: f
     return {"lng": round(math.degrees(lng2), 6), "lat": round(math.degrees(lat2), 6)}
 
 
-def build_sample_points(origin: dict[str, Any], bearing_step: int, distances_km: list[float]) -> list[dict[str, Any]]:
+def build_sample_points(
+    origin: dict[str, Any], bearing_step: int, distances_km: list[float]
+) -> list[dict[str, Any]]:
     points = []
     for bearing in range(0, 360, bearing_step):
         for distance_km in distances_km:
-            target = destination_point(origin["lng"], origin["lat"], distance_km, bearing)
+            target = destination_point(
+                origin["lng"], origin["lat"], distance_km, bearing
+            )
             points.append(
                 {
                     "name": f"sample_b{bearing:03d}_r{distance_km:g}",
@@ -98,7 +152,12 @@ def build_sample_points(origin: dict[str, Any], bearing_step: int, distances_km:
     return points
 
 
-def build_requests(origin: dict[str, Any], targets: list[dict[str, Any]], travel_modes: list[str], transit_city: str = "110000") -> list[dict[str, Any]]:
+def build_requests(
+    origin: dict[str, Any],
+    targets: list[dict[str, Any]],
+    travel_modes: list[str],
+    transit_city: str = "110000",
+) -> list[dict[str, Any]]:
     requests_plan = []
     for mode in travel_modes:
         endpoint = MODE_ENDPOINTS.get(mode)
@@ -122,7 +181,9 @@ def build_requests(origin: dict[str, Any], targets: list[dict[str, Any]], travel
     return requests_plan
 
 
-def build_manifest(payload: dict[str, Any], bearing_step: int, distances_km: list[float], dry_run: bool) -> dict[str, Any]:
+def build_manifest(
+    payload: dict[str, Any], bearing_step: int, distances_km: list[float], dry_run: bool
+) -> dict[str, Any]:
     origin = payload["origin"]
     thresholds = payload["thresholds_minutes"]
     travel_modes = payload["travel_modes"]
@@ -141,7 +202,12 @@ def build_manifest(payload: dict[str, Any], bearing_step: int, distances_km: lis
         "sample_distances_km": distances_km,
         "sample_points": sample_points,
         "request_count": len(request_targets) * len(travel_modes),
-        "requests": build_requests(origin, request_targets, travel_modes, str(payload.get("transit_city_adcode", "110000"))),
+        "requests": build_requests(
+            origin,
+            request_targets,
+            travel_modes,
+            str(payload.get("transit_city_adcode", "110000")),
+        ),
         "notes": [
             "Dry-run only emits a request manifest.",
             "Execute mode requires Amap Web Service routing access.",
@@ -150,14 +216,16 @@ def build_manifest(payload: dict[str, Any], bearing_step: int, distances_km: lis
     }
 
 
-def get_api_key(cli_key: Optional[str]) -> str:
+def get_api_key(cli_key: str | None) -> str:
     api_key = cli_key or os.getenv("AMAP_WEBSERVICE_KEY")
     if not api_key:
-        raise ValueError("Missing API key. Provide --api-key or set AMAP_WEBSERVICE_KEY.")
+        raise ValueError(
+            "Missing API key. Provide --api-key or set AMAP_WEBSERVICE_KEY."
+        )
     return api_key
 
 
-def band_minutes(duration_seconds: int, thresholds: list[int]) -> Optional[int]:
+def band_minutes(duration_seconds: int, thresholds: list[int]) -> int | None:
     minutes = duration_seconds / 60
     for threshold in sorted(thresholds):
         if minutes <= threshold:
@@ -186,7 +254,9 @@ def extract_route_metrics(mode: str, payload: dict[str, Any]) -> tuple[int, int]
     return int(float(duration)), int(float(first.get("distance", 0)))
 
 
-def fetch_route(request_plan: dict[str, Any], api_key: str, mock_payloads: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+def fetch_route(
+    request_plan: dict[str, Any], api_key: str, mock_payloads: dict[str, Any] | None
+) -> dict[str, Any] | None:
     mock_key = f"{request_plan['mode']}|{request_plan['target_name']}"
     if mock_payloads is not None:
         return mock_payloads.get(mock_key)
@@ -203,41 +273,60 @@ def fetch_route(request_plan: dict[str, Any], api_key: str, mock_payloads: Optio
         params["city1"] = city
         params["city2"] = city
     # 批量请求对偶发 TLS/连接中断容错：指数退避重试
-    last_err: Optional[Exception] = None
+    last_err: Exception | None = None
     for attempt in range(5):
         try:
             response = requests.get(request_plan["endpoint"], params=params, timeout=30)
             response.raise_for_status()
             return response.json()
-        except (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as err:
+        except (
+            requests.exceptions.SSLError,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+        ) as err:
             last_err = err
             time.sleep(0.6 * (attempt + 1))
-    raise last_err  # type: ignore[misc]
+    raise last_err or RuntimeError("isochrone request failed without an exception")
 
 
 def execute_manifest(
     manifest: dict[str, Any],
     api_key: str,
-    mock_payloads: Optional[dict[str, Any]],
+    mock_payloads: dict[str, Any] | None,
     output_path: Path,
 ) -> dict[str, Any]:
     thresholds = manifest["thresholds_minutes"]
-    anchor_results: dict[str, dict[str, Any]] = {mode: {} for mode in manifest["travel_modes"]}
-    sample_results: dict[str, list[dict[str, Any]]] = {mode: [] for mode in manifest["travel_modes"]}
+    anchor_results: dict[str, dict[str, Any]] = {
+        mode: {} for mode in manifest["travel_modes"]
+    }
+    sample_results: dict[str, list[dict[str, Any]]] = {
+        mode: [] for mode in manifest["travel_modes"]
+    }
     csv_rows = []
 
     total = len(manifest["requests"])
     import sys as _sys
+
     for idx, request_plan in enumerate(manifest["requests"], 1):
-        print(f"[progress] {idx}/{total} {request_plan['mode']} -> {request_plan['target_name']}", file=_sys.stderr, flush=True)
+        print(
+            f"[progress] {idx}/{total} {request_plan['mode']} -> {request_plan['target_name']}",
+            file=_sys.stderr,
+            flush=True,
+        )
         payload = fetch_route(request_plan, api_key, mock_payloads)
         if payload is None:
             continue
         try:
-            duration_seconds, distance_meters = extract_route_metrics(request_plan["mode"], payload)
+            duration_seconds, distance_meters = extract_route_metrics(
+                request_plan["mode"], payload
+            )
         except ValueError as err:
             # 单个目的地无路线/异常响应不应中断整批；跳过并告警
-            print(f"[warn] skip {request_plan['mode']} {request_plan['target_name']}: {err}", file=_sys.stderr, flush=True)
+            print(
+                f"[warn] skip {request_plan['mode']} {request_plan['target_name']}: {err}",
+                file=_sys.stderr,
+                flush=True,
+            )
             continue
         band = band_minutes(duration_seconds, thresholds)
         record = {
@@ -305,11 +394,17 @@ def write_csv(rows: list[dict[str, Any]], csv_path: Path) -> None:
             writer.writerow({k: row.get(k) for k in fieldnames})
 
 
-def interpolate_boundary_radius(samples: list[dict[str, Any]], threshold_minutes: float) -> Optional[float]:
+def interpolate_boundary_radius(
+    samples: list[dict[str, Any]], threshold_minutes: float
+) -> float | None:
     """Given samples on one bearing (each with radius_km + duration_minutes), find the
     radius at which travel time equals threshold_minutes via linear interpolation.
     Returns None if no usable data."""
-    usable = [s for s in samples if s.get("radius_km") is not None and s.get("duration_minutes") is not None]
+    usable = [
+        s
+        for s in samples
+        if s.get("radius_km") is not None and s.get("duration_minutes") is not None
+    ]
     if not usable:
         return None
     sorted_samples = sorted(usable, key=lambda s: s["radius_km"])
@@ -322,7 +417,11 @@ def interpolate_boundary_radius(samples: list[dict[str, Any]], threshold_minutes
         return sorted_samples[-1]["radius_km"]
     for i in range(1, len(sorted_samples)):
         prev_s, curr_s = sorted_samples[i - 1], sorted_samples[i]
-        if curr_s["duration_minutes"] >= threshold_minutes >= prev_s["duration_minutes"]:
+        if (
+            curr_s["duration_minutes"]
+            >= threshold_minutes
+            >= prev_s["duration_minutes"]
+        ):
             t_prev, t_curr = prev_s["duration_minutes"], curr_s["duration_minutes"]
             r_prev, r_curr = prev_s["radius_km"], curr_s["radius_km"]
             if t_curr == t_prev:
@@ -336,7 +435,7 @@ def build_isochrone_polygons(
     sample_results: dict[str, list[dict[str, Any]]],
     thresholds: list[int],
     origin: dict[str, Any],
-    modes_filter: Optional[list[str]] = None,
+    modes_filter: list[str] | None = None,
 ) -> dict[str, dict[int, list[list[float]]]]:
     """Returns {mode: {threshold_min: [[lng,lat], ...closed ring]}}."""
     polygons: dict[str, dict[int, list[list[float]]]] = {}
@@ -377,7 +476,10 @@ def build_geojson(
     features.append(
         {
             "type": "Feature",
-            "geometry": {"type": "Point", "coordinates": [origin["lng"], origin["lat"]]},
+            "geometry": {
+                "type": "Point",
+                "coordinates": [origin["lng"], origin["lat"]],
+            },
             "properties": {"role": "origin", "name": origin.get("name", "origin")},
         }
     )
@@ -385,7 +487,10 @@ def build_geojson(
         features.append(
             {
                 "type": "Feature",
-                "geometry": {"type": "Point", "coordinates": [anchor["lng"], anchor["lat"]]},
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [anchor["lng"], anchor["lat"]],
+                },
                 "properties": {
                     "role": "anchor",
                     "name": anchor.get("name", ""),
@@ -398,7 +503,10 @@ def build_geojson(
             features.append(
                 {
                     "type": "Feature",
-                    "geometry": {"type": "Polygon", "coordinates": [mode_polys[threshold]]},
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [mode_polys[threshold]],
+                    },
                     "properties": {
                         "role": "isochrone",
                         "mode": mode,
@@ -548,52 +656,81 @@ def main() -> int:
     payload = json.loads(Path(args.config).read_text(encoding="utf-8"))
     output_path = Path(args.output)
     distances = parse_distances(args, payload)
-    manifest = build_manifest(payload, args.sample_bearing_step, distances, args.dry_run)
+    manifest = build_manifest(
+        payload, args.sample_bearing_step, distances, args.dry_run
+    )
 
     if args.dry_run or not args.execute:
-        output_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        output_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         return 0
 
     api_key = get_api_key(args.api_key)
     mock_payloads = None
     if args.mock_response_file:
-        mock_payloads = json.loads(Path(args.mock_response_file).read_text(encoding="utf-8"))
+        mock_payloads = json.loads(
+            Path(args.mock_response_file).read_text(encoding="utf-8")
+        )
     result = execute_manifest(manifest, api_key, mock_payloads, output_path)
 
     artifacts = result.setdefault("artifacts", {})
     if args.output_geojson:
         if len(distances) < 2:
-            print("[warn] --output-geojson set but only one sampling ring; polygons will be coarse. Use --sample-distances-km '4,8,12,16,20' for true isochrones.")
-        modes_filter = [m.strip() for m in (args.isochrone_modes or "").split(",") if m.strip()]
-        polygons = build_isochrone_polygons(result["sample_results"], result["thresholds_minutes"], result["origin"], modes_filter or None)
+            print(
+                "[warn] --output-geojson set but only one sampling ring; polygons will be coarse. Use --sample-distances-km '4,8,12,16,20' for true isochrones."
+            )
+        modes_filter = [
+            m.strip() for m in (args.isochrone_modes or "").split(",") if m.strip()
+        ]
+        polygons = build_isochrone_polygons(
+            result["sample_results"],
+            result["thresholds_minutes"],
+            result["origin"],
+            modes_filter or None,
+        )
         geojson = build_geojson(result["origin"], polygons, result["anchors"])
         geojson_path = Path(args.output_geojson)
-        geojson_path.write_text(json.dumps(geojson, ensure_ascii=False, indent=2), encoding="utf-8")
+        geojson_path.write_text(
+            json.dumps(geojson, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         artifacts["geojson"] = str(geojson_path)
         result["isochrone_polygons"] = polygons
 
         if args.output_html:
             js_key = args.amap_js_key or os.getenv("AMAP_JS_KEY")
             if not js_key:
-                print("[warn] --output-html requested but no --amap-js-key / AMAP_JS_KEY set; HTML will contain a __KEY__ placeholder and not render until you fill it in.")
+                print(
+                    "[warn] --output-html requested but no --amap-js-key / AMAP_JS_KEY set; HTML will contain a __KEY__ placeholder and not render until you fill it in."
+                )
                 js_key = "__KEY__"
             # B1：高德 JS 地图 key 与 Web 服务(路径规划) key 是两种不同应用类型，不能混用
             elif js_key == api_key:
-                print("[warn] --amap-js-key 与 Web 服务 key 相同：高德的『Web端(JS API)』key 和『Web服务』key 是两种不同应用，"
-                      "用 Web 服务 key 渲染 JS 地图会报 USERKEY_PLAT_NOMATCH / INVALID_USER_SCOP 而白图。"
-                      "请在高德控制台另建一个『Web端(JS API)』应用，用它的 key 传 --amap-js-key，并配套『安全密钥』传 --amap-js-security-code。")
-            sec_code = args.amap_js_security_code or os.getenv("AMAP_JS_SECURITY_CODE") or ""
+                print(
+                    "[warn] --amap-js-key 与 Web 服务 key 相同：高德的『Web端(JS API)』key 和『Web服务』key 是两种不同应用，"
+                    "用 Web 服务 key 渲染 JS 地图会报 USERKEY_PLAT_NOMATCH / INVALID_USER_SCOP 而白图。"
+                    "请在高德控制台另建一个『Web端(JS API)』应用，用它的 key 传 --amap-js-key，并配套『安全密钥』传 --amap-js-security-code。"
+                )
+            sec_code = (
+                args.amap_js_security_code or os.getenv("AMAP_JS_SECURITY_CODE") or ""
+            )
             if js_key not in ("__KEY__",) and not sec_code:
-                print("[warn] 未设置 --amap-js-security-code / AMAP_JS_SECURITY_CODE：2021 年后的高德 JS API key 通常必须配安全密钥，否则地图可能不渲染。")
+                print(
+                    "[warn] 未设置 --amap-js-security-code / AMAP_JS_SECURITY_CODE：2021 年后的高德 JS API key 通常必须配安全密钥，否则地图可能不渲染。"
+                )
             title = f"{result['origin'].get('name', '地块')} · 等时通勤圈（{','.join(str(t) for t in sorted(result['thresholds_minutes']))} 分钟）"
             html = render_amap_html(geojson, title, js_key, sec_code)
             html_path = Path(args.output_html)
             html_path.write_text(html, encoding="utf-8")
             artifacts["html"] = str(html_path)
     elif args.output_html:
-        print("[warn] --output-html requires --output-geojson; skipping HTML rendering.")
+        print(
+            "[warn] --output-html requires --output-geojson; skipping HTML rendering."
+        )
 
-    output_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    output_path.write_text(
+        json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return 0
 
 

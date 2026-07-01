@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 
 import config
-from config import build_agent_options
 
 # ---------------------------------------------------------------------------
 # allowed_tools / disallowed_tools / permission_mode
@@ -28,13 +27,15 @@ from config import build_agent_options
 # loudly — those tools either bypass our hooks (NotebookEdit writes anywhere)
 # or expand the agent's blast radius (Task can spawn subagents that don't
 # inherit the parent's allowlist semantics in earlier SDK versions).
-_FORBIDDEN_TOOLS = frozenset({
-    "MultiEdit",       # bypasses Write/Edit per-call hook fanout in old SDKs
-    "NotebookEdit",    # Jupyter cell edits → workspace escape via cell magic
-    "Task",            # spawns subagents, allowlist propagation not guaranteed
-    "TodoWrite",       # writes to ~/.claude/, escapes workspace prefix rule
-    "Agent",           # alias for Task in some SDK versions
-})
+_FORBIDDEN_TOOLS = frozenset(
+    {
+        "MultiEdit",  # bypasses Write/Edit per-call hook fanout in old SDKs
+        "NotebookEdit",  # Jupyter cell edits → workspace escape via cell magic
+        "Task",  # spawns subagents, allowlist propagation not guaranteed
+        "TodoWrite",  # writes to ~/.claude/, escapes workspace prefix rule
+        "Agent",  # alias for Task in some SDK versions
+    }
+)
 
 
 @pytest.fixture
@@ -57,12 +58,16 @@ def force_online(monkeypatch):
 
 
 def test_allowed_tools_offline_snapshot(force_offline):
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.allowed_tools == [
-        "Read", "Bash", "Write", "Edit",
+        "Read",
+        "Bash",
+        "Write",
+        "Edit",
         "mcp__platform__report_state",
         "mcp__platform__check_outputs",
-        "WebSearch", "WebFetch",
+        "WebSearch",
+        "WebFetch",
     ], (
         "allowed_tools drifted — every change to this list is a security "
         "decision; update the snapshot intentionally and audit the new tool's "
@@ -78,9 +83,12 @@ def test_allowed_tools_online_snapshot(force_online):
 
     ``mcp__platform__report_state`` is always present — it's the CSIP state
     channel mounted unconditionally regardless of project metadata."""
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.allowed_tools == [
-        "Read", "Bash", "Write", "Edit",
+        "Read",
+        "Bash",
+        "Write",
+        "Edit",
         "mcp__platform__report_state",
         "mcp__platform__check_outputs",
         config._ONLINE_SEARCH_TOOL_NAME,
@@ -96,15 +104,15 @@ def test_skills_option_enabled_for_all(force_offline):
     ``allowed_tools`` (deprecated in claude-agent-sdk 0.1.77, #924). It enables
     every discovered skill on the session via the SDK's first-class
     skills facility instead of the bare-tool allowlist."""
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.skills == "all", (
-        "skills option must be \"all\" — without it the SDK won't load any "
+        'skills option must be "all" — without it the SDK won\'t load any '
         "skill in the project's .claude/skills/ tree, breaking the platform's "
         "core skill-loading flow."
     )
     # Defence-in-depth: guarantee the deprecated form was actually removed.
     assert "Skill" not in (opts.allowed_tools or []), (
-        "\"Skill\" reappeared in allowed_tools — it was migrated to the "
+        '"Skill" reappeared in allowed_tools — it was migrated to the '
         "skills option in the 0.1.80 upgrade; remove it again."
     )
 
@@ -113,10 +121,10 @@ def test_strict_mcp_config_enabled(force_offline):
     """Pin ``strict_mcp_config=True`` so a stray ``.mcp.json`` in a project
     directory cannot mount an MCP server outside the platform's allowlist.
     Available since claude-agent-sdk 0.1.74 (#915)."""
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.strict_mcp_config is True, (
         "strict_mcp_config must be True — only the in-process mcp_servers "
-        "passed via build_agent_options() should be available; project / user "
+        "passed via config.build_agent_options() should be available; project / user "
         "/ global MCP configs must be ignored for deterministic tool sets."
     )
 
@@ -125,7 +133,7 @@ def test_strict_mcp_config_enabled(force_offline):
 def test_forbidden_tools_never_in_allowlist(force_offline, tool):
     """Each forbidden tool gets its own parametrized case so a regression
     flags the specific tool that was wrongly added."""
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert tool not in opts.allowed_tools, (
         f"{tool} must not appear in allowed_tools — see the comment on "
         "_FORBIDDEN_TOOLS in this file for why."
@@ -137,7 +145,7 @@ def test_permission_mode_is_dont_ask(force_offline):
     denied* rather than escalated to the user. This is the keystone that
     makes the allowlist enforceable; if it flips to ``acceptEdits`` /
     ``bypassPermissions``, the allowlist becomes advisory."""
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.permission_mode == "dontAsk"
 
 
@@ -145,12 +153,13 @@ def test_permission_mode_is_dont_ask(force_offline):
 # Resource caps & resilience knobs
 # ---------------------------------------------------------------------------
 
+
 def test_max_budget_usd_default_is_none(force_offline, monkeypatch):
     """Empty MAX_BUDGET_USD (the repo default) → no SDK budget cap. Production
     deployments opt in by setting the env var; tests must not require a
     specific dollar value."""
     monkeypatch.setattr(config, "_MAX_BUDGET_USD", None)
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.max_budget_usd is None
 
 
@@ -159,19 +168,22 @@ def test_max_budget_usd_when_set(force_offline, monkeypatch):
     ClaudeAgentOptions so the SDK can enforce the cap. Pin the wiring so a
     refactor that drops the kwarg silently disabling the cap is caught."""
     monkeypatch.setattr(config, "_MAX_BUDGET_USD", 5.0)
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.max_budget_usd == 5.0
 
 
-@pytest.mark.parametrize("raw,expected", [
-    ("", None),
-    ("   ", None),
-    ("0", None),
-    ("-1", None),
-    ("not-a-number", None),
-    ("3.5", 3.5),
-    ("10", 10.0),
-])
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("", None),
+        ("   ", None),
+        ("0", None),
+        ("-1", None),
+        ("not-a-number", None),
+        ("3.5", 3.5),
+        ("10", 10.0),
+    ],
+)
 def test_parse_max_budget_usd(raw, expected):
     """Defensive parsing — invalid / zero / negative values disable the cap
     instead of surfacing as a config error at startup. Operators set this
@@ -185,7 +197,7 @@ def test_fallback_model_default_unset(force_offline, monkeypatch):
     regressions, so the default must be ``None``."""
     monkeypatch.setattr(config, "_FALLBACK_MODEL", None)
     monkeypatch.setattr(config, "_metadata_cache", {})
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.fallback_model is None
 
 
@@ -195,8 +207,12 @@ def test_fallback_model_env_default(force_offline, monkeypatch, tmp_path):
     test doesn't depend on a real project directory existing under
     ``projects/``."""
     monkeypatch.setattr(config, "_FALLBACK_MODEL", "claude-haiku-4-5-20251001")
-    monkeypatch.setattr(config, "_metadata_cache", {"some_proj": {"model": "claude-opus-4-7"}})
-    opts = build_agent_options(project_name="some_proj", cwd_override=str(tmp_path))
+    monkeypatch.setattr(
+        config, "_metadata_cache", {"some_proj": {"model": "claude-opus-4-7"}}
+    )
+    opts = config.build_agent_options(
+        project_name="some_proj", cwd_override=str(tmp_path)
+    )
     assert opts.model == "claude-opus-4-7"
     assert opts.fallback_model == "claude-haiku-4-5-20251001"
 
@@ -206,10 +222,16 @@ def test_fallback_model_metadata_overrides_env(force_offline, monkeypatch, tmp_p
     env default — projects with critical quality requirements (Opus → Sonnet
     rather than Opus → Haiku) can keep a stricter fallback."""
     monkeypatch.setattr(config, "_FALLBACK_MODEL", "claude-haiku-4-5-20251001")
-    monkeypatch.setattr(config, "_metadata_cache", {
-        "critical": {"model": "claude-opus-4-7", "fallback": "claude-sonnet-4-6"},
-    })
-    opts = build_agent_options(project_name="critical", cwd_override=str(tmp_path))
+    monkeypatch.setattr(
+        config,
+        "_metadata_cache",
+        {
+            "critical": {"model": "claude-opus-4-7", "fallback": "claude-sonnet-4-6"},
+        },
+    )
+    opts = config.build_agent_options(
+        project_name="critical", cwd_override=str(tmp_path)
+    )
     assert opts.fallback_model == "claude-sonnet-4-6"
 
 
@@ -218,7 +240,7 @@ def test_fallback_model_resolution_for_unknown_project(force_offline, monkeypatc
     because dev / CLI runs with explicit --model often pass project_name=None."""
     monkeypatch.setattr(config, "_FALLBACK_MODEL", "claude-haiku-4-5-20251001")
     monkeypatch.setattr(config, "_metadata_cache", {})
-    opts = build_agent_options(project_name=None, model="claude-opus-4-7")
+    opts = config.build_agent_options(project_name=None, model="claude-opus-4-7")
     assert opts.model == "claude-opus-4-7"
     assert opts.fallback_model == "claude-haiku-4-5-20251001"
 
@@ -231,39 +253,51 @@ def test_fallback_model_with_primary_unset(force_offline, monkeypatch):
     when model is None doesn't slip in silently."""
     monkeypatch.setattr(config, "_FALLBACK_MODEL", "claude-sonnet-4-6")
     monkeypatch.setattr(config, "_metadata_cache", {})
-    opts = build_agent_options(project_name=None, model=None)
+    opts = config.build_agent_options(project_name=None, model=None)
     assert opts.model is None
     assert opts.fallback_model == "claude-sonnet-4-6"
 
 
 def test_fallback_model_metadata_empty_string_treated_as_unset(
-    force_offline, monkeypatch, tmp_path,
+    force_offline,
+    monkeypatch,
+    tmp_path,
 ):
     """metadata.toml with ``fallback = ""`` (or whitespace) must not
     propagate the empty string — it would make the SDK request "" as a
     valid model name and 4xx the call. ``_read_project_field`` strips and
     treats empty as unset; this test pins that defense."""
     monkeypatch.setattr(config, "_FALLBACK_MODEL", "claude-sonnet-4-6")
-    monkeypatch.setattr(config, "_metadata_cache", {
-        "proj": {"model": "claude-opus-4-7", "fallback": ""},
-    })
-    opts = build_agent_options(project_name="proj", cwd_override=str(tmp_path))
+    monkeypatch.setattr(
+        config,
+        "_metadata_cache",
+        {
+            "proj": {"model": "claude-opus-4-7", "fallback": ""},
+        },
+    )
+    opts = config.build_agent_options(project_name="proj", cwd_override=str(tmp_path))
     # empty metadata fallback → falls through to the env default
     assert opts.fallback_model == "claude-sonnet-4-6"
 
 
 def test_fallback_model_metadata_non_string_ignored(
-    force_offline, monkeypatch, tmp_path,
+    force_offline,
+    monkeypatch,
+    tmp_path,
 ):
     """Defensive: metadata.toml is user-edited; if ``fallback`` accidentally
     becomes a list or int, ``_read_project_field`` returns None instead of
     coercing — better than handing the SDK a non-string and crashing
     deeper in the stack."""
     monkeypatch.setattr(config, "_FALLBACK_MODEL", None)
-    monkeypatch.setattr(config, "_metadata_cache", {
-        "proj": {"model": "claude-opus-4-7", "fallback": ["claude-sonnet-4-6"]},
-    })
-    opts = build_agent_options(project_name="proj", cwd_override=str(tmp_path))
+    monkeypatch.setattr(
+        config,
+        "_metadata_cache",
+        {
+            "proj": {"model": "claude-opus-4-7", "fallback": ["claude-sonnet-4-6"]},
+        },
+    )
+    opts = config.build_agent_options(project_name="proj", cwd_override=str(tmp_path))
     assert opts.fallback_model is None
 
 
@@ -273,13 +307,13 @@ def test_file_checkpointing_off_by_default(force_offline, monkeypatch):
     no client surface yet for ``rewind_files``. Operators opt in only
     after evaluating disk headroom for their RESULTS_DIR."""
     monkeypatch.setattr(config, "_ENABLE_FILE_CHECKPOINTING", False)
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.enable_file_checkpointing is False
 
 
 def test_file_checkpointing_on_when_enabled(force_offline, monkeypatch):
     monkeypatch.setattr(config, "_ENABLE_FILE_CHECKPOINTING", True)
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.enable_file_checkpointing is True
 
 
@@ -288,7 +322,7 @@ def test_task_budget_disabled_by_default(force_offline, monkeypatch):
     because not every upstream behind ANTHROPIC_BASE_URL proxies the
     ``task-budgets-2026-03-13`` beta. Production opts in deliberately."""
     monkeypatch.setattr(config, "_TASK_BUDGET_TOKENS", 0)
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.task_budget is None
 
 
@@ -296,7 +330,7 @@ def test_task_budget_passed_when_configured(force_offline, monkeypatch):
     """When TASK_BUDGET_TOKENS > 0, the value flows through as a TaskBudget
     TypedDict. SDK shape is ``{"total": int}``."""
     monkeypatch.setattr(config, "_TASK_BUDGET_TOKENS", 50_000)
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.task_budget == {"total": 50_000}
 
 
@@ -305,13 +339,13 @@ def test_partial_messages_off_by_default(force_offline, monkeypatch):
     and the path-leak sanitiser hasn't been reworked for partial UTF-8
     fragments. Operators can flip the env when the UX work lands."""
     monkeypatch.setattr(config, "_INCLUDE_PARTIAL_MESSAGES", False)
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.include_partial_messages is False
 
 
 def test_partial_messages_when_enabled(force_offline, monkeypatch):
     monkeypatch.setattr(config, "_INCLUDE_PARTIAL_MESSAGES", True)
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.include_partial_messages is True
 
 
@@ -320,7 +354,7 @@ def test_max_turns_set(force_offline):
     injection loop (model fetches poisoned page → poisoned page tells model
     to fetch again → ...) and unbounded API spend. The exact number can be
     tuned but it must be set."""
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.max_turns is not None
     assert opts.max_turns > 0
 
@@ -329,6 +363,7 @@ def test_max_turns_set(force_offline):
 # Hooks registration — pin the matcher table so a refactor can't silently
 # drop a security hook.
 # ---------------------------------------------------------------------------
+
 
 def _hook_names_for(opts, event: str, matcher: str | None) -> list[str]:
     """Return ``__name__`` (or its qualname for closures) of every hook
@@ -342,7 +377,7 @@ def _hook_names_for(opts, event: str, matcher: str | None) -> list[str]:
 
 
 def test_pre_tool_use_hooks_registered(force_offline):
-    opts = build_agent_options()
+    opts = config.build_agent_options()
 
     # Read sensitive-path hook is bound per-session via the factory, so the
     # registered callable's __name__ is the closure name.
@@ -366,20 +401,20 @@ def test_pre_tool_use_hooks_registered(force_offline):
 
 
 def test_post_tool_use_hooks_registered(force_offline):
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     universal = _hook_names_for(opts, "PostToolUse", None)
     assert "hook_scan_tool_response" in universal
     assert "hook_audit_post_tool" in universal
 
 
 def test_user_prompt_submit_hook_registered(force_offline):
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     universal = _hook_names_for(opts, "UserPromptSubmit", None)
     assert "hook_detect_injection" in universal
 
 
 def test_stop_hook_registered(force_offline):
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     universal = _hook_names_for(opts, "Stop", None)
     assert "hook_session_stop" in universal
 
@@ -390,8 +425,9 @@ def test_stop_hook_registered(force_offline):
 # the contract text is present.
 # ---------------------------------------------------------------------------
 
+
 def test_system_prompt_appends_untrusted_data_anchor(force_offline):
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     sp = opts.system_prompt
     # SystemPromptPreset is a TypedDict at runtime — use .get() to sidestep
     # pyright's not-required-key warnings on the SDK union type.
@@ -438,7 +474,7 @@ def test_system_prompt_excludes_dynamic_sections_for_caching(force_offline):
     See docstring on ``_build_system_prompt`` for why this is safe for
     the datavibe workflow specifically.
     """
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     sp = opts.system_prompt
     assert isinstance(sp, dict)
     assert sp.get("exclude_dynamic_sections") is True, (
@@ -453,8 +489,9 @@ def test_system_prompt_excludes_dynamic_sections_for_caching(force_offline):
 # tools) can extend but must not override security baselines.
 # ---------------------------------------------------------------------------
 
+
 def test_extra_allowed_tools_extends_not_replaces(force_offline):
-    opts = build_agent_options(extra_allowed_tools=["mcp__custom__tool"])
+    opts = config.build_agent_options(extra_allowed_tools=["mcp__custom__tool"])
     # Skill is now governed by ``skills="all"`` rather than the allowlist;
     # the baseline tools that *do* live on ``allowed_tools`` must still
     # be preserved when the caller appends extras.
@@ -465,7 +502,7 @@ def test_extra_allowed_tools_extends_not_replaces(force_offline):
 
 
 def test_cwd_override_respected(force_offline, tmp_path: Path):
-    opts = build_agent_options(cwd_override=str(tmp_path))
+    opts = config.build_agent_options(cwd_override=str(tmp_path))
     assert opts.cwd == str(tmp_path)
 
 
@@ -487,13 +524,19 @@ def _make_named(name: str):
     """Build a named coroutine so ``_verify_hook_registry`` can match by __name__."""
     fn = _noop
     fn_renamed = type(fn)(  # type: ignore[call-arg]
-        fn.__code__, fn.__globals__, name=name, argdefs=fn.__defaults__, closure=fn.__closure__,
+        fn.__code__,
+        fn.__globals__,
+        name=name,
+        argdefs=fn.__defaults__,
+        closure=fn.__closure__,
     )
     fn_renamed.__qualname__ = name
     return fn_renamed
 
 
-def _full_synthetic_registry(**overrides: list[HookMatcher]) -> dict[HookEvent, list[HookMatcher]]:
+def _full_synthetic_registry(
+    **overrides: list[HookMatcher],
+) -> dict[HookEvent, list[HookMatcher]]:
     """Build a complete registry that passes verification, with selective overrides.
 
     Each kwarg replaces the matchers for that event (`PreToolUse=[...]` etc.).
@@ -504,29 +547,53 @@ def _full_synthetic_registry(**overrides: list[HookMatcher]) -> dict[HookEvent, 
     cast is purely for pyright since ``**overrides`` carries a plain ``str`` key
     type that's invariant w.r.t. the SDK's ``Literal[...]`` union.
     """
-    full: dict[HookEvent, list[HookMatcher]] = cast(dict[HookEvent, list[HookMatcher]], {
-        "PreToolUse": [
-            HookMatcher(matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]),
-            HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
-            HookMatcher(matcher="Write", hooks=[
-                _make_named("hook_protect_writes"),
-                _make_named("hook_protect_sensitive_files"),
-            ]),
-            HookMatcher(matcher="Edit", hooks=[
-                _make_named("hook_protect_writes"),
-                _make_named("hook_protect_sensitive_files"),
-            ]),
-            HookMatcher(hooks=[_make_named("hook_block_ssrf"), _make_named("hook_audit_pre_tool")]),
-        ],
-        "PostToolUse": [HookMatcher(hooks=[
-            _make_named("hook_scan_tool_response"),
-            _make_named("hook_audit_post_tool"),
-            _make_named("hook_track_execution"),
-        ])],
-        "PostToolUseFailure": [HookMatcher(hooks=[_make_named("hook_log_tool_failure")])],
-        "UserPromptSubmit": [HookMatcher(hooks=[_make_named("hook_detect_injection")])],
-        "Stop": [HookMatcher(hooks=[_make_named("hook_session_stop")])],
-    })
+    full: dict[HookEvent, list[HookMatcher]] = cast(
+        dict[HookEvent, list[HookMatcher]],
+        {
+            "PreToolUse": [
+                HookMatcher(
+                    matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]
+                ),
+                HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
+                HookMatcher(
+                    matcher="Write",
+                    hooks=[
+                        _make_named("hook_protect_writes"),
+                        _make_named("hook_protect_sensitive_files"),
+                    ],
+                ),
+                HookMatcher(
+                    matcher="Edit",
+                    hooks=[
+                        _make_named("hook_protect_writes"),
+                        _make_named("hook_protect_sensitive_files"),
+                    ],
+                ),
+                HookMatcher(
+                    hooks=[
+                        _make_named("hook_block_ssrf"),
+                        _make_named("hook_audit_pre_tool"),
+                    ]
+                ),
+            ],
+            "PostToolUse": [
+                HookMatcher(
+                    hooks=[
+                        _make_named("hook_scan_tool_response"),
+                        _make_named("hook_audit_post_tool"),
+                        _make_named("hook_track_execution"),
+                    ]
+                )
+            ],
+            "PostToolUseFailure": [
+                HookMatcher(hooks=[_make_named("hook_log_tool_failure")])
+            ],
+            "UserPromptSubmit": [
+                HookMatcher(hooks=[_make_named("hook_detect_injection")])
+            ],
+            "Stop": [HookMatcher(hooks=[_make_named("hook_session_stop")])],
+        },
+    )
     full.update(cast(dict[HookEvent, list[HookMatcher]], overrides))
     return full
 
@@ -536,82 +603,121 @@ def reset_hook_verification_cache():
     """The verifier short-circuits after the first successful call (cached).
     Tests that need to trigger the failure path must clear the cache first.
     """
-    import config
-    config._hook_registry_verified = False
+    config._hook_registry_state["verified"] = False
     yield
-    config._hook_registry_verified = False
+    config._hook_registry_state["verified"] = False
 
 
 def test_verify_hook_registry_accepts_complete_set(reset_hook_verification_cache):
     """Real registry built by ``_build_options`` must pass — covered indirectly
     by every other test in this file (they call ``build_agent_options`` which
     calls the verifier), but pin it explicitly."""
-    from config import _verify_hook_registry, build_agent_options
-    opts = build_agent_options()
+    opts = config.build_agent_options()
     assert opts.hooks is not None
-    _verify_hook_registry(opts.hooks)
+    config._verify_hook_registry(opts.hooks)
 
 
-def test_verify_hook_registry_raises_on_missing_universal_hook(reset_hook_verification_cache):
+def test_verify_hook_registry_raises_on_missing_universal_hook(
+    reset_hook_verification_cache,
+):
     """Drop ``hook_block_ssrf`` from the universal PreToolUse matcher → raise."""
-    from config import _verify_hook_registry
-
-    bad = _full_synthetic_registry(PreToolUse=[
-        HookMatcher(matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]),
-        HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
-        HookMatcher(matcher="Write", hooks=[
-            _make_named("hook_protect_writes"),
-            _make_named("hook_protect_sensitive_files"),
-        ]),
-        HookMatcher(matcher="Edit", hooks=[
-            _make_named("hook_protect_writes"),
-            _make_named("hook_protect_sensitive_files"),
-        ]),
-        # block_ssrf intentionally absent — verifier should catch.
-        HookMatcher(hooks=[_make_named("hook_audit_pre_tool")]),
-    ])
+    bad = _full_synthetic_registry(
+        PreToolUse=[
+            HookMatcher(
+                matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]
+            ),
+            HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
+            HookMatcher(
+                matcher="Write",
+                hooks=[
+                    _make_named("hook_protect_writes"),
+                    _make_named("hook_protect_sensitive_files"),
+                ],
+            ),
+            HookMatcher(
+                matcher="Edit",
+                hooks=[
+                    _make_named("hook_protect_writes"),
+                    _make_named("hook_protect_sensitive_files"),
+                ],
+            ),
+            # block_ssrf intentionally absent — verifier should catch.
+            HookMatcher(hooks=[_make_named("hook_audit_pre_tool")]),
+        ]
+    )
     with pytest.raises(RuntimeError, match="block_ssrf"):
-        _verify_hook_registry(bad)
+        config._verify_hook_registry(bad)
 
 
-def test_verify_hook_registry_raises_on_missing_per_tool_hook(reset_hook_verification_cache):
+def test_verify_hook_registry_raises_on_missing_per_tool_hook(
+    reset_hook_verification_cache,
+):
     """Drop bash policy matcher → raise (per-matcher checks fire even when universals OK)."""
-    from config import _verify_hook_registry
-
-    bad = _full_synthetic_registry(PreToolUse=[
-        HookMatcher(matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]),
-        # Bash matcher entirely missing.
-        HookMatcher(matcher="Write", hooks=[
-            _make_named("hook_protect_writes"),
-            _make_named("hook_protect_sensitive_files"),
-        ]),
-        HookMatcher(matcher="Edit", hooks=[
-            _make_named("hook_protect_writes"),
-            _make_named("hook_protect_sensitive_files"),
-        ]),
-        HookMatcher(hooks=[_make_named("hook_block_ssrf"), _make_named("hook_audit_pre_tool")]),
-    ])
+    bad = _full_synthetic_registry(
+        PreToolUse=[
+            HookMatcher(
+                matcher="Read", hooks=[_make_named("hook_protect_sensitive_files")]
+            ),
+            # Bash matcher entirely missing.
+            HookMatcher(
+                matcher="Write",
+                hooks=[
+                    _make_named("hook_protect_writes"),
+                    _make_named("hook_protect_sensitive_files"),
+                ],
+            ),
+            HookMatcher(
+                matcher="Edit",
+                hooks=[
+                    _make_named("hook_protect_writes"),
+                    _make_named("hook_protect_sensitive_files"),
+                ],
+            ),
+            HookMatcher(
+                hooks=[
+                    _make_named("hook_block_ssrf"),
+                    _make_named("hook_audit_pre_tool"),
+                ]
+            ),
+        ]
+    )
     with pytest.raises(RuntimeError, match="bash_policy"):
-        _verify_hook_registry(bad)
+        config._verify_hook_registry(bad)
 
 
-def test_verify_hook_registry_substring_match_tolerates_factory_wrapper_names(reset_hook_verification_cache):
+def test_verify_hook_registry_substring_match_tolerates_factory_wrapper_names(
+    reset_hook_verification_cache,
+):
     """Factory wrapper names like ``hook_protect_sensitive_files_for_workspace``
     must satisfy the ``protect_sensitive`` requirement — substring match, not
     exact. Otherwise every per-session registration would fail."""
-    from config import _verify_hook_registry
-
-    minimal = _full_synthetic_registry(PreToolUse=[
-        HookMatcher(matcher="Read", hooks=[_make_named("hook_protect_sensitive_files_for_workspace")]),
-        HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
-        HookMatcher(matcher="Write", hooks=[
-            _make_named("hook_protect_writes_for_workspace"),
-            _make_named("hook_protect_sensitive_files_for_workspace"),
-        ]),
-        HookMatcher(matcher="Edit", hooks=[
-            _make_named("hook_protect_writes_for_workspace"),
-            _make_named("hook_protect_sensitive_files_for_workspace"),
-        ]),
-        HookMatcher(hooks=[_make_named("hook_block_ssrf"), _make_named("hook_audit_pre_tool")]),
-    ])
-    _verify_hook_registry(minimal)  # must not raise
+    minimal = _full_synthetic_registry(
+        PreToolUse=[
+            HookMatcher(
+                matcher="Read",
+                hooks=[_make_named("hook_protect_sensitive_files_for_workspace")],
+            ),
+            HookMatcher(matcher="Bash", hooks=[_make_named("hook_bash_policy")]),
+            HookMatcher(
+                matcher="Write",
+                hooks=[
+                    _make_named("hook_protect_writes_for_workspace"),
+                    _make_named("hook_protect_sensitive_files_for_workspace"),
+                ],
+            ),
+            HookMatcher(
+                matcher="Edit",
+                hooks=[
+                    _make_named("hook_protect_writes_for_workspace"),
+                    _make_named("hook_protect_sensitive_files_for_workspace"),
+                ],
+            ),
+            HookMatcher(
+                hooks=[
+                    _make_named("hook_block_ssrf"),
+                    _make_named("hook_audit_pre_tool"),
+                ]
+            ),
+        ]
+    )
+    config._verify_hook_registry(minimal)  # must not raise

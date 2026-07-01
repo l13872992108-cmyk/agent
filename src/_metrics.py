@@ -65,6 +65,7 @@ def observe_request(entrypoint: str, outcome: str, total_ms: int) -> None:
         _REQUESTS.labels(entrypoint=entrypoint, outcome=outcome).inc()
         _LATENCY.labels(entrypoint=entrypoint).observe(total_ms / 1000.0)
     except Exception:
+        # Metrics collection must never affect request handling.
         pass
 
 
@@ -73,6 +74,7 @@ def _observe_http(method: str, path: str, status: int, dur_s: float) -> None:
         _HTTP_REQUESTS.labels(method=method, path=path, status=str(status)).inc()
         _HTTP_DURATION.labels(method=method, path=path).observe(dur_s)
     except Exception:
+        # Metrics collection must never affect request handling.
         pass
 
 
@@ -90,7 +92,8 @@ class HTTPMetricsMiddleware:
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http" or scope.get("path", "").startswith("/metrics"):
-            return await self.app(scope, receive, send)
+            await self.app(scope, receive, send)
+            return
         start = time.monotonic()
         status = {"code": 500}
 

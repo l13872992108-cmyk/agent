@@ -59,6 +59,7 @@ def _is_path_safe(path: Path) -> bool:
         resolved.relative_to(_results_dir().resolve())
         return True
     except ValueError:
+        # Outside RESULTS_DIR: continue into sensitive-prefix denylist below.
         pass
     return not any(str(resolved).startswith(p) for p in BLOCKED_PATH_PREFIXES)
 
@@ -81,16 +82,23 @@ def _hash_file(path: Path) -> tuple[str, int]:
     memory. Used at registration time so consumers (e.g. the datavibe
     capture loop) can compare ``content_hash`` against their own copy
     and skip re-downloading when nothing changed.
+
+    Raises:
+        OSError: Re-raised with file path context when reading fails.
     """
     h = hashlib.sha256()
     size = 0
-    with open(path, "rb") as fh:
-        while True:
-            chunk = fh.read(64 * 1024)
-            if not chunk:
-                break
-            h.update(chunk)
-            size += len(chunk)
+    try:
+        with open(path, "rb") as fh:
+            while True:
+                chunk = fh.read(64 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+                size += len(chunk)
+    except OSError as exc:
+        detail = exc.strerror or str(exc)
+        raise OSError(f"Failed to hash file '{path}': {detail}") from exc
     return h.hexdigest(), size
 
 
@@ -238,12 +246,12 @@ def register_file_resource(
     try:
         content_hash, byte_size = _hash_file(dest_path)
     except OSError as exc:
-        logger.warning(
-            "[resource-hash-fail] path=%s err=%s — registering without hash",
+        logger.exception(
+            "[resource-hash-fail] path=%s err=%s — aborting registration",
             dest_path,
             exc,
         )
-        content_hash, byte_size = None, 0
+        raise OSError(f"Failed to hash copied resource: {dest_path}") from exc
 
     rid = _make_resource_id(session_id, filename)
     mime = media_type_override or media_type(filename)
@@ -547,5 +555,18 @@ def migrate_legacy_registry() -> None:
     logger.info("[migrate] imported %d resources from legacy registry", imported)
 
 
-# Variables retained for tests that monkeypatch internal state.
-_resources: dict = {}  # legacy compatibility — no longer used at runtime
+# Test-compatibility shim: storage tests monkeypatch this symbol directly.
+# Runtime code intentionally ignores it; remove only after tests migrate to
+# supported storage APIs.
+_resources: dict = {}
+
+__all__ = [
+    "ResourceEntry",
+    "_resources",
+    "get_resource_entry",
+    "get_resource_path",
+    "list_session_resources",
+    "migrate_legacy_registry",
+    "register_file_resource",
+    "save_result",
+]

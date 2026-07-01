@@ -63,12 +63,14 @@ _audit = get_audit_logger()
 # without cycling back through ``guard.py``. The wrappers are re-exported
 # here so existing internal ``@_safe_blocking(...)`` / ``@_safe_observation(...)``
 # call sites continue to work unchanged.
-from ._hook_wrappers import (  # noqa: F401,E402
+from ._hook_wrappers import (  # noqa: E402
     HookFn,
     _deny,
     _safe_blocking,
     _safe_observation,
 )
+
+__all__ = ["HookFn", "_deny", "_safe_blocking", "_safe_observation"]
 
 # ---------------------------------------------------------------------------
 # Errors

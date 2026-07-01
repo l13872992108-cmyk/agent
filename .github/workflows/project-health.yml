@@ -17,6 +17,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -34,6 +36,36 @@ jobs:
 
       - name: Format check (ruff)
         run: uv run ruff format --check src packages
+
+      - name: Doc style check (changed markdown lines)
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]]; then
+            echo "doc style: no stable base; skipping changed-line check"
+          else
+            uv run python scripts/check_doc_style.py --changed-from "$BASE"
+          fi
+
+      - name: Static quality check (changed Python files)
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]]; then
+            echo "static quality: no stable base; skipping changed-file check"
+          else
+            uv run python scripts/check_static_quality.py --changed-from "$BASE"
+          fi
 
       - name: Dependency vulnerability scan (pip-audit)
         run: uv run pip-audit

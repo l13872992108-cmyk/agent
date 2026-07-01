@@ -78,6 +78,7 @@ def _snapshot(
 # session → skill map
 # ---------------------------------------------------------------------------
 
+
 def test_skill_for_unbound_returns_unknown():
     assert _load_metrics.skill_for("nope") == _load_metrics.UNKNOWN_SKILL
 
@@ -97,6 +98,7 @@ def test_bind_empty_skill_falls_back_to_unknown():
 # ---------------------------------------------------------------------------
 # concurrency gauges + peak
 # ---------------------------------------------------------------------------
+
 
 def test_kb_gauge_enter_exit_balances():
     _load_metrics.enter_kb("a")
@@ -139,6 +141,7 @@ def test_http_and_cli_peak_observed():
 # ---------------------------------------------------------------------------
 # window counters + reset
 # ---------------------------------------------------------------------------
+
 
 def test_rejections_and_throughput_counted_then_reset():
     _load_metrics.note_rej429()
@@ -183,19 +186,24 @@ def test_kb_done_counted_on_exit():
 # scopes pair enter/exit even on exception
 # ---------------------------------------------------------------------------
 
+
 def test_kb_scope_decrements_on_exception():
-    with pytest.raises(RuntimeError), _load_metrics.kb_scope("a"):
+    def _raise_boom() -> None:
         raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError), _load_metrics.kb_scope("a"):
+        _raise_boom()
     log = _CapturingLogger()
     _snapshot(log)
     line = log._grep("[load-snapshot] ")[0]
-    assert "kb=0" in line          # gauge released
-    assert "kb_done=1" in line     # still counted as a completion
+    assert "kb=0" in line  # gauge released
+    assert "kb_done=1" in line  # still counted as a completion
 
 
 # ---------------------------------------------------------------------------
 # per-skill breakdown
 # ---------------------------------------------------------------------------
+
 
 def test_per_skill_lines_attribute_sessions():
     _load_metrics.bind_session("s1", "datavibe")

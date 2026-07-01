@@ -363,6 +363,7 @@ async def _try_pooled_turn(
             try:
                 await cached.disconnect()
             except Exception:
+                # Cached client teardown is best-effort after an SDK failure.
                 pass
             return None
         pool.touch(session_id)
@@ -460,6 +461,7 @@ async def _run_turn(
             try:
                 await client.disconnect()
             except Exception:
+                # Cold-path teardown is best-effort while propagating failure.
                 pass
             raise
 
@@ -471,6 +473,7 @@ async def _run_turn(
             try:
                 await client.disconnect()
             except Exception:
+                # Ephemeral client teardown is best-effort after success.
                 pass
         return result
     finally:

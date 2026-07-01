@@ -30,7 +30,7 @@ class Confirmator(ABC):
     @abstractmethod
     def confirm(self, message: str) -> bool:
         """Return True if the user confirms the destructive action."""
-        ...
+        raise NotImplementedError
 
 
 class LambdaConfirmator(Confirmator):
@@ -132,7 +132,8 @@ def regenerate_all(
     clean: bool = False,
     dry_run: bool = False,
     project: str | None = None,
-    confirmator: Confirmator | None = None,
+    *,
+    confirmator: Confirmator,
 ) -> None:
     """重新生成 projects/ 目录。
 
@@ -142,9 +143,6 @@ def regenerate_all(
         project: 只生成指定项目
         confirmator: Confirmation handler. Must be provided; use LambdaConfirmator(True) for non-interactive use.
     """
-    if confirmator is None:
-        raise ValueError("confirmator is required; use LambdaConfirmator(True)")
-
     project_meta = get_project_meta_root()
     metadata_file = project_meta / "metadata.toml"
     projects_root = get_projects_root()

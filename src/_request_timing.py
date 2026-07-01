@@ -148,6 +148,7 @@ def finalize(logger: Any) -> None:
             rt.total_ms(),
         )
     except Exception:
+        # Metrics are observational; request finalization must remain fail-soft.
         pass
     _current.set(None)
 

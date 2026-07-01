@@ -5,11 +5,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+import _load_metrics
 from api import sessions as sessions_mod
 
 # ---------------------------------------------------------------------------
 # Metadata API
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_upsert_creates_then_merges():
@@ -30,9 +32,11 @@ async def test_upsert_creates_then_merges():
 @pytest.mark.asyncio
 async def test_update_only_when_session_exists():
     sid = sessions_mod.new_session_id()
-    assert await sessions_mod.update(sid, {"skill_name": "ghost"}) is False
+    updated = await sessions_mod.update(sid, {"skill_name": "ghost"})
+    assert updated is False
     await sessions_mod.upsert(sid, {"skill_name": "demo"})
-    assert await sessions_mod.update(sid, {"status": "completed"}) is True
+    updated = await sessions_mod.update(sid, {"status": "completed"})
+    assert updated is True
 
 
 @pytest.mark.asyncio
@@ -42,11 +46,13 @@ async def test_close_removes_state():
     await sessions_mod.bind_sdk_session(sid, "sdk-xyz")
     assert sessions_mod.get_sdk_session(sid) == "sdk-xyz"
 
-    assert await sessions_mod.close(sid) is True
+    closed = await sessions_mod.close(sid)
+    assert closed is True
     assert sessions_mod.get(sid) is None
     assert sessions_mod.get_sdk_session(sid) is None
     # Closing a missing session returns False.
-    assert await sessions_mod.close(sid) is False
+    closed = await sessions_mod.close(sid)
+    assert closed is False
 
 
 def test_new_session_id_is_8_hex():
@@ -71,7 +77,9 @@ async def test_list_all_orders_by_last_active_desc():
     older = sessions_mod.new_session_id()
     newer = sessions_mod.new_session_id()
     base = datetime.now(UTC)
-    await sessions_mod.upsert(older, {"skill_name": "old", "last_active_at": base - timedelta(minutes=5)})
+    await sessions_mod.upsert(
+        older, {"skill_name": "old", "last_active_at": base - timedelta(minutes=5)}
+    )
     await sessions_mod.upsert(newer, {"skill_name": "new", "last_active_at": base})
 
     listed = sessions_mod.list_all()
@@ -81,6 +89,7 @@ async def test_list_all_orders_by_last_active_desc():
 # ---------------------------------------------------------------------------
 # Async status registry (in-memory by design)
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_set_turn_status_round_trip():
@@ -96,12 +105,16 @@ async def test_set_turn_status_round_trip():
 async def test_set_turn_status_records_result_and_error():
     sid = sessions_mod.new_session_id()
     await sessions_mod.set_turn_status(
-        sid, sessions_mod.TurnStatus.DONE, result={"ok": True},
+        sid,
+        sessions_mod.TurnStatus.DONE,
+        result={"ok": True},
     )
     assert sessions_mod.get_turn_status(sid)["result"] == {"ok": True}  # type: ignore[index]
 
     await sessions_mod.set_turn_status(
-        sid, sessions_mod.TurnStatus.ERROR, error="boom",
+        sid,
+        sessions_mod.TurnStatus.ERROR,
+        error="boom",
     )
     assert sessions_mod.get_turn_status(sid)["error"] == "boom"  # type: ignore[index]
 
@@ -115,22 +128,26 @@ async def test_cancel_marks_status_and_returns_true():
 
     task = asyncio.create_task(_idle())
     await sessions_mod.register_task(sid, task)
-    assert await sessions_mod.cancel(sid) is True
+    cancelled = await sessions_mod.cancel(sid)
+    assert cancelled is True
     snapshot = sessions_mod.get_turn_status(sid)
     assert snapshot is not None
     assert snapshot["status"] == "cancelled"
+    await asyncio.sleep(0)
     with pytest.raises(asyncio.CancelledError):
-        await task
+        task.result()
 
 
 @pytest.mark.asyncio
 async def test_cancel_returns_false_for_unknown_session():
-    assert await sessions_mod.cancel("missing-id") is False
+    cancelled = await sessions_mod.cancel("missing-id")
+    assert cancelled is False
 
 
 # ---------------------------------------------------------------------------
 # TTL cleanup
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_cleanup_evicts_old_completed_sessions(monkeypatch):
@@ -138,12 +155,15 @@ async def test_cleanup_evicts_old_completed_sessions(monkeypatch):
 
     sid = sessions_mod.new_session_id()
     old = datetime.now(UTC) - timedelta(hours=2)
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "status": "completed",
-        "last_active_at": old,
-        "created_at": old,
-    })
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "status": "completed",
+            "last_active_at": old,
+            "created_at": old,
+        },
+    )
 
     evicted = await sessions_mod.cleanup_expired()
     assert evicted == 1
@@ -156,12 +176,16 @@ async def test_cleanup_keeps_active_sessions(monkeypatch):
 
     sid = sessions_mod.new_session_id()
     old = datetime.now(UTC) - timedelta(hours=2)
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "status": "active",
-        "last_active_at": old,
-    })
-    assert await sessions_mod.cleanup_expired() == 0
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "status": "active",
+            "last_active_at": old,
+        },
+    )
+    cleaned = await sessions_mod.cleanup_expired()
+    assert cleaned == 0
     assert sessions_mod.get(sid) is not None
 
 
@@ -176,12 +200,15 @@ async def test_cleanup_evicts_in_memory_turn_status_in_lockstep_with_sqlite(
 
     sid = sessions_mod.new_session_id()
     old = datetime.now(UTC) - timedelta(hours=2)
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "status": "completed",
-        "last_active_at": old,
-        "created_at": old,
-    })
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "status": "completed",
+            "last_active_at": old,
+            "created_at": old,
+        },
+    )
     # Seed an in-memory async-status entry as if a finished async turn left
     # its full result dict sitting in RAM.
     sessions_mod._turn_status[sid] = {
@@ -191,7 +218,8 @@ async def test_cleanup_evicts_in_memory_turn_status_in_lockstep_with_sqlite(
         "updated_at": datetime.now(UTC).isoformat(),
     }
 
-    assert await sessions_mod.cleanup_expired() == 1
+    cleaned = await sessions_mod.cleanup_expired()
+    assert cleaned == 1
     assert sessions_mod.get(sid) is None
     assert sid not in sessions_mod._turn_status
 
@@ -207,11 +235,14 @@ async def test_cleanup_drops_stale_turn_status_even_when_session_active(
 
     sid = sessions_mod.new_session_id()
     # Active session row (no TTL trigger).
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "status": "active",
-        "last_active_at": datetime.now(UTC),
-    })
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "status": "active",
+            "last_active_at": datetime.now(UTC),
+        },
+    )
     # Stale in-memory async result (updated_at 2h ago).
     stale_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
     sessions_mod._turn_status[sid] = {
@@ -233,11 +264,14 @@ async def test_cleanup_keeps_fresh_turn_status(monkeypatch):
     monkeypatch.setattr(sessions_mod, "ASYNC_RESULT_TTL_HOURS", 1)
 
     sid = sessions_mod.new_session_id()
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "status": "active",
-        "last_active_at": datetime.now(UTC),
-    })
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "status": "active",
+            "last_active_at": datetime.now(UTC),
+        },
+    )
     sessions_mod._turn_status[sid] = {
         "status": sessions_mod.TurnStatus.DONE.value,
         "result": {"message": "fresh"},
@@ -265,11 +299,14 @@ async def test_cleanup_keeps_running_turn_status_even_when_timestamp_stale(
     monkeypatch.setattr(sessions_mod, "ASYNC_RESULT_TTL_HOURS", 1)
 
     sid = sessions_mod.new_session_id()
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "status": "active",
-        "last_active_at": datetime.now(UTC),
-    })
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "status": "active",
+            "last_active_at": datetime.now(UTC),
+        },
+    )
     # RUNNING + 2h-old timestamp — a long-running turn pattern.
     stale_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
     sessions_mod._turn_status[sid] = {
@@ -293,20 +330,25 @@ async def test_cleanup_drops_tasks_alongside_turn_status_for_evicted_sessions(
 
     sid = sessions_mod.new_session_id()
     old = datetime.now(UTC) - timedelta(hours=2)
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "status": "completed",
-        "last_active_at": old,
-        "created_at": old,
-    })
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "status": "completed",
+            "last_active_at": old,
+            "created_at": old,
+        },
+    )
 
     # A completed task that nobody close()'d. ``asyncio.create_task`` needs
     # a coroutine; an already-finished one works fine for testing dict
     # cleanup since we only care about the pop, not the task's state.
     async def _done():
         return None
+
     task = asyncio.create_task(_done())
-    await task  # ensure done() before the sweep
+    task_result = await task  # ensure done() before the sweep
+    assert task_result is None
     sessions_mod._tasks[sid] = task
     sessions_mod._turn_status[sid] = {
         "status": sessions_mod.TurnStatus.DONE.value,
@@ -315,7 +357,8 @@ async def test_cleanup_drops_tasks_alongside_turn_status_for_evicted_sessions(
         "updated_at": datetime.now(UTC).isoformat(),
     }
 
-    assert await sessions_mod.cleanup_expired() == 1
+    cleaned = await sessions_mod.cleanup_expired()
+    assert cleaned == 1
     assert sid not in sessions_mod._turn_status
     assert sid not in sessions_mod._tasks
 
@@ -327,15 +370,21 @@ async def test_cleanup_drops_tasks_alongside_stale_turn_status(monkeypatch):
     monkeypatch.setattr(sessions_mod, "ASYNC_RESULT_TTL_HOURS", 1)
 
     sid = sessions_mod.new_session_id()
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "status": "active",
-        "last_active_at": datetime.now(UTC),
-    })
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "status": "active",
+            "last_active_at": datetime.now(UTC),
+        },
+    )
+
     async def _done():
         return None
+
     task = asyncio.create_task(_done())
-    await task
+    task_result = await task
+    assert task_result is None
     sessions_mod._tasks[sid] = task
 
     stale_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
@@ -349,14 +398,6 @@ async def test_cleanup_drops_tasks_alongside_stale_turn_status(monkeypatch):
     await sessions_mod.cleanup_expired()
     assert sid not in sessions_mod._turn_status
     assert sid not in sessions_mod._tasks
-
-
-# ---------------------------------------------------------------------------
-# _load_metrics._session_skill cleanup — paired with the existing
-# _turn_status / _tasks lifecycle (see sessions.close / cleanup_expired).
-# ---------------------------------------------------------------------------
-
-import _load_metrics
 
 
 @pytest.fixture
@@ -381,13 +422,15 @@ async def test_close_unbinds_session_skill(reset_session_skill):
     _load_metrics.bind_session(sid, "demo")
     assert sid in _load_metrics._session_skill
 
-    assert await sessions_mod.close(sid) is True
+    closed = await sessions_mod.close(sid)
+    assert closed is True
     assert sid not in _load_metrics._session_skill
 
 
 @pytest.mark.asyncio
 async def test_cleanup_unbinds_session_skill_for_evicted_sessions(
-    monkeypatch, reset_session_skill,
+    monkeypatch,
+    reset_session_skill,
 ):
     """SQLite TTL eviction path must unbind ``_session_skill`` alongside
     the existing ``_turn_status`` / ``_tasks`` pop."""
@@ -395,21 +438,26 @@ async def test_cleanup_unbinds_session_skill_for_evicted_sessions(
 
     sid = sessions_mod.new_session_id()
     old = datetime.now(UTC) - timedelta(hours=2)
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "status": "completed",
-        "last_active_at": old,
-        "created_at": old,
-    })
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "status": "completed",
+            "last_active_at": old,
+            "created_at": old,
+        },
+    )
     _load_metrics.bind_session(sid, "demo")
 
-    assert await sessions_mod.cleanup_expired() == 1
+    cleaned = await sessions_mod.cleanup_expired()
+    assert cleaned == 1
     assert sid not in _load_metrics._session_skill
 
 
 @pytest.mark.asyncio
 async def test_cleanup_unbinds_session_skill_for_stale_async_entries(
-    monkeypatch, reset_session_skill,
+    monkeypatch,
+    reset_session_skill,
 ):
     """Stale-async sweep path must also unbind ``_session_skill`` — the
     session row may still be live, but the binding ages out with the
@@ -417,11 +465,14 @@ async def test_cleanup_unbinds_session_skill_for_stale_async_entries(
     monkeypatch.setattr(sessions_mod, "ASYNC_RESULT_TTL_HOURS", 1)
 
     sid = sessions_mod.new_session_id()
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "status": "active",
-        "last_active_at": datetime.now(UTC),
-    })
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "status": "active",
+            "last_active_at": datetime.now(UTC),
+        },
+    )
     _load_metrics.bind_session(sid, "demo")
     stale_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
     sessions_mod._turn_status[sid] = {
@@ -439,21 +490,26 @@ async def test_cleanup_unbinds_session_skill_for_stale_async_entries(
 # Persistence — survives module reload (simulates uvicorn restart)
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_metadata_persists_across_simulated_restart(monkeypatch, tmp_path):
     """TD-008 regression: re-init against the same DB file, metadata must reload."""
     db_path = tmp_path / "persist.db"
     from api import _db
+
     monkeypatch.setattr(_db, "DB_FILE", db_path)
     sessions_mod.init()
 
     sid = sessions_mod.new_session_id()
-    await sessions_mod.upsert(sid, {
-        "skill_name": "demo",
-        "project_name": "datavibe",
-        "model": "claude-sonnet-4-6",
-        "workspace_dir": "/tmp/ws",
-    })
+    await sessions_mod.upsert(
+        sid,
+        {
+            "skill_name": "demo",
+            "project_name": "datavibe",
+            "model": "claude-sonnet-4-6",
+            "workspace_dir": "/tmp/ws",
+        },
+    )
     await sessions_mod.bind_sdk_session(sid, "sdk-restart-test")
 
     # Simulate restart: re-init the DB module against the same file. (No
@@ -473,12 +529,13 @@ async def test_metadata_persists_across_simulated_restart(monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_legacy_async_columns_renamed_to_turn_preserving_data(monkeypatch, tmp_path):
+async def test_legacy_async_columns_renamed_to_turn_preserving_data(
+    monkeypatch, tmp_path
+):
     """不丢数据 regression (2026-06-04 axis-2 正名): an old DB carrying
     ``async_status`` / ``async_error`` / ``async_resume_attempts`` is renamed
     in place to ``turn_*`` on init, with row data preserved."""
     import sqlite3
-    from datetime import datetime
 
     from api import _db
 
@@ -534,9 +591,12 @@ async def test_legacy_session_map_migrated_to_sqlite(monkeypatch, tmp_path):
 
     monkeypatch.setattr(results_mod, "RESULTS_DIR", tmp_path)
     legacy = tmp_path / "_session_map.json"
-    legacy.write_text(json.dumps({"abcd1234": "sdk-legacy-1", "ef567890": "sdk-legacy-2"}))
+    legacy.write_text(
+        json.dumps({"abcd1234": "sdk-legacy-1", "ef567890": "sdk-legacy-2"})
+    )
 
     from api import _db
+
     monkeypatch.setattr(_db, "DB_FILE", tmp_path / "_sessions.db")
     sessions_mod.init()
 
@@ -564,8 +624,10 @@ async def test_bind_sdk_session_creates_row_when_absent():
 # (each test uses an isolated DB file — reconcile is a global UPDATE)
 # ---------------------------------------------------------------------------
 
+
 def _isolate_db(monkeypatch, tmp_path):
     from api import _db
+
     monkeypatch.setattr(_db, "DB_FILE", tmp_path / "async.db")
     sessions_mod.init()
 
@@ -574,7 +636,9 @@ def _isolate_db(monkeypatch, tmp_path):
 async def test_turn_status_persists_across_restart(monkeypatch, tmp_path):
     _isolate_db(monkeypatch, tmp_path)
     sid = sessions_mod.new_session_id()
-    await sessions_mod.upsert(sid, {"skill_name": "pptx-generator", "project_name": "pptx"})
+    await sessions_mod.upsert(
+        sid, {"skill_name": "pptx-generator", "project_name": "pptx"}
+    )
     await sessions_mod.set_turn_status(sid, sessions_mod.TurnStatus.DONE)
 
     # Simulate restart: in-memory snapshot gone.
@@ -609,7 +673,9 @@ async def test_in_memory_full_result_wins_over_sqlite(monkeypatch, tmp_path):
     sid = sessions_mod.new_session_id()
     await sessions_mod.upsert(sid, {"skill_name": "x", "project_name": "pptx"})
     await sessions_mod.set_turn_status(
-        sid, sessions_mod.TurnStatus.DONE, result={"resources": [1, 2]},
+        sid,
+        sessions_mod.TurnStatus.DONE,
+        result={"resources": [1, 2]},
     )
     # Live entry carries the full result dict (not just the persisted subset).
     st = sessions_mod.get_turn_status(sid)
@@ -664,12 +730,15 @@ async def test_reconcile_orphaned_with_sdk_session_is_resumable(monkeypatch, tmp
 
 
 @pytest.mark.asyncio
-async def test_reconcile_max_total_caps_resume_and_errors_overflow(monkeypatch, tmp_path):
+async def test_reconcile_max_total_caps_resume_and_errors_overflow(
+    monkeypatch, tmp_path
+):
     """A per-boot ceiling keeps the most-recently-active N resumable and
     terminally-errors the overflow (most-stale first) so a poll resolves."""
     _isolate_db(monkeypatch, tmp_path)
     # Three resumable orphans, made distinguishable by last_active_at order.
     sids = []
+    base = datetime.now(UTC)
     for i in range(3):
         sid = sessions_mod.new_session_id()
         await sessions_mod.upsert(
@@ -678,7 +747,7 @@ async def test_reconcile_max_total_caps_resume_and_errors_overflow(monkeypatch, 
                 "skill_name": "x",
                 "project_name": "pptx",
                 # Ascending last_active_at: sids[0] is oldest, sids[2] newest.
-                "last_active_at": f"2026-06-04T00:0{i}:00+00:00",
+                "last_active_at": base - timedelta(minutes=(2 - i)),
             },
         )
         await sessions_mod.bind_sdk_session(sid, f"sdk-{i}")
@@ -704,6 +773,7 @@ async def test_reconcile_max_total_caps_resume_and_errors_overflow(monkeypatch, 
 # Turn result persistence: last_message + monotonic turn_seq (idempotency)
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_record_turn_result_persists_message_and_bumps_seq(monkeypatch, tmp_path):
     """Each completed turn persists its message + increments turn_seq, and
@@ -727,6 +797,7 @@ async def test_record_turn_result_persists_message_and_bumps_seq(monkeypatch, tm
 # ---------------------------------------------------------------------------
 # Phase 2: graceful-shutdown drain → interrupted_resumable
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_mark_inflight_interrupted_resumable_flips_running(monkeypatch, tmp_path):
@@ -768,7 +839,9 @@ async def test_shutdown_guard_suppresses_terminal_overwrite(monkeypatch, tmp_pat
     sessions_mod.begin_shutdown()
     try:
         # A racing task tears down with an exception → ERROR write suppressed.
-        await sessions_mod.set_turn_status(sid, sessions_mod.TurnStatus.ERROR, error="boom")
+        await sessions_mod.set_turn_status(
+            sid, sessions_mod.TurnStatus.ERROR, error="boom"
+        )
         # A turn that genuinely finished mid-drain → DONE still allowed through.
         await sessions_mod.set_turn_status(done, sessions_mod.TurnStatus.DONE)
     finally:
@@ -786,7 +859,9 @@ async def test_reconcile_resumes_interrupted_resumable(monkeypatch, tmp_path):
     _isolate_db(monkeypatch, tmp_path)
     resumable_sid = sessions_mod.new_session_id()
     orphan_sid = sessions_mod.new_session_id()
-    await sessions_mod.upsert(resumable_sid, {"skill_name": "x", "project_name": "pptx"})
+    await sessions_mod.upsert(
+        resumable_sid, {"skill_name": "x", "project_name": "pptx"}
+    )
     await sessions_mod.bind_sdk_session(resumable_sid, "sdk-xyz")
     await sessions_mod.upsert(orphan_sid, {"skill_name": "x", "project_name": "pptx"})
     for s in (resumable_sid, orphan_sid):

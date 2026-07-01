@@ -5,7 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-_SRC = Path(__file__).resolve().parent.parent.parent / "src"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_SRC = _REPO_ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
@@ -27,12 +28,11 @@ os.environ["API_AUTH_TOKEN"] = ""
 # ---------------------------------------------------------------------------
 # Fake project directories — required by config.resolve_project_cwd()
 # ---------------------------------------------------------------------------
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _PROJECTS_DIR = _REPO_ROOT / "projects"
 
 
 def _ensure_test_projects() -> None:
-    for name in ("radar", "datavibe"):
+    for name in ("radar", "datavibe", "pptx"):
         d = _PROJECTS_DIR / name
         d.mkdir(parents=True, exist_ok=True)
 
@@ -47,19 +47,16 @@ _ensure_test_projects()
 _original_run = subprocess.run
 
 
-class _FakeCompleted:
-    returncode = 0
-    args: list = []
-
-
 def _fake_run(*args, **kwargs):
     cmd = args[0] if args else kwargs.get("args", [])
     if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "cp":
-        return _FakeCompleted()
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=0,
+            stdout=None,
+            stderr=None,
+        )
     return _original_run(*args, **kwargs)
-
-
-subprocess.run = _fake_run
 
 
 # ---------------------------------------------------------------------------
@@ -68,6 +65,12 @@ subprocess.run = _fake_run
 
 import pytest
 from fastapi.testclient import TestClient
+
+
+@pytest.fixture(autouse=True)
+def _stub_subprocess_cp(monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
 
 from api import sessions as sessions_mod
 from api.main import app
@@ -119,6 +122,7 @@ def make_stub_provision_workspace(base_dir, skill_name: str = "demo"):
 def _isolate_session_state(tmp_path, monkeypatch):
     """Per-test SQLite DB + clean in-memory async-task state + inflight registry."""
     from api import _db, inflight
+
     db_path = tmp_path / "_sessions.db"
     monkeypatch.setattr(_db, "DB_FILE", db_path)
     sessions_mod.init()

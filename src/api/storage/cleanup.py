@@ -69,6 +69,7 @@ def touch_session(session_id: str) -> None:
     try:
         os.utime(RESULTS_DIR / session_id)
     except OSError:
+        # Missing or concurrently removed result dirs are re-created on demand.
         pass
 
 

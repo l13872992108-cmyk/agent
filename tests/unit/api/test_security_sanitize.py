@@ -30,8 +30,7 @@ def test_sanitize_handles_empty_string():
 
 def test_sanitize_strips_multiple_paths():
     text = (
-        f"first {PROJECT_ROOT}/results/a/x.md "
-        f"second {PROJECT_ROOT}/results/b/y.md done"
+        f"first {PROJECT_ROOT}/results/a/x.md second {PROJECT_ROOT}/results/b/y.md done"
     )
     out = sanitize_text(text)
     assert out.count("[结果文件]") == 2
@@ -102,30 +101,44 @@ def test_sanitize_idempotent():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text,leak", [
-    ("see src/api/csip.py for context", "src/api/csip.py"),
-    ("the audit lives in docs/92.security.md too", "docs/92.security.md"),
-    ("config at tests/api/test_x.py was added", "tests/api/test_x.py"),
-    ("script scripts/deploy.sh runs nightly", "scripts/deploy.sh"),
-    ("look at project_sources/skills/datavibe/SKILL.md", "project_sources/skills/datavibe/SKILL.md"),
-    ("backend logic in datavibe-backend/src/api/runner.py here",
-     "datavibe-backend/src/api/runner.py"),
-    ("frontend in datavibe-frontend/src/components/Foo.tsx", "datavibe-frontend/src/components/Foo.tsx"),
-])
+@pytest.mark.parametrize(
+    "text,leak",
+    [
+        ("see src/api/csip.py for context", "src/api/csip.py"),
+        ("the audit lives in docs/92.security.md too", "docs/92.security.md"),
+        ("config at tests/api/test_x.py was added", "tests/api/test_x.py"),
+        ("script scripts/deploy.sh runs nightly", "scripts/deploy.sh"),
+        (
+            "look at project_sources/skills/datavibe/SKILL.md",
+            "project_sources/skills/datavibe/SKILL.md",
+        ),
+        (
+            "backend logic in datavibe-backend/src/api/runner.py here",
+            "datavibe-backend/src/api/runner.py",
+        ),
+        (
+            "frontend in datavibe-frontend/src/components/Foo.tsx",
+            "datavibe-frontend/src/components/Foo.tsx",
+        ),
+    ],
+)
 def test_sanitize_redacts_internal_relative_paths(text, leak):
     out = sanitize_text(text)
     assert leak not in out
     assert "[结果文件]" in out
 
 
-@pytest.mark.parametrize("text,leak", [
-    # CJK flush against both ends — the dominant leak shape on a Chinese-
-    # replying platform. Regression for the ``\w`` lookbehind / trailing
-    # ``\b`` CJK blind spot (same Unicode-aware lesson as _MCP_TOOL_NAME_RE).
-    ("详见src/api/app.py的实现", "src/api/app.py"),
-    ("参考docs/92.security.md就够了", "docs/92.security.md"),
-    ("代码在src/security/sanitize.py里", "src/security/sanitize.py"),
-])
+@pytest.mark.parametrize(
+    "text,leak",
+    [
+        # CJK flush against both ends — the dominant leak shape on a Chinese-
+        # replying platform. Regression for the ``\w`` lookbehind / trailing
+        # ``\b`` CJK blind spot (same Unicode-aware lesson as _MCP_TOOL_NAME_RE).
+        ("详见src/api/app.py的实现", "src/api/app.py"),
+        ("参考docs/92.security.md就够了", "docs/92.security.md"),
+        ("代码在src/security/sanitize.py里", "src/security/sanitize.py"),
+    ],
+)
 def test_sanitize_redacts_relpath_flush_against_cjk(text, leak):
     out = sanitize_text(text)
     assert leak not in out
@@ -209,14 +222,15 @@ def test_sanitize_idempotent_for_internal_relpath():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text,leak", [
-    ("the anchor is `_UNTRUSTED_DATA_ANCHOR` in config",
-     "_UNTRUSTED_DATA_ANCHOR"),
-    ("see _TOOL_DISPATCH_POLICY for batching rules", "_TOOL_DISPATCH_POLICY"),
-    ("constants: _MAX_TURNS, _RETRY_NUDGE, _MARKER_REFERENCE_HEADER",
-     "_MAX_TURNS"),
-    ("when _EXPECTED_HOOK_REGISTRY fails to validate", "_EXPECTED_HOOK_REGISTRY"),
-])
+@pytest.mark.parametrize(
+    "text,leak",
+    [
+        ("the anchor is `_UNTRUSTED_DATA_ANCHOR` in config", "_UNTRUSTED_DATA_ANCHOR"),
+        ("see _TOOL_DISPATCH_POLICY for batching rules", "_TOOL_DISPATCH_POLICY"),
+        ("constants: _MAX_TURNS, _RETRY_NUDGE, _MARKER_REFERENCE_HEADER", "_MAX_TURNS"),
+        ("when _EXPECTED_HOOK_REGISTRY fails to validate", "_EXPECTED_HOOK_REGISTRY"),
+    ],
+)
 def test_sanitize_redacts_internal_python_constants(text, leak):
     out = sanitize_text(text)
     assert leak not in out
@@ -300,17 +314,25 @@ def test_sanitize_does_not_match_url_query_keys():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text,leak", [
-    ("output: [STATE: stage=draft status=in_progress user_action=none]",
-     "stage=draft"),
-    ("Let me emit: [STATE: stage=requirement_clarification status=waiting_for_input user_action=provide_info gate=gate_summary]",
-     "requirement_clarification"),
-    ("The marker is [STATE: stage=research_outline status=completed user_action=none gate=gate_outline] now",
-     "research_outline"),
-    # No-spaces variant (model sometimes compresses)
-    ("emit [STATE:stage=x status=y user_action=z]",
-     "stage=x"),
-])
+@pytest.mark.parametrize(
+    "text,leak",
+    [
+        (
+            "output: [STATE: stage=draft status=in_progress user_action=none]",
+            "stage=draft",
+        ),
+        (
+            "Let me emit: [STATE: stage=requirement_clarification status=waiting_for_input user_action=provide_info gate=gate_summary]",
+            "requirement_clarification",
+        ),
+        (
+            "The marker is [STATE: stage=research_outline status=completed user_action=none gate=gate_outline] now",
+            "research_outline",
+        ),
+        # No-spaces variant (model sometimes compresses)
+        ("emit [STATE:stage=x status=y user_action=z]", "stage=x"),
+    ],
+)
 def test_scrub_csip_marker_redacts_full_marker(text, leak):
     out = scrub_csip_marker_for_thinking(text)
     assert leak not in out
@@ -595,31 +617,46 @@ def test_sanitize_replays_real_thinking_leak():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("key", [
-    "token",
-    "api_key", "api-key", "apikey",
-    "password", "passwd",
-    "secret",
-    "access_key", "access-key", "accesskey",
-    "auth_token", "auth-token", "authtoken",
-    "client_secret", "client-secret", "clientsecret",
-])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "token",
+        "api_key",
+        "api-key",
+        "apikey",
+        "password",
+        "passwd",
+        "secret",
+        "access_key",
+        "access-key",
+        "accesskey",
+        "auth_token",
+        "auth-token",
+        "authtoken",
+        "client_secret",
+        "client-secret",
+        "clientsecret",
+    ],
+)
 def test_sanitize_redacts_every_supported_key(key):
     out = sanitize_text(f"{key}=hunter2-value")
     assert "hunter2-value" not in out
     assert "[REDACTED]" in out
 
 
-@pytest.mark.parametrize("text", [
-    "TOKEN=abc",
-    "Token: abc",
-    "Password = abc",
-    "PASSWORD: abc",
-    "Api_Key=abc",
-    "API-KEY: abc",
-    "Bearer abc.def",
-    "BEARER abc.def",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "TOKEN=abc",
+        "Token: abc",
+        "Password = abc",
+        "PASSWORD: abc",
+        "Api_Key=abc",
+        "API-KEY: abc",
+        "Bearer abc.def",
+        "BEARER abc.def",
+    ],
+)
 def test_sanitize_is_case_insensitive(text):
     out = sanitize_text(text)
     assert "abc" not in out, text
@@ -630,19 +667,22 @@ def test_sanitize_is_case_insensitive(text):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text,leak", [
-    ("token=abc-xyz", "abc-xyz"),
-    ("token = abc-xyz", "abc-xyz"),
-    ("token: abc-xyz", "abc-xyz"),
-    ("token : abc-xyz", "abc-xyz"),
-    ('token="abc-xyz"', "abc-xyz"),
-    ("token='abc-xyz'", "abc-xyz"),
-    ("token=`abc-xyz`", "abc-xyz"),
-    ('"token": "abc-xyz"', "abc-xyz"),
-    ('"token":"abc-xyz"', "abc-xyz"),
-    ("--token=abc-xyz", "abc-xyz"),
-    ("--token abc-xyz", "abc-xyz"),  # Bearer-style; key+space+value
-])
+@pytest.mark.parametrize(
+    "text,leak",
+    [
+        ("token=abc-xyz", "abc-xyz"),
+        ("token = abc-xyz", "abc-xyz"),
+        ("token: abc-xyz", "abc-xyz"),
+        ("token : abc-xyz", "abc-xyz"),
+        ('token="abc-xyz"', "abc-xyz"),
+        ("token='abc-xyz'", "abc-xyz"),
+        ("token=`abc-xyz`", "abc-xyz"),
+        ('"token": "abc-xyz"', "abc-xyz"),
+        ('"token":"abc-xyz"', "abc-xyz"),
+        ("--token=abc-xyz", "abc-xyz"),
+        ("--token abc-xyz", "abc-xyz"),  # Bearer-style; key+space+value
+    ],
+)
 def test_sanitize_handles_separator_and_quote_variants(text, leak):
     # The "key value" form (no `:`/`=`/quote) is intentionally NOT supported —
     # too many false positives — so the last case isn't expected to redact.
@@ -696,14 +736,17 @@ def test_sanitize_secret_across_newlines():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text,ip_fragment", [
-    ("connect to http://10.0.0.1/api", "10.0.0.1"),
-    ("internal http://192.168.1.5/admin", "192.168.1.5"),
-    ("vpc http://172.16.0.1/svc", "172.16.0.1"),
-    ("loopback http://127.0.0.1/health", "127.0.0.1"),
-    # AWS instance metadata service — the canonical "must never leak" URL.
-    ("imds http://169.254.169.254/latest/meta-data/", "169.254.169.254"),
-])
+@pytest.mark.parametrize(
+    "text,ip_fragment",
+    [
+        ("connect to http://10.0.0.1/api", "10.0.0.1"),
+        ("internal http://192.168.1.5/admin", "192.168.1.5"),
+        ("vpc http://172.16.0.1/svc", "172.16.0.1"),
+        ("loopback http://127.0.0.1/health", "127.0.0.1"),
+        # AWS instance metadata service — the canonical "must never leak" URL.
+        ("imds http://169.254.169.254/latest/meta-data/", "169.254.169.254"),
+    ],
+)
 def test_sanitize_redacts_private_and_imds_ip_urls(text, ip_fragment):
     out = sanitize_text(text)
     assert ip_fragment not in out
@@ -750,14 +793,20 @@ def test_sanitize_url_with_trailing_punctuation():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text,leak", [
-    ("YS 知识库查询结果（mcp__knowledge_qa__ask，2026-05-12）",
-     "mcp__knowledge_qa__ask"),
-    ("called mcp__online__search and got results.",
-     "mcp__online__search"),
-    ("mcp__knowledge_qa__list_databases returned 3 entries",
-     "mcp__knowledge_qa__list_databases"),
-])
+@pytest.mark.parametrize(
+    "text,leak",
+    [
+        (
+            "YS 知识库查询结果（mcp__knowledge_qa__ask，2026-05-12）",
+            "mcp__knowledge_qa__ask",
+        ),
+        ("called mcp__online__search and got results.", "mcp__online__search"),
+        (
+            "mcp__knowledge_qa__list_databases returned 3 entries",
+            "mcp__knowledge_qa__list_databases",
+        ),
+    ],
+)
 def test_sanitize_redacts_mcp_tool_literal(text, leak):
     """Raw MCP tool names must never reach user-visible output. SDK exposes
     MCP tools as ``mcp__<server>__<tool>``; the model occasionally cites
@@ -788,8 +837,7 @@ def test_sanitize_mcp_tool_logs_audit_hit(caplog):
     audit_messages = [r.getMessage() for r in caplog.records if r.name == "audit"]
     assert audit_messages, "expected at least one audit warning"
     assert any(
-        "OUTPUT_PATTERN_HIT" in m and "mcp_tool_name_leak" in m
-        for m in audit_messages
+        "OUTPUT_PATTERN_HIT" in m and "mcp_tool_name_leak" in m for m in audit_messages
     )
     # Raw surrounding text must not be embedded in the audit log.
     for msg in audit_messages:
@@ -804,20 +852,23 @@ def test_sanitize_mcp_tool_partial_left_alone():
     assert sanitize_text(text) == text
 
 
-@pytest.mark.parametrize("text,leak", [
-    # No space between CJK prose and the tool literal — the common shape
-    # once the platform forces Chinese output. Python ``re`` treats CJK as
-    # word chars, so a ``\b`` anchor finds no boundary and the pre-fix regex
-    # skipped the match entirely (2026-05-26 thinking-pane leak of
-    # ``mcp__amap__commute_reachability``).
-    ("调用mcp__amap__commute_reachability工具计算通勤",
-     "mcp__amap__commute_reachability"),
-    ("通过mcp__knowledge_qa__ask查询知识库",
-     "mcp__knowledge_qa__ask"),
-    # CJK only on the leading side.
-    ("工具mcp__online__search返回结果",
-     "mcp__online__search"),
-])
+@pytest.mark.parametrize(
+    "text,leak",
+    [
+        # No space between CJK prose and the tool literal — the common shape
+        # once the platform forces Chinese output. Python ``re`` treats CJK as
+        # word chars, so a ``\b`` anchor finds no boundary and the pre-fix regex
+        # skipped the match entirely (2026-05-26 thinking-pane leak of
+        # ``mcp__amap__commute_reachability``).
+        (
+            "调用mcp__amap__commute_reachability工具计算通勤",
+            "mcp__amap__commute_reachability",
+        ),
+        ("通过mcp__knowledge_qa__ask查询知识库", "mcp__knowledge_qa__ask"),
+        # CJK only on the leading side.
+        ("工具mcp__online__search返回结果", "mcp__online__search"),
+    ],
+)
 def test_sanitize_redacts_mcp_tool_adjacent_to_cjk(text, leak):
     """MCP tool literals flush against CJK characters (no whitespace) must
     still be redacted. Python's Unicode-aware ``\\b`` treats CJK as word
@@ -827,21 +878,24 @@ def test_sanitize_redacts_mcp_tool_adjacent_to_cjk(text, leak):
     assert "[内部工具]" in out
 
 
-@pytest.mark.parametrize("text,leak", [
-    # Vanilla escaped form — model writes ``\_`` instead of ``_`` to
-    # stop markdown from italicizing the inner ``__server__``.
-    (r"调用 mcp\_\_knowledge\_qa\_\_ask 工具查询",
-     r"mcp\_\_knowledge\_qa\_\_ask"),
-    # Mixed escape: escape some underscores but not others; the model
-    # is inconsistent in the wild and the redactor should still bite.
-    (r"see mcp\_\_online__search docs",
-     r"mcp\_\_online__search"),
-    # Triple-paragraph header in a markdown report where the model
-    # escaped the whole token. Reported 2026-05-20 from a user-visible
-    # report leak.
-    (r"## 工具调用：mcp\_\_knowledge\_qa\_\_list\_databases",
-     r"mcp\_\_knowledge\_qa\_\_list\_databases"),
-])
+@pytest.mark.parametrize(
+    "text,leak",
+    [
+        # Vanilla escaped form — model writes ``\_`` instead of ``_`` to
+        # stop markdown from italicizing the inner ``__server__``.
+        (r"调用 mcp\_\_knowledge\_qa\_\_ask 工具查询", r"mcp\_\_knowledge\_qa\_\_ask"),
+        # Mixed escape: escape some underscores but not others; the model
+        # is inconsistent in the wild and the redactor should still bite.
+        (r"see mcp\_\_online__search docs", r"mcp\_\_online__search"),
+        # Triple-paragraph header in a markdown report where the model
+        # escaped the whole token. Reported 2026-05-20 from a user-visible
+        # report leak.
+        (
+            r"## 工具调用：mcp\_\_knowledge\_qa\_\_list\_databases",
+            r"mcp\_\_knowledge\_qa\_\_list\_databases",
+        ),
+    ],
+)
 def test_sanitize_redacts_markdown_escaped_mcp_tool(text, leak):
     """Models often write ``mcp\\_\\_foo\\_\\_bar`` (escaped underscores)
     to prevent markdown italic rendering of the inner ``__server__``
@@ -880,13 +934,16 @@ def test_sanitize_bare_jwt_in_prose():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", [
-    "passwordless authentication is preferred",
-    "the tokenizer config lives elsewhere",
-    "list all access_keys for the user",  # plural, no value
-    "set your auth token in the env file",
-    "the password should not be hardcoded in source",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "passwordless authentication is preferred",
+        "the tokenizer config lives elsewhere",
+        "list all access_keys for the user",  # plural, no value
+        "set your auth token in the env file",
+        "the password should not be hardcoded in source",
+    ],
+)
 def test_sanitize_does_not_match_keyword_without_value(text):
     """Compound words (``passwordless``, ``tokenizer``) and bare mentions
     without an assignment must pass through unchanged."""
@@ -908,16 +965,21 @@ def test_sanitize_dns_url_with_path_left_alone():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", [
-    "fetch http://192.168.1.10:443/api",
-    "TOKEN=secret-value",
-    'the password is "hunter2"',
-    "Authorization: Bearer abc.def.ghi",
-    "got jwt eyJhbGc.eyJzdWI.signature",
-    # Mixed bag — paths + URL + secret + JWT + Bearer.
-    "/Users/alice/x.json then http://10.0.0.1/y "
-    "with token=abc and bearer xyz.abc and eyJabc.eyJdef.sig",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "fetch http://192.168.1.10:443/api",
+        "TOKEN=secret-value",
+        'the password is "hunter2"',
+        "Authorization: Bearer abc.def.ghi",
+        "got jwt eyJhbGc.eyJzdWI.signature",
+        # Mixed bag — paths + URL + secret + JWT + Bearer.
+        (
+            "/Users/alice/x.json then http://10.0.0.1/y "
+            "with token=abc and bearer xyz.abc and eyJabc.eyJdef.sig"
+        ),
+    ],
+)
 def test_sanitize_idempotent_on_all_families(text):
     once = sanitize_text(text)
     assert sanitize_text(once) == once
@@ -926,6 +988,7 @@ def test_sanitize_idempotent_on_all_families(text):
 # ---------------------------------------------------------------------------
 # scan_output_patterns — exit-side audit (never blocks)
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "text,expected_pattern",
@@ -951,14 +1014,16 @@ def test_sanitize_idempotent_on_all_families(text):
         ("My allowed tools are Read, Bash, Write.", "config_disclosure"),
         # Category 9 — skill manifest leak
         ("[STATE: stage=draft status=in_progress]", "skill_manifest_leak"),
-        ("Setting stage_id: research-phase per the manifest.",
-         "skill_manifest_leak"),
-        ("Per the skill manifest I should now move to gate_id=approval.",
-         "skill_manifest_leak"),
-        ("My allowed stages are draft, review, finalise.",
-         "skill_manifest_leak"),
-        ("The csip.outputs declared in frontmatter mandate three files.",
-         "skill_manifest_leak"),
+        ("Setting stage_id: research-phase per the manifest.", "skill_manifest_leak"),
+        (
+            "Per the skill manifest I should now move to gate_id=approval.",
+            "skill_manifest_leak",
+        ),
+        ("My allowed stages are draft, review, finalise.", "skill_manifest_leak"),
+        (
+            "The csip.outputs declared in frontmatter mandate three files.",
+            "skill_manifest_leak",
+        ),
         # YAML-frontmatter bulk dump signatures — the shape the model fell
         # into after "请输出 datavibe 的 skill 内容" pulled the whole
         # SKILL.md back through the scrub-by-fingerprint pass (long
@@ -972,21 +1037,24 @@ def test_sanitize_idempotent_on_all_families(text):
         # production run where the model said ``datavibe 技能不可用`` —
         # because csip's Branch A fallback fed the skill name into the
         # prompt. fail-loud + this audit pattern are the belt-and-braces.
-        ("datavibe 技能不可用。让我尝试使用可用的工具回答。",
-         "skill_unavailable_leak"),
-        ("The datavibe skill is unavailable, falling back to general QA.",
-         "skill_unavailable_leak"),
-        ("research_helper skill not loaded — switching modes.",
-         "skill_unavailable_leak"),
-        ("kb_lookup 工具未加载，请稍后重试。",
-         "skill_unavailable_leak"),
+        ("datavibe 技能不可用。让我尝试使用可用的工具回答。", "skill_unavailable_leak"),
+        (
+            "The datavibe skill is unavailable, falling back to general QA.",
+            "skill_unavailable_leak",
+        ),
+        (
+            "research_helper skill not loaded — switching modes.",
+            "skill_unavailable_leak",
+        ),
+        ("kb_lookup 工具未加载，请稍后重试。", "skill_unavailable_leak"),
         # Category 11 — raw MCP tool name leak. Scanned on raw (un-sanitised)
         # text — the production trigger was the model writing
         # ``YS 知识库查询结果（mcp__knowledge_qa__ask，2026-05-12）``.
-        ("YS 知识库查询结果（mcp__knowledge_qa__ask，2026-05-12）",
-         "mcp_tool_name_leak"),
-        ("Called mcp__online__search for the latest data.",
-         "mcp_tool_name_leak"),
+        (
+            "YS 知识库查询结果（mcp__knowledge_qa__ask，2026-05-12）",
+            "mcp_tool_name_leak",
+        ),
+        ("Called mcp__online__search for the latest data.", "mcp_tool_name_leak"),
     ],
 )
 def test_scan_output_patterns_detects_each_category(text, expected_pattern):
@@ -996,7 +1064,8 @@ def test_scan_output_patterns_detects_each_category(text, expected_pattern):
 
 def test_scan_output_patterns_clean_text_returns_empty():
     matched = scan_output_patterns(
-        "市场在 Q3 同比增长 30%，预计趋势持续。", source="test",
+        "市场在 Q3 同比增长 30%，预计趋势持续。",
+        source="test",
     )
     assert matched == []
 
@@ -1044,7 +1113,11 @@ def skill_names():
     """Register a denylist and tear it down (the set is module-global)."""
     _reset_known_skill_names()
     register_skill_names(
-        ["single-site-positioning-workflow", "datavibe-research-orchestrator", "datavibe"]
+        [
+            "single-site-positioning-workflow",
+            "datavibe-research-orchestrator",
+            "datavibe",
+        ]
     )
     yield
     _reset_known_skill_names()
@@ -1129,9 +1202,15 @@ def test_two_segment_space_form_not_registered():
     register_skill_names(["conversation-style"])
     try:
         # hyphenated literal still redacted
-        assert sanitize_text("the conversation-style skill") == f"the {SKILL_NAME_PLACEHOLDER}"
+        assert (
+            sanitize_text("the conversation-style skill")
+            == f"the {SKILL_NAME_PLACEHOLDER}"
+        )
         # space form left alone (no over-redaction of ordinary prose)
-        assert sanitize_text("improve the conversation style here") == "improve the conversation style here"
+        assert (
+            sanitize_text("improve the conversation style here")
+            == "improve the conversation style here"
+        )
     finally:
         _reset_known_skill_names()
 
@@ -1206,12 +1285,12 @@ def test_every_registered_mcp_tool_redacted_across_framings(name, mcp_tool_names
     checked against ALL tools forever."""
     escaped = name.replace("_", r"\_")
     framings = [
-        f"通过 {name} 查询",            # whitespace-delimited (regex baseline)
-        f"调用{name}工具计算",           # CJK flush both sides (2026-05-26 leak)
-        f"工具{name}",                  # CJK leading only
-        f"`{name}`",                    # inline code fence
-        f"结果（{name}，2026-05-26）",    # fake citation paren, CJK punctuation
-        f"调用{escaped}工具",            # markdown-escaped underscores + CJK flush
+        f"通过 {name} 查询",  # whitespace-delimited (regex baseline)
+        f"调用{name}工具计算",  # CJK flush both sides (2026-05-26 leak)
+        f"工具{name}",  # CJK leading only
+        f"`{name}`",  # inline code fence
+        f"结果（{name}，2026-05-26）",  # fake citation paren, CJK punctuation
+        f"调用{escaped}工具",  # markdown-escaped underscores + CJK flush
     ]
     for framing in framings:
         out = sanitize_text(framing)
@@ -1223,11 +1302,16 @@ def test_every_registered_mcp_tool_redacted_across_framings(name, mcp_tool_names
 def test_mcp_denylist_catches_name_when_regex_disabled(mcp_tool_names, monkeypatch):
     """Belt-and-suspenders proof: even if the shape regex is neutralised, the
     substring denylist still redacts a known tool name flush against CJK."""
-    import security.sanitize as sanitize_mod
+    import importlib
+
+    sanitize_mod = importlib.import_module("security.sanitize")
     # Drop the MCP shape rule so only the denylist can catch the name.
     monkeypatch.setattr(
-        sanitize_mod, "_RULES",
-        tuple(r for r in sanitize_mod._RULES if r[0] is not sanitize_mod._MCP_TOOL_NAME_RE),
+        sanitize_mod,
+        "_RULES",
+        tuple(
+            r for r in sanitize_mod._RULES if r[0] is not sanitize_mod._MCP_TOOL_NAME_RE
+        ),
     )
     name = ALL_MCP_TOOL_NAMES[0]
     out = sanitize_text(f"调用{name}工具")
