@@ -1,5 +1,10 @@
 # Agent Skill Platform
 
+[![Project Health](https://github.com/YS-Insight/agent-skill-platform/actions/workflows/project-health.yml/badge.svg?branch=main)](https://github.com/YS-Insight/agent-skill-platform/actions/workflows/project-health.yml)
+[![Docker Release](https://github.com/YS-Insight/agent-skill-platform/actions/workflows/docker-release.yml/badge.svg)](https://github.com/YS-Insight/agent-skill-platform/actions/workflows/docker-release.yml)
+[![Coverage](badges/coverage.svg)](https://github.com/YS-Insight/agent-skill-platform/actions/workflows/project-health.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+
 AI Agent Skill 服务端运行时平台，支持 Skill 的执行、管理与规范验证。
 
 ## 项目定位
