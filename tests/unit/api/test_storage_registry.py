@@ -50,6 +50,24 @@ def test_register_blocks_sensitive_path(tmp_results_dir):
     assert registry.register_file_resource("sess1", Path("/etc/passwd")) is None
 
 
+def test_register_rejects_header_unsafe_filenames(tmp_results_dir, tmp_path):
+    src = _write(tmp_path / "src.md", "# hello")
+
+    for filename in [
+        'evil"\r\nX-Injected: foo.html',
+        "bad\x00name.md",
+        "windows\\path.md",
+    ]:
+        assert (
+            registry.register_file_resource(
+                "sess1",
+                src,
+                filename_override=filename,
+            )
+            is None
+        )
+
+
 def test_register_assigns_correct_media_type(tmp_results_dir, tmp_path):
     src = _write(tmp_path / "data.csv", "a,b,c")
     rid = registry.register_file_resource("sess1", src)

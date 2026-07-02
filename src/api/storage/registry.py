@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import sqlite3
 from dataclasses import dataclass, field
@@ -41,6 +42,7 @@ from .scanner import collect_declared_outputs, scan_output_files
 SESSION_RESULTS_SUBDIR = "results"
 
 logger = get_logger(__name__)
+_SAFE_RELATIVE_FILENAME_RE = re.compile(r"[A-Za-z0-9._/ -]+")
 
 
 # ---------------------------------------------------------------------------
@@ -69,6 +71,8 @@ def _make_resource_id(session_id: str, filename: str) -> str:
 
 
 def _safe_relative_filename(filename: str) -> Path | None:
+    if not _SAFE_RELATIVE_FILENAME_RE.fullmatch(filename):
+        return None
     rel = Path(filename)
     if rel.is_absolute() or ".." in rel.parts or "." in rel.parts or not rel.parts:
         return None

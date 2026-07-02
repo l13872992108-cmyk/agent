@@ -15,9 +15,10 @@ module walks a real bash AST (via ``bashlex``) and applies:
    ``-`` stdin form). ``python``/``python3`` are denied outright via the
    denylist (2026-06-22) — no skill runs model-authored Python.
 
-3. **Write target containment** — every redirect destination (``>``, ``>>``,
+3. **Redirect target containment** — every redirect destination (``>``, ``>>``,
    ``&>``, ``2>``, plus the clobber/read-write/fd-write forms ``>|`` / ``<>`` /
-   ``>& <path>``) must resolve under the workspace root. Redirects hung on
+   ``>& <path>``) and input redirect source (``<`` / ``<& <path>``) must
+   resolve under the workspace root. Redirects hung on
    *compound* nodes (``( … )>f`` / ``{ … }>f`` / ``for…done >f`` / ``if…fi >f``)
    are walked separately because bashlex attaches them to the compound node,
    not a command node. Positional args of write-capable utilities (``tee``,
@@ -136,6 +137,19 @@ def _word_value(node) -> str | None:
     return getattr(node, "word", None)
 
 
+def _redirect_target_value(node) -> str | None:
+    """Extract a redirect target while preserving fd duplication literals."""
+    if node is None:
+        return None
+    if getattr(node, "kind", None) == "word":
+        return _word_value(node)
+    if isinstance(node, int):
+        return str(node)
+    if node == "-":
+        return "-"
+    return None
+
+
 def _iter_command_nodes(tree):
     """Depth-first yield every ``command``-kind node in the AST.
 
@@ -191,7 +205,7 @@ def _extract_argv_and_redirects(
         elif kind == "redirect":
             op = getattr(part, "type", "?")
             output_word = getattr(part, "output", None)
-            target = _word_value(output_word) if output_word is not None else None
+            target = _redirect_target_value(output_word)
             redirects.append((op, target))
     return argv, redirects
 
@@ -214,7 +228,7 @@ def _iter_compound_redirects(tree):
             if getattr(part, "kind", None) == "redirect":
                 op = getattr(part, "type", "?")
                 output_word = getattr(part, "output", None)
-                target = _word_value(output_word) if output_word is not None else None
+                target = _redirect_target_value(output_word)
                 yield (op, target)
         for attr in (
             "parts",
@@ -287,9 +301,11 @@ def is_path_inside_workspace(path: str, workspace: Path) -> bool:
 _REDIRECT_OPS_WRITE_CANONICAL = frozenset({">", ">>", "&>", "&>>", ">|", "<>"})
 _REDIRECT_OPS_WRITE_COMPAT = frozenset({"1>", "2>", "2>>"})
 _REDIRECT_OPS_WRITE = _REDIRECT_OPS_WRITE_CANONICAL | _REDIRECT_OPS_WRITE_COMPAT
+_REDIRECT_OPS_READ = frozenset({"<"})
 # fd-duplication-or-write op: ``>& word`` writes to a file when ``word`` is a
 # path, but ``2>&1`` / ``>&2`` duplicate a descriptor (no path → benign).
 _REDIRECT_OP_FD_OR_WRITE = ">&"
+_REDIRECT_OP_FD_OR_READ = "<&"
 # Utilities that can create or overwrite filesystem content as part of normal
 # operation. Keep per-item risk notes here because this set drives security
 # policy decisions.
@@ -451,7 +467,7 @@ def _check_redirects(
     argv0: str | None,
     workspace: Path,
 ) -> PolicyViolation | None:
-    """Enforce that every write-redirect destination resolves inside workspace.
+    """Enforce that every redirect path target resolves inside workspace.
 
     Shared by per-command checks and the compound-node walk (so a redirect
     hung on ``( … )>f`` / ``{ … }>f`` / ``for…done >f`` / ``if…fi >f`` — which
@@ -459,12 +475,59 @@ def _check_redirects(
     too).
     """
     for op, target in redirects:
+        if op == _REDIRECT_OP_FD_OR_READ:
+            if target is None:
+                return PolicyViolation(
+                    reason=f"重定向目标来自子 shell ({op})，禁止",
+                    argv0=argv0,
+                )
+            if target.isdigit() or target == "-":
+                continue
+            if _is_sensitive_arg(target):
+                return PolicyViolation(
+                    reason=f"禁止访问敏感文件: {os.path.basename(target)}",
+                    argv0=argv0,
+                    path=target,
+                )
+            if not is_path_inside_workspace(target, workspace):
+                return PolicyViolation(
+                    reason=f"重定向读取目标不在 workspace: {target}",
+                    argv0=argv0,
+                    path=target,
+                )
+            continue
         if op == _REDIRECT_OP_FD_OR_WRITE:
             # ``2>&1`` / ``>&2`` → fd duplication, no path target → benign.
             # ``>& path`` → writes to a file, enforce containment.
+            if target is None:
+                return PolicyViolation(
+                    reason=f"重定向目标来自子 shell ({op})，禁止",
+                    argv0=argv0,
+                )
+            if target.isdigit() or target == "-":
+                continue
             if target is not None and not is_path_inside_workspace(target, workspace):
                 return PolicyViolation(
                     reason=f"重定向写入目标不在 workspace: {target}",
+                    argv0=argv0,
+                    path=target,
+                )
+            continue
+        if op in _REDIRECT_OPS_READ:
+            if target is None:
+                return PolicyViolation(
+                    reason=f"重定向目标来自子 shell ({op})，禁止",
+                    argv0=argv0,
+                )
+            if _is_sensitive_arg(target):
+                return PolicyViolation(
+                    reason=f"禁止访问敏感文件: {os.path.basename(target)}",
+                    argv0=argv0,
+                    path=target,
+                )
+            if not is_path_inside_workspace(target, workspace):
+                return PolicyViolation(
+                    reason=f"重定向读取目标不在 workspace: {target}",
                     argv0=argv0,
                     path=target,
                 )

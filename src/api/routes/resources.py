@@ -11,6 +11,7 @@ octet-stream) ship via ``FileResponse`` unchanged.
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
@@ -39,6 +40,11 @@ _SANITIZE_MIMES = frozenset(
 # Anything over this cap streams via ``FileResponse`` as-is (very large
 # text outputs are unusual for our reports — biggest seen ~200 KB).
 _SANITIZE_MAX_BYTES = 5 * 1024 * 1024  # 5 MiB
+
+
+def _content_disposition_header(disposition_type: str, filename: str) -> str:
+    """Build an RFC 5987 filename parameter without raw header-control bytes."""
+    return f"{disposition_type}; filename*=utf-8''{quote(filename, safe='')}"
 
 
 def _serve_with_sanitize(
@@ -73,8 +79,9 @@ def _serve_with_sanitize(
         content=cleaned.encode("utf-8"),
         media_type=media_type + "; charset=utf-8",
         headers={
-            "content-disposition": (
-                f'{content_disposition_type}; filename="{filename}"'
+            "content-disposition": _content_disposition_header(
+                content_disposition_type,
+                filename,
             ),
         },
     )

@@ -11,7 +11,10 @@ from api import sessions as sessions_mod
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _ok_run_result(session_id: str = "abcd1234", *, done: bool = False, status: str = "in_progress") -> dict:
+
+def _ok_run_result(
+    session_id: str = "abcd1234", *, done: bool = False, status: str = "in_progress"
+) -> dict:
     return {
         "session_id": session_id,
         "message": "hello",
@@ -39,6 +42,7 @@ def _ok_run_result(session_id: str = "abcd1234", *, done: bool = False, status: 
 # Health
 # ---------------------------------------------------------------------------
 
+
 def test_health_endpoint(client):
     resp = client.get("/health")
     assert resp.status_code == 200
@@ -53,6 +57,7 @@ def test_health_endpoint(client):
 def _llm_response(status_code: int, body: str):
     """Minimal stand-in for an httpx.Response that ``/health/llm`` consumes."""
     from unittest.mock import MagicMock
+
     resp = MagicMock()
     resp.status_code = status_code
     resp.text = body
@@ -126,6 +131,7 @@ def test_health_llm_returns_503_on_connect_error(client, monkeypatch):
 # Sync /start
 # ---------------------------------------------------------------------------
 
+
 def test_start_conversation_returns_session_state(client, monkeypatch):
     monkeypatch.setattr(runner, "run_skill", AsyncMock(return_value=_ok_run_result()))
     resp = client.post(
@@ -188,7 +194,8 @@ def test_start_conversation_400_when_skill_not_declared(client, monkeypatch):
 
 def test_run_task_uses_same_handler(client, monkeypatch):
     monkeypatch.setattr(
-        runner, "run_skill",
+        runner,
+        "run_skill",
         AsyncMock(return_value=_ok_run_result(done=True, status="completed")),
     )
     resp = client.post(
@@ -234,6 +241,7 @@ def test_pptx_allows_topic_over_default_limit(client, monkeypatch):
 # Sync /chat
 # ---------------------------------------------------------------------------
 
+
 def test_chat_returns_404_for_unknown_session(client, monkeypatch):
     async def _boom(**kwargs):
         raise ValueError("Session not found: foo")
@@ -244,7 +252,9 @@ def test_chat_returns_404_for_unknown_session(client, monkeypatch):
 
 
 def test_chat_passes_session_id_through(client, monkeypatch):
-    monkeypatch.setattr(runner, "chat", AsyncMock(return_value=_ok_run_result("abcd1234")))
+    monkeypatch.setattr(
+        runner, "chat", AsyncMock(return_value=_ok_run_result("abcd1234"))
+    )
     resp = client.post(
         "/api/v1/sessions/abcd1234/chat",
         json={"feedback": "continue"},
@@ -257,11 +267,12 @@ def test_interrupt_allows_inflight_session_without_persisted_row(client, monkeyp
     """First-turn interrupt: the session row isn't upserted until turn-done, but
     an inflight turn IS registered — must NOT 404, must reach interrupt_turn.
     Regression: the endpoint used to gate on the session store only."""
-    monkeypatch.setattr(sessions_mod, "get", lambda sid: None)      # not persisted yet
-    monkeypatch.setattr(inflight, "get", lambda sid: object())      # in-flight turn present
+    monkeypatch.setattr(sessions_mod, "get", lambda sid: None)  # not persisted yet
+    monkeypatch.setattr(inflight, "get", lambda sid: object())  # in-flight turn present
     monkeypatch.setattr(inflight, "get_stream", lambda sid: None)
     monkeypatch.setattr(
-        runner, "interrupt_turn",
+        runner,
+        "interrupt_turn",
         AsyncMock(return_value={"client_interrupted": True, "task_cancelled": True}),
     )
     resp = client.post("/api/v1/sessions/run-x/interrupt")
@@ -288,6 +299,7 @@ def test_interrupt_404_when_neither_session_nor_inflight(client, monkeypatch):
 # ---------------------------------------------------------------------------
 # Async API
 # ---------------------------------------------------------------------------
+
 
 def test_execute_returns_202_with_session_id(client, monkeypatch):
     async def _fake_start(**kwargs):
@@ -325,7 +337,9 @@ async def test_session_status_includes_async_fields(client):
     sid = sessions_mod.new_session_id()
     await sessions_mod.upsert(sid, {"skill_name": "demo", "project_name": "datavibe"})
     await sessions_mod.set_turn_status(
-        sid, sessions_mod.TurnStatus.DONE, result={"ok": True},
+        sid,
+        sessions_mod.TurnStatus.DONE,
+        result={"ok": True},
     )
     resp = client.get(f"/api/v1/sessions/{sid}")
     assert resp.status_code == 200
@@ -338,6 +352,7 @@ async def test_session_status_includes_async_fields(client):
 # ---------------------------------------------------------------------------
 # Lifecycle
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_delete_session_clears_state(client):
@@ -367,6 +382,7 @@ async def test_list_sessions(client):
 # Resources
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_list_session_resources_endpoint(client, monkeypatch):
     sid = sessions_mod.new_session_id()
@@ -375,8 +391,16 @@ async def test_list_session_resources_endpoint(client, monkeypatch):
     from api import storage as storage_mod
 
     monkeypatch.setattr(
-        storage_mod, "list_session_resources",
-        lambda s: [{"resource_id": "abc", "role": "artifact", "filename": "x.md", "media_type": "text/markdown"}],
+        storage_mod,
+        "list_session_resources",
+        lambda s: [
+            {
+                "resource_id": "abc",
+                "role": "artifact",
+                "filename": "x.md",
+                "media_type": "text/markdown",
+            }
+        ],
     )
     resp = client.get(f"/api/v1/sessions/{sid}/resources")
     assert resp.status_code == 200
@@ -429,6 +453,35 @@ def test_download_text_resource_sanitizes_mcp_tool_name(client, monkeypatch, tmp
     assert resp.headers["content-type"].startswith("text/markdown")
 
 
+def test_download_text_resource_escapes_content_disposition_filename(
+    client,
+    monkeypatch,
+    tmp_path,
+):
+    from api import storage as storage_mod
+
+    report = tmp_path / "report.md"
+    report.write_text("# hello\n", encoding="utf-8")
+
+    class _FakeEntry:
+        session_id = "sid-1"
+        path = report
+        media_type = "text/markdown"
+        filename = 'evil"\r\nX-Injected: foo.html'
+
+    monkeypatch.setattr(storage_mod, "get_resource_entry", lambda rid: _FakeEntry())
+
+    resp = client.get("/api/v1/sessions/sid-1/resources/r1")
+    assert resp.status_code == 200, resp.text
+    content_disposition = resp.headers["content-disposition"]
+    assert "\r" not in content_disposition
+    assert "\n" not in content_disposition
+    assert "X-Injected" not in resp.headers
+    assert "filename*=utf-8''evil%22%0D%0AX-Injected%3A%20foo.html" in (
+        content_disposition
+    )
+
+
 def test_download_binary_resource_not_sanitized(client, monkeypatch, tmp_path):
     """PDF / image / generic-octet-stream files must ship via FileResponse
     untouched — sanitize is text-level and would corrupt binary payloads."""
@@ -461,8 +514,16 @@ def test_list_session_resources_after_session_evicted(client, monkeypatch):
     from api import storage as storage_mod
 
     monkeypatch.setattr(
-        storage_mod, "list_session_resources",
-        lambda s: [{"resource_id": "abc", "role": "artifact", "filename": "x.md", "media_type": "text/markdown"}],
+        storage_mod,
+        "list_session_resources",
+        lambda s: [
+            {
+                "resource_id": "abc",
+                "role": "artifact",
+                "filename": "x.md",
+                "media_type": "text/markdown",
+            }
+        ],
     )
     resp = client.get(f"/api/v1/sessions/{sid}/resources")
     assert resp.status_code == 200
