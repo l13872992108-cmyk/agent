@@ -121,7 +121,10 @@ jobs:
           name: coverage-report
 
       - name: Generate coverage badge
-        run: python scripts/update_coverage_badge.py --input coverage.xml --output badges/coverage.svg
+        uses: YS-Insight/github-actions/coverage-badge@v1
+        with:
+          coverage-file: coverage.xml
+          badge-file: badges/coverage.svg
 
       - name: Commit coverage badge
         shell: bash
