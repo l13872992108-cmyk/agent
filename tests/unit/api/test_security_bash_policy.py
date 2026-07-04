@@ -384,6 +384,27 @@ def test_input_redirect_inside_workspace_allowed(cmd, workspace: Path):
     assert evaluate_bash_command(cmd, workspace) is None
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "< /etc/passwd",
+        "echo $(</etc/passwd)",
+        'x=$(</etc/passwd); echo "$x"',
+    ],
+)
+def test_redirect_only_input_outside_workspace_denied(cmd, workspace: Path):
+    violation = evaluate_bash_command(cmd, workspace)
+    assert violation is not None
+    assert "/etc/passwd" in (violation.path or "")
+
+
+@pytest.mark.parametrize("cmd", ["> /etc/evil", ">> /etc/evil"])
+def test_redirect_only_write_outside_workspace_denied(cmd, workspace: Path):
+    violation = evaluate_bash_command(cmd, workspace)
+    assert violation is not None
+    assert "/etc/evil" in (violation.path or "")
+
+
 # ---------------------------------------------------------------------------
 # tee / cp / mv destination containment
 # ---------------------------------------------------------------------------

@@ -331,7 +331,7 @@ _PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "awk", "gawk", "sed"})
 def _check_command(cmd_node, workspace: Path) -> PolicyViolation | None:
     argv, redirects = _extract_argv_and_redirects(cmd_node)
     if not argv:
-        return None  # empty command (e.g. just a redirect — bashlex shouldn't emit but defensive)
+        return _check_redirects(redirects, None, workspace)
 
     argv0_raw = argv[0]
     if argv0_raw is None:
