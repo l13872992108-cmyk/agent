@@ -88,7 +88,7 @@ async def _publish_turn_completion(
     only edits one spot.
     """
     if done_flag:
-        await _publish_done_trailers(
+        turn_message = await _publish_done_trailers(
             session_id=session_id,
             workspace=workspace,
             accumulated_text=accumulated_text,
@@ -98,6 +98,7 @@ async def _publish_turn_completion(
             model=model,
         )
     else:
+        turn_message = ""
         # Mid-workflow turn (e.g. report written at Stage 6, paused at
         # the report-confirm gate): register + push resources so the
         # result panel shows the file now, not only after done.
@@ -107,6 +108,11 @@ async def _publish_turn_completion(
             catalog=catalog,
             main_channel=main_channel,
         )
+    # Persist a per-turn checkpoint for both final and non-final streaming
+    # turns. Recovery consumers use turn_seq + total_tokens to dedupe and
+    # account a completed turn after a backend restart; final turns also carry
+    # the clean summary text for poll-after-restart.
+    await sessions.record_turn_result(session_id, turn_message, request_usage.to_dict())
     await _publish_request_end_and_done(
         main_channel=main_channel,
         request_usage=request_usage,
@@ -123,7 +129,7 @@ async def _publish_done_trailers(
     catalog: csip.StageCatalog,
     main_channel,
     model: str | None,
-) -> None:
+) -> str:
     """Run save_result + grounding + clean_summary; publish warnings + summary
     + done frames on ``main_channel``. Called only when the turn ended with
     ``done=true``."""
@@ -164,10 +170,7 @@ async def _publish_done_trailers(
             "data": {"summary": summary_text},
         }
     )
-    # Persist the streamed summary + bump idempotency seq so a poll after a
-    # restart (or in-memory eviction) still returns this turn's message — the
-    # SSE delivery is otherwise live-only. Same record path as the batch turn.
-    await sessions.record_turn_result(session_id, summary_text)
+    return summary_text
 
 
 async def _publish_resources_mid_turn(

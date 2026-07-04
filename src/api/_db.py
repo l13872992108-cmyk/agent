@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     turn_error     TEXT,
     turn_error_code INTEGER,
     last_message   TEXT,
+    last_total_tokens TEXT,
     turn_seq       INTEGER NOT NULL DEFAULT 0,
     created_at     TEXT NOT NULL,
     last_active_at TEXT NOT NULL
@@ -108,6 +109,7 @@ _COLUMN_MIGRATIONS: tuple[str, ...] = (
     # idempotency key consumers dedupe on (re-runs after a restart-resume don't
     # double-increment: an interrupted turn never commits a seq).
     "ALTER TABLE sessions ADD COLUMN last_message TEXT",
+    "ALTER TABLE sessions ADD COLUMN last_total_tokens TEXT",
     "ALTER TABLE sessions ADD COLUMN turn_seq INTEGER NOT NULL DEFAULT 0",
 )
 

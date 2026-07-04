@@ -339,6 +339,7 @@ class AsyncStatusResponse(BaseModel):
     # poll after restart / in-memory eviction still returns it (was in-memory
     # only via ``turn_result.message`` before).
     message: str | None = None
+    total_tokens: RequestUsageInfo | None = None
     # Last committed CSIP workflow state (stage/gate/status/is_final). Exposed
     # so a consumer recovering a turn after a platform restart can decide
     # whether the workflow should auto-continue (mid-auto-stage) vs pause at a

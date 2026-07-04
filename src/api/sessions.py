@@ -166,6 +166,7 @@ def new_session_id() -> str:
 
 def _row_to_meta(row: sqlite3.Row) -> dict:
     state = row["session_state"]
+    last_total_tokens = row["last_total_tokens"]
     return {
         "session_id": row["session_id"],
         "sdk_session_id": row["sdk_session_id"],
@@ -177,6 +178,9 @@ def _row_to_meta(row: sqlite3.Row) -> dict:
         "status": row["status"],
         "session_state": json.loads(state) if state else None,
         "last_message": row["last_message"],
+        "last_total_tokens": json.loads(last_total_tokens)
+        if last_total_tokens
+        else None,
         "turn_seq": row["turn_seq"],
         "created_at": _parse_ts(row["created_at"]),
         "last_active_at": _parse_ts(row["last_active_at"]),
@@ -686,23 +690,18 @@ def log_close(caller_logger, reason: str = "completed") -> None:
     # Use the unaliased ``get_audit_logger`` name so the AST-based logging
     # spec test (tests/unit/test_logging_spec.py) recognises this as an
     # audit-sink call and exempts it from the kebab-tag rule.
-    from _load_metrics import (
-        drain_session_aggregator,
-        project_for,
-        skill_for,
-    )
     from _logging import current_session
     from security import get_audit_logger
 
     sid = current_session() or "-"
-    agg = drain_session_aggregator(sid)
+    agg = _load_metrics.drain_session_aggregator(sid)
     get_audit_logger().info(
         "SESSION_SUMMARY session=%s skill=%s project=%s reason=%s "
         "total_turns=%d source_tool_use=%d source_prose=%d source_none=%d "
         "retry_count=%d boundary_violations=%d prose_also=%d",
         sid,
-        skill_for(sid),
-        project_for(sid),
+        _load_metrics.skill_for(sid),
+        _load_metrics.project_for(sid),
         reason,
         agg["turns"],
         agg["source_tool_use"],
@@ -754,7 +753,11 @@ async def set_turn_status(
     )
 
 
-async def record_turn_result(session_id: str, message: str) -> int:
+async def record_turn_result(
+    session_id: str,
+    message: str,
+    total_tokens: dict | None = None,
+) -> int:
     """Persist a completed turn's clean ``message`` and bump the monotonic
     ``turn_seq``, returning the new seq.
 
@@ -769,15 +772,22 @@ async def record_turn_result(session_id: str, message: str) -> int:
       the resumed re-run commits exactly ONE new seq — consumers won't double-
       record across a restart-resume. ``COALESCE`` guards legacy NULL rows.
     """
-    return await asyncio.to_thread(_record_turn_result_sync, session_id, message)
+    return await asyncio.to_thread(
+        _record_turn_result_sync, session_id, message, total_tokens
+    )
 
 
-def _record_turn_result_sync(session_id: str, message: str) -> int:
+def _record_turn_result_sync(
+    session_id: str,
+    message: str,
+    total_tokens: dict | None = None,
+) -> int:
+    total_tokens_json = json.dumps(total_tokens) if total_tokens is not None else None
     with _connect() as conn:
         cur = conn.execute(
             "UPDATE sessions SET turn_seq = COALESCE(turn_seq, 0) + 1, "
-            "last_message = ? WHERE session_id = ? RETURNING turn_seq",
-            (message, session_id),
+            "last_message = ?, last_total_tokens = ? WHERE session_id = ? RETURNING turn_seq",
+            (message, total_tokens_json, session_id),
         )
         row = cur.fetchone()
         return int(row[0]) if row else 0

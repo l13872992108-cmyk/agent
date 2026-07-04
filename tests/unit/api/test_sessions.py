@@ -794,6 +794,20 @@ async def test_record_turn_result_persists_message_and_bumps_seq(monkeypatch, tm
     assert meta["last_message"] == "second answer"
 
 
+@pytest.mark.asyncio
+async def test_record_turn_result_persists_total_tokens(monkeypatch, tmp_path):
+    _isolate_db(monkeypatch, tmp_path)
+    sid = sessions_mod.new_session_id()
+    await sessions_mod.upsert(sid, {"skill_name": "x", "project_name": "pptx"})
+
+    await sessions_mod.record_turn_result(sid, "answer", {"total": 456, "llm_turns": 2})
+
+    sessions_mod._turn_status.clear()
+    meta = sessions_mod.get(sid)
+    assert meta is not None
+    assert meta["last_total_tokens"] == {"total": 456, "llm_turns": 2}
+
+
 # ---------------------------------------------------------------------------
 # Phase 2: graceful-shutdown drain → interrupted_resumable
 # ---------------------------------------------------------------------------

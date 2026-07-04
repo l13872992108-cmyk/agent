@@ -575,11 +575,7 @@ async def _drive_stream_turn(
                     "event": proto.EVENT_ERROR,
                     "data": {
                         "code": proto.ERRCODE_CSIP_INVALID_MARKER,
-                        "message": (
-                            "Model emitted a CSIP marker with invalid syntax "
-                            "(missing or malformed required field); workflow "
-                            "state is ambiguous for this turn. Try again."
-                        ),
+                        "message": "模型这次没有返回有效的工作流状态，当前轮次已停止。请重新发送，或换一种说法再试。",
                     },
                 }
             )

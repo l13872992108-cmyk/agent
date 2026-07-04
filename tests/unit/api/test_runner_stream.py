@@ -9,6 +9,7 @@ import pytest
 from claude_agent_sdk._errors import ProcessError
 
 import config as platform_config
+from _request_usage import RequestUsage
 from api import csip, inflight, runner, sessions
 from api.chat import stream_events
 from api.chat.channel import EventChannel
@@ -1473,6 +1474,11 @@ async def test_terminal_reason_invalid_marker_publishes_csip_error(
     error_events = [e for e in events if e["event"] == "error"]
     assert len(error_events) == 1
     assert error_events[0]["data"]["code"] == "csip_invalid_marker"
+    assert error_events[0]["data"]["message"] == (
+        "模型这次没有返回有效的工作流状态，当前轮次已停止。请重新发送，或换一种说法再试。"
+    )
+    assert "CSIP" not in error_events[0]["data"]["message"]
+    assert "Model emitted" not in error_events[0]["data"]["message"]
     error_idx = events.index(error_events[0])
     done_idx = next(i for i, e in enumerate(events) if e["event"] == "done")
     assert error_idx < done_idx
@@ -1912,6 +1918,36 @@ async def test_publish_resources_mid_turn_noop_without_outputs(
         main_channel=ch,
     )
     assert ch.events == []
+
+
+async def test_publish_turn_completion_persists_tokens_for_non_final_turn(
+    tmp_results_dir, tmp_path
+):
+    """Non-final streaming turns still need a durable turn_seq + token snapshot
+    so backend restart recovery can account the finished turn exactly once."""
+    sid = sessions.new_session_id()
+    await sessions.upsert(sid, {"skill_name": "demo", "project_name": "geo"})
+    usage = RequestUsage(llm_turns=1, llm_tokens=123)
+    ch = _CollectChannel()
+
+    await runner_stream._publish_turn_completion(
+        session_id=sid,
+        workspace=str(tmp_path),
+        accumulated_text=[],
+        raw_text_sink=[],
+        catalog=csip.StageCatalog(),
+        main_channel=ch,
+        request_usage=usage,
+        terminal_reason="awaiting_user",
+        done_flag=False,
+        model=None,
+    )
+
+    meta = sessions.get(sid)
+    assert meta is not None
+    assert meta["turn_seq"] == 1
+    assert meta["last_message"] == ""
+    assert meta["last_total_tokens"] == usage.to_dict()
 
 
 async def test_stream_outputs_retry_resolves_on_rename(monkeypatch, tmp_path):

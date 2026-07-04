@@ -152,6 +152,10 @@ def register(app: FastAPI, limiter: Limiter) -> None:
                 request.state.request_id, 404, f"Session not found: {session_id}"
             )
         turn = sessions_mod.get_turn_status(session_id) or {}
+        turn_result = turn.get("result")
+        live_total_tokens = (
+            turn_result.get("total_tokens") if isinstance(turn_result, dict) else None
+        )
         return AsyncStatusResponse(
             session_id=session_id,
             skill_name=meta.get("skill_name"),
@@ -162,12 +166,13 @@ def register(app: FastAPI, limiter: Limiter) -> None:
             # Idempotency key + persisted message (survive restart; from the row).
             turn_seq=meta.get("turn_seq", 0) or 0,
             message=meta.get("last_message"),
+            total_tokens=live_total_tokens or meta.get("last_total_tokens"),
             # Last committed CSIP state — lets a recovering consumer decide
             # auto-continue vs gate-pause without the streaming state event.
             session_state=meta.get("session_state"),
             # Canonical axis-2 fields + deprecated async_* aliases (same values).
             turn_status=turn.get("status"),
-            turn_result=turn.get("result"),
+            turn_result=turn_result,
             turn_error=turn.get("error"),
             turn_error_code=turn.get("error_code"),
             async_status=turn.get("status"),

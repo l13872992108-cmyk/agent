@@ -681,6 +681,7 @@ async def run_skill(
         finalized["turn_seq"] = await sessions.record_turn_result(
             session_id,
             finalized.get("message", "") or "",
+            request_usage.to_dict(),
         )
         _attach_request_usage(finalized, request_usage, session_id)
         # Surface end-of-request facts on the ``[request-summary]`` line so
@@ -837,6 +838,7 @@ async def chat(*, session_id: str, feedback: str) -> dict:
         finalized["turn_seq"] = await sessions.record_turn_result(
             session_id,
             finalized.get("message", "") or "",
+            request_usage.to_dict(),
         )
         _attach_request_usage(finalized, request_usage, session_id)
         set_timing_extras(
