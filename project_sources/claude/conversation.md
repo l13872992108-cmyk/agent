@@ -53,6 +53,16 @@
 
 `status=waiting_for_confirmation` 或 `status=waiting_for_choice` 时，`gate` 字段必须填写。
 
+### 无 gate 的会话
+
+如果当前 skill / 当前步骤没有声明明确的 gate（例如随口问答、非 Step 工作流、没有 `gate_*` ID），**绝对不要**使用 `waiting_for_confirmation` 或 `waiting_for_choice`。这些状态只在有具体 gate ID 时才合法；没有 gate 时如果需要用户回应，应使用：
+
+- `status=in_progress user_action=confirm`（已给出结论，等待用户继续）
+- `status=waiting_for_input user_action=provide_info`（缺少必要输入）
+
+错误示例：`[STATE: stage=chat status=waiting_for_confirmation user_action=confirm]`（缺 gate）→ 会被平台判为 `csip_invalid_marker`。
+正确示例：`[STATE: stage=chat status=in_progress user_action=confirm]`。
+
 ### 完成时
 
 正文自然结束，然后输出：
