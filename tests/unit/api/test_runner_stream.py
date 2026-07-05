@@ -1785,7 +1785,8 @@ def test_outputs_retry_prompt_mentions_terminal_stage_violation():
     assert "只有 `step7_review`" in prompt
     assert "completed" in prompt
     assert "不要在这里结束工作流" in prompt
-    assert "重新输出一条正确的 [STATE: ...] marker" in prompt
+    assert "[STATE: stage=step7_review status=completed user_action=none]" in prompt
+    assert "不要猜别的 stage 名" in prompt
 
 
 def test_demote_gate_state_if_stage_outputs_missing(tmp_path):

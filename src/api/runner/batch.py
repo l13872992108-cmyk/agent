@@ -146,8 +146,9 @@ def _build_outputs_retry_prompt(
 
     if needs_marker_retry:
         tail = (
-            "\n\n请修正后重新输出一条正确的 [STATE: ...] marker，"
-            "不要在这个 stage 标成 completed。"
+            "\n\n请修正后重新输出一条正确的 [STATE: stage="
+            f"{terminal_stage or '...'} status=completed user_action=none] marker，"
+            "不要猜别的 stage 名，也不要在这个 stage 标成 completed。"
         )
     else:
         tail = (
