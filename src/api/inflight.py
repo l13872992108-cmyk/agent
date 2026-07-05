@@ -34,7 +34,7 @@ import hashlib
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import _load_metrics
 
@@ -53,6 +53,7 @@ class InFlightTurn:
     task: asyncio.Task
     prompt_fingerprint: str
     started_at: float
+    client: Any | None = None
 
 
 _inflight: dict[str, InFlightTurn] = {}
@@ -167,9 +168,9 @@ def reset_for_tests() -> None:
 class InFlightStreamTurn:
     """Streaming counterpart of :class:`InFlightTurn`.
 
-    Holds the EventChannel that the producer publishes to. Caller is
-    responsible for ``release_stream`` once the producer has closed the
-    channel — there's no Task done-callback hook here.
+    Holds the EventChannel that the producer publishes to plus, once the
+    route has spawned it, the producer task. Caller is responsible for
+    ``release_stream`` once the producer has closed the channel.
     """
 
     channel: (
@@ -177,6 +178,8 @@ class InFlightStreamTurn:
     )
     prompt_fingerprint: str
     started_at: float
+    task: asyncio.Task | None = None
+    client: Any | None = None
 
 
 # Guarded by the SAME ``_lock`` as ``_inflight`` (not a separate mutex) so the
@@ -230,6 +233,24 @@ async def release_stream(session_id: str) -> None:
 def get_stream(session_id: str) -> InFlightStreamTurn | None:
     """Lookup helper — used by HTTP layer to detect attach vs new."""
     return _inflight_streams.get(session_id)
+
+
+def set_stream_task(session_id: str, task: asyncio.Task) -> None:
+    """Attach the spawned producer task to an existing streaming turn."""
+    entry = _inflight_streams.get(session_id)
+    if entry is not None:
+        entry.task = task
+
+
+def set_client(session_id: str, client: Any) -> None:
+    """Attach the active SDK client so interrupt can terminate its subprocess."""
+    entry = _inflight.get(session_id)
+    if entry is not None:
+        entry.client = client
+        return
+    stream_entry = _inflight_streams.get(session_id)
+    if stream_entry is not None:
+        stream_entry.client = client
 
 
 def stream_stats() -> dict:

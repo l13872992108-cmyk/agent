@@ -31,7 +31,7 @@ from security import (
     register_skill_content,
 )
 
-from .. import csip, sessions
+from .. import csip, inflight, sessions
 from . import pool as pool
 from . import workspace as ws
 from .attachments import write_attachments
@@ -195,6 +195,7 @@ async def _stream_producer(
         # path so a failed attempt doesn't leave the session marked busy.
         async def _attempt(opts):
             cl, pooled = await _acquire_stream_client(session_id, opts)
+            inflight.set_client(session_id, cl)
             pool.mark_in_use(session_id)
             try:
                 await cl.query(feedback)
@@ -439,6 +440,7 @@ async def _run_skill_stream_producer(
         timeout = config.get_request_timeout(project_name)
 
         client, used_pool = await _acquire_stream_client(session_id, options)
+        inflight.set_client(session_id, client)
         pool.mark_in_use(session_id)
         try:
             await client.query(skill_prompt.prompt)

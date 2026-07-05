@@ -281,6 +281,25 @@ def test_collect_flags_invalid_utf8_for_text_media(tmp_path):
     assert c.format_issue == "invalid_utf8"
 
 
+def test_collect_accepts_utf8_split_at_format_check_boundary(tmp_path):
+    """The cheap UTF-8 check must not reject a valid file only because the
+    read window ends in the middle of a multi-byte character."""
+    workspace = tmp_path / "ws"
+    out = workspace / "output"
+    out.mkdir(parents=True)
+    prefix = b"a" * (scanner._FORMAT_CHECK_HEAD_BYTES - 1)
+    (out / "report.html").write_bytes(prefix + "中".encode())
+
+    [c] = scanner.collect_declared_outputs(
+        workspace,
+        [_Spec(name="report.html", media_type="text/html")],
+    )
+
+    assert c.exists is True
+    assert c.format_issue is None
+    assert c.is_valid is True
+
+
 def test_collect_does_not_check_utf8_for_binary_media(tmp_path):
     """Binary media types skip the UTF-8 check (PNG headers aren't UTF-8)."""
     workspace = tmp_path / "ws"

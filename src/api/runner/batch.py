@@ -40,7 +40,7 @@ from security import (
 )
 from security.guard import _MARKER_REANCHOR
 
-from .. import csip, sessions, storage
+from .. import csip, inflight, sessions, storage
 from ..chat import collect_turn, generate_clean_summary
 from . import pool as pool
 from . import workspace as ws
@@ -436,6 +436,8 @@ async def _run_turn(
     try:
         client = ClaudeSDKClient(options=options)
         await client.connect()
+        if session_id is not None:
+            inflight.set_client(session_id, client)
         try:
             await client.query(prompt)
             result = await _collect_with_outputs_retry(

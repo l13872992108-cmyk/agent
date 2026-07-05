@@ -1430,6 +1430,52 @@ async def test_interrupt_calls_pooled_client(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_interrupt_disconnects_and_evicts_pooled_client(monkeypatch, tmp_path):
+    """After interrupt, the cached SDK client must be torn down so its CLI
+    subprocess cannot keep running after the platform task was cancelled."""
+    sid = sessions.new_session_id()
+    fake = _FakeClient(options=None)
+    runner._pool[sid] = fake
+    runner._pool_last_use[sid] = 123.0
+    runner._in_use.add(sid)
+
+    result = await runner.interrupt_turn(sid)
+
+    assert result["client_interrupted"] is True
+    assert fake.disconnected is True
+    assert sid not in runner._pool
+    assert sid not in runner._pool_last_use
+
+
+@pytest.mark.asyncio
+async def test_interrupt_disconnects_active_inflight_client_without_pool(
+    monkeypatch, tmp_path
+):
+    """Cold-path turns have a live SDK client before it is cached; interrupt
+    still needs that handle to terminate the CLI subprocess."""
+    from api import inflight
+
+    sid = sessions.new_session_id()
+    fake = _FakeClient(options=None)
+    task = asyncio.create_task(asyncio.sleep(60))
+    import time
+
+    inflight._inflight[sid] = inflight.InFlightTurn(
+        prompt_fingerprint="x" * 40,
+        task=task,
+        started_at=time.monotonic(),
+        client=fake,
+    )
+
+    result = await runner.interrupt_turn(sid)
+
+    assert result["client_interrupted"] is True
+    assert fake.disconnected is True
+    assert result["task_cancelled"] is True
+    inflight._inflight.pop(sid, None)
+
+
+@pytest.mark.asyncio
 async def test_interrupt_swallows_client_failure(monkeypatch, tmp_path):
     """If client.interrupt() raises (e.g. stream already closed), interrupt_turn
     must NOT propagate — falls back to task cancellation, returns the flag."""
@@ -1477,6 +1523,81 @@ async def test_interrupt_cancels_inflight_task(monkeypatch, tmp_path):
     assert result["task_cancelled"] is True
     assert cancelled.is_set(), "task did not actually unwind"
     assert task.done()
+    inflight._inflight.pop(sid, None)
+
+
+@pytest.mark.asyncio
+async def test_interrupt_cancels_streaming_task(monkeypatch, tmp_path):
+    """Streaming turns live in ``_inflight_streams`` rather than ``_inflight``;
+    interrupt must cancel that producer too."""
+    from api import inflight
+    from api.chat.channel import EventChannel
+
+    sid = sessions.new_session_id()
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def _stream_turn():
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    task = asyncio.create_task(_stream_turn())
+    import time
+
+    inflight._inflight_streams[sid] = inflight.InFlightStreamTurn(
+        channel=EventChannel(),
+        prompt_fingerprint="x" * 40,
+        started_at=time.monotonic(),
+        task=task,
+    )
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    result = await runner.interrupt_turn(sid)
+
+    assert result["task_cancelled"] is True
+    assert cancelled.is_set(), "streaming task did not unwind"
+    assert task.done()
+    inflight._inflight_streams.pop(sid, None)
+
+
+@pytest.mark.asyncio
+async def test_interrupt_does_not_wait_seconds_for_stubborn_task(monkeypatch, tmp_path):
+    """A task that is slow to unwind after cancellation must not make the
+    interrupt endpoint feel stuck."""
+    from api import inflight
+
+    sid = sessions.new_session_id()
+    started = asyncio.Event()
+
+    async def _stubborn_turn():
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await asyncio.sleep(60)
+            raise
+
+    task = asyncio.create_task(_stubborn_turn())
+    import time
+
+    inflight._inflight[sid] = inflight.InFlightTurn(
+        prompt_fingerprint="x" * 40,
+        task=task,
+        started_at=time.monotonic(),
+    )
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    started_at = time.monotonic()
+    result = await runner.interrupt_turn(sid)
+    elapsed = time.monotonic() - started_at
+
+    assert result["task_cancelled"] is True
+    assert elapsed < 1.0
+    assert task.cancelled()
     inflight._inflight.pop(sid, None)
 
 

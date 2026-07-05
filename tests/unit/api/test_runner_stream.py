@@ -1711,6 +1711,66 @@ def test_demote_terminal_state_if_outputs_missing(tmp_path):
     assert out2 is terminal
 
 
+def test_demote_terminal_state_if_completed_before_final_output_stage(tmp_path):
+    """A premature completed marker must not close a staged workflow.
+
+    A model can satisfy the terminal filename check by writing placeholder
+    final outputs too early. If the marker still points at an earlier stage,
+    keep the session open instead of treating the turn as workflow-complete.
+    """
+    from types import SimpleNamespace
+
+    demote = runner_stream.demote_terminal_state_if_outputs_missing
+    ws = tmp_path / "ws"
+    (ws / "output").mkdir(parents=True)
+    (ws / "output" / "positioning-report.md").write_text(
+        "# placeholder", encoding="utf-8"
+    )
+    (ws / "output" / "figures.json").write_text("[]", encoding="utf-8")
+    (ws / "output" / "positioning-report.html").write_text(
+        "<html></html>", encoding="utf-8"
+    )
+
+    outputs = [
+        SimpleNamespace(
+            name="positioning-report.md",
+            required=True,
+            media_type="text/markdown",
+            description=None,
+            stage="step6_fit",
+        ),
+        SimpleNamespace(
+            name="figures.json",
+            required=True,
+            media_type="application/json",
+            description=None,
+            stage="step6_fit",
+        ),
+        SimpleNamespace(
+            name="positioning-report.html",
+            required=True,
+            media_type="text/html",
+            description=None,
+            stage="step7_decks",
+        ),
+    ]
+    premature = {
+        "status": "completed",
+        "is_final": True,
+        "stage_id": "step2_sectors",
+        "gate_id": None,
+    }
+
+    demoted, issues = demote(premature, str(ws), outputs)
+
+    assert issues == [("step2_sectors", "terminal_stage_not_allowed")]
+    assert demoted is not premature
+    assert demoted["status"] == "blocked"
+    assert demoted["is_final"] is False
+    assert demoted["user_action_required"] == "retry"
+    assert demoted["blocking_reason"] == "invalid_terminal_stage:step2_sectors"
+
+
 def test_demote_gate_state_if_stage_outputs_missing(tmp_path):
     """Per-step gate guard: an output tagged ``stage=<id>`` must be on disk
     before the turn pauses at that stage's waiting gate. Missing → demoted to

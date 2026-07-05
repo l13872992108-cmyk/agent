@@ -75,7 +75,18 @@ def demote_terminal_state_if_outputs_missing(
 
     issues = required_issues(collect_declared_outputs(Path(workspace), declared))
     if not issues:
-        return state, []
+        terminal_stage = _declared_terminal_stage(declared)
+        if terminal_stage is None or state.get("stage_id") == terminal_stage:
+            return state, []
+
+        stage_id = state.get("stage_id") or "<missing>"
+        demoted = dict(state)
+        demoted["status"] = "blocked"
+        demoted["is_final"] = False
+        demoted["user_action_required"] = "retry"
+        demoted["gate_id"] = None
+        demoted["blocking_reason"] = f"invalid_terminal_stage:{stage_id}"
+        return demoted, [(stage_id, "terminal_stage_not_allowed")]
 
     demoted = dict(state)
     demoted["status"] = "blocked"
@@ -86,6 +97,24 @@ def demote_terminal_state_if_outputs_missing(
         n for n, _ in issues
     )
     return demoted, issues
+
+
+def _declared_terminal_stage(outputs: Iterable[Any]) -> str | None:
+    """Infer the only stage allowed to emit ``status=completed``.
+
+    Staged CSIP outputs are ordered by the skill's frontmatter. The final
+    required staged output is the runtime's best generic signal for the stage
+    where workflow completion is legal. Skills with no staged required outputs
+    keep legacy behavior.
+    """
+    terminal_stage: str | None = None
+    for output in outputs:
+        if getattr(output, "required", True) is False:
+            continue
+        stage = getattr(output, "stage", None)
+        if stage:
+            terminal_stage = stage
+    return terminal_stage
 
 
 # Statuses where the turn is handing control back to the user at a step's gate

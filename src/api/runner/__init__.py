@@ -95,6 +95,8 @@ _provision_workspace = _ws.provision_workspace
 # interrupt_turn — spans pool (active client) + inflight (active task)
 # ---------------------------------------------------------------------------
 
+_INTERRUPT_UNWIND_TIMEOUT_SECONDS = 0.5
+
 
 async def interrupt_turn(session_id: str) -> dict:
     """Interrupt the in-flight turn for ``session_id`` without closing the session.
@@ -121,7 +123,7 @@ async def interrupt_turn(session_id: str) -> dict:
     - ``[interrupt-sdk]`` — ``client.interrupt()`` outcome + duration.
     - ``[interrupt-task]`` — ``task.cancel()`` issued (no time data — the
       cancel itself is sync).
-    - ``[interrupt-unwind]`` — outcome of the ≤5 s wait: ``unwound`` /
+    - ``[interrupt-unwind]`` — outcome of the short wait: ``unwound`` /
       ``timeout`` / ``raised`` + duration.
     - ``[interrupt-done]`` — final summary with total wall-clock so the
       backend's ``[interrupt-call]`` round-trip can be compared.
@@ -134,35 +136,46 @@ async def interrupt_turn(session_id: str) -> dict:
     unwind_outcome: str | None = None  # unwound / timeout / raised / not_applicable
     unwind_raised_exc: str = ""
 
-    pooled = _pool_mod.get_cached(session_id)
     entry = inflight.get(session_id)
     stream_entry = inflight.get_stream(session_id)
+    pooled = _pool_mod.get_cached(session_id)
+    active_client = (
+        entry.client if entry is not None and entry.client is not None else None
+    )
+    if active_client is None and stream_entry is not None:
+        active_client = stream_entry.client
+    interrupt_client = pooled or active_client
     sub_count = (
         getattr(stream_entry.channel, "subscriber_count", None)
         if stream_entry is not None
         else None
     )
+    task = entry.task if entry is not None else None
+    started_at = entry.started_at if entry is not None else None
+    if task is None and stream_entry is not None:
+        task = stream_entry.task
+        started_at = stream_entry.started_at
     task_age_ms = (
         # monotonic matches the clock used at registration in inflight.py;
         # mixing time.time + monotonic deltas would mis-report on NTP jumps.
-        int((time.monotonic() - entry.started_at) * 1000) if entry is not None else None
+        int((time.monotonic() - started_at) * 1000) if started_at is not None else None
     )
     logger.info(
         "[interrupt-state] session=%s pool=%s inflight=%s task_age_ms=%s "
         "task_done=%s stream=%s subs=%s",
         session_id,
-        pooled is not None,
+        interrupt_client is not None,
         entry is not None,
         task_age_ms,
-        (entry.task.done() if entry is not None else None),
+        (task.done() if task is not None else None),
         stream_entry is not None,
         sub_count,
     )
 
-    if pooled is not None:
+    if interrupt_client is not None:
         sdk_t0 = time.monotonic()
         try:
-            await pooled.interrupt()
+            await interrupt_client.interrupt()
             interrupted_client = True
             sdk_ms = int((time.monotonic() - sdk_t0) * 1000)
             logger.info(
@@ -180,19 +193,35 @@ async def interrupt_turn(session_id: str) -> dict:
                 sdk_ms,
                 exc,
             )
+        evicted = _pool_mod.evict(session_id) or interrupt_client
+        try:
+            await evicted.disconnect()
+            logger.info("[interrupt-sdk] session=%s outcome=disconnected", session_id)
+        except Exception as exc:
+            logger.warning(
+                "[interrupt-sdk] session=%s outcome=disconnect_failed exc=%r",
+                session_id,
+                exc,
+            )
+        _pool_mod.unmark_in_use(session_id)
 
-    if entry is not None and not entry.task.done():
-        entry.task.cancel()
+    if task is not None and not task.done():
+        task.cancel()
         cancelled_task = True
         logger.info("[interrupt-task] session=%s outcome=cancel_issued", session_id)
         # Synchronous semantics: wait for the task to actually unwind so
-        # ``turn_status=cancelled`` is persisted before we return. Cap the
-        # wait so a hung SDK subprocess can't block this endpoint
-        # indefinitely; if the timeout fires the task is still cancelled,
-        # the caller just won't get the post-cancel state in the response.
+        # ``turn_status=cancelled`` is persisted before we return when the
+        # task cooperates immediately. Keep the budget short: the user has
+        # already asked to stop, and a hung SDK/tool stack must not leave the
+        # stop button spinning for seconds. If the timeout fires the task is
+        # still cancelled; the caller just won't get the post-cancel state in
+        # the response.
         unwind_t0 = time.monotonic()
         try:
-            await asyncio.wait_for(entry.task, timeout=5.0)
+            await asyncio.wait_for(
+                task,
+                timeout=_INTERRUPT_UNWIND_TIMEOUT_SECONDS,
+            )
             unwind_outcome = "unwound"
         except asyncio.CancelledError:
             unwind_outcome = "unwound"  # expected — that's what we just asked for
@@ -222,7 +251,7 @@ async def interrupt_turn(session_id: str) -> dict:
                 unwind_outcome,
                 unwind_ms,
             )
-    elif entry is not None:
+    elif task is not None:
         # task.done() — racy: it finished naturally between the snapshot and
         # this branch. Don't log a warning, just note that no cancel was needed.
         unwind_outcome = "not_applicable"

@@ -33,6 +33,7 @@ Conventions:
 
 from __future__ import annotations
 
+import codecs
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -180,7 +181,8 @@ def _detect_format_issue(path: Path, media_type: str | None) -> str | None:
     try:
         with path.open("rb") as fh:
             head = fh.read(_FORMAT_CHECK_HEAD_BYTES)
-        head.decode("utf-8")
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        decoder.decode(head, final=size <= len(head))
     except (OSError, UnicodeDecodeError):
         return "invalid_utf8"
     return None

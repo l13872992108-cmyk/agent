@@ -42,10 +42,11 @@ _audit = get_audit_logger()
 _producer_tasks: set[asyncio.Task[None]] = set()
 
 
-def _spawn_producer(coro) -> None:
+def _spawn_producer(coro) -> asyncio.Task[None]:
     task = asyncio.create_task(coro)
     _producer_tasks.add(task)
     task.add_done_callback(_producer_tasks.discard)
+    return task
 
 
 def _flag(name: str) -> bool:
@@ -107,7 +108,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         if verdict == "new":
             thinking_channel = EventChannel(backlog=200)
             inflight.register_thinking_channel(session_id, thinking_channel)
-            _spawn_producer(
+            task = _spawn_producer(
                 runner._stream_producer(
                     session_id=session_id,
                     feedback=req.feedback,
@@ -116,6 +117,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
                     thinking_channel=thinking_channel,
                 )
             )
+            inflight.set_stream_task(session_id, task)
 
         sub = await entry.channel.subscribe()
 
@@ -194,7 +196,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
         # /thinking the moment it receives our ``session_id`` event).
         thinking_channel = EventChannel(backlog=200)
         inflight.register_thinking_channel(session_id, thinking_channel)
-        _spawn_producer(
+        task = _spawn_producer(
             runner._run_skill_stream_producer(
                 session_id=session_id,
                 skill_name=skill_name,
@@ -207,6 +209,7 @@ def register(app: FastAPI, limiter: Limiter) -> None:
                 attachments=req.attachments,
             )
         )
+        inflight.set_stream_task(session_id, task)
 
         async def _gen() -> AsyncIterator[bytes]:
             event_id = 0
