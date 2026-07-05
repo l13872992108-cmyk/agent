@@ -1771,6 +1771,23 @@ def test_demote_terminal_state_if_completed_before_final_output_stage(tmp_path):
     assert demoted["blocking_reason"] == "invalid_terminal_stage:step2_sectors"
 
 
+def test_outputs_retry_prompt_mentions_terminal_stage_violation():
+    """The SSE retry prompt must explain the allowed terminal stage when
+    the model marks completion too early; a generic "reason=terminal_stage
+    not_allowed" is too vague for the second pass to recover reliably."""
+    prompt = runner_batch._build_outputs_retry_prompt(
+        [("step2_sectors", "terminal_stage_not_allowed")],
+        terminal_stage="step7_review",
+    )
+
+    assert "step2_sectors" in prompt
+    assert "step7_review" in prompt
+    assert "只有 `step7_review`" in prompt
+    assert "completed" in prompt
+    assert "不要在这里结束工作流" in prompt
+    assert "重新输出一条正确的 [STATE: ...] marker" in prompt
+
+
 def test_demote_gate_state_if_stage_outputs_missing(tmp_path):
     """Per-step gate guard: an output tagged ``stage=<id>`` must be on disk
     before the turn pauses at that stage's waiting gate. Missing → demoted to

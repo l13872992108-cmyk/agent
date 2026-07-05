@@ -29,6 +29,7 @@ from .. import sse_protocol as proto
 from . import pool as pool
 from .stream_classify import (
     _classify_terminal_reason,
+    _declared_terminal_stage,
     demote_gate_state_if_stage_outputs_missing,
     demote_terminal_state_if_outputs_missing,
 )
@@ -435,6 +436,7 @@ async def _drive_stream_turn(
                     _build_outputs_retry_prompt(
                         pending_outputs_issues,
                         Path(workspace) if workspace else None,
+                        terminal_stage=_declared_terminal_stage(catalog.outputs),
                     )
                 )
                 async for ch, evt in stream_events.stream_turn(

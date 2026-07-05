@@ -46,6 +46,7 @@ from . import pool as pool
 from . import workspace as ws
 from .attachments import write_attachments
 from .stream_classify import (
+    _declared_terminal_stage,
     demote_gate_state_if_stage_outputs_missing,
     demote_terminal_state_if_outputs_missing,
 )
@@ -82,7 +83,10 @@ def _apply_output_block_escalation(state: dict, prior_output_block_count: int) -
 
 
 def _build_outputs_retry_prompt(
-    issues: list[tuple[str, str]], workspace: Path | None = None
+    issues: list[tuple[str, str]],
+    workspace: Path | None = None,
+    *,
+    terminal_stage: str | None = None,
 ) -> str:
     """Compose the corrective ``[平台校验]`` user message for the retry.
 
@@ -104,7 +108,22 @@ def _build_outputs_retry_prompt(
             found = sorted(p.name for p in output_dir.iterdir() if p.is_file())
 
     bullets = []
+    needs_marker_retry = False
     for name, reason in issues:
+        if reason == "terminal_stage_not_allowed":
+            needs_marker_retry = True
+            if terminal_stage:
+                bullets.append(
+                    f"- `{name}`：你把工作流提前标成了 completed。"
+                    f"只有 `{terminal_stage}` 这个 stage 可以返回 `status=completed`；"
+                    f"当前这个 stage 先继续推进，不要在这里结束工作流。"
+                )
+            else:
+                bullets.append(
+                    f"- `{name}`：你把工作流提前标成了 completed。"
+                    "当前这个 stage 还不能结束工作流；请改回非 completed 状态。"
+                )
+            continue
         if reason == "missing":
             bullets.append(
                 f"- `{name}`：在 output/ 目录下找不到。"
@@ -125,12 +144,22 @@ def _build_outputs_retry_prompt(
         else:
             bullets.append(f"- `{name}`：{reason}")
 
+    if needs_marker_retry:
+        tail = (
+            "\n\n请修正后重新输出一条正确的 [STATE: ...] marker，"
+            "不要在这个 stage 标成 completed。"
+        )
+    else:
+        tail = (
+            "\n\n请修正后回应一句简短确认（不需要重写 [STATE: ...] marker，"
+            "也不需要解释原因，专注修正即可）。"
+        )
+
     return (
         "[平台校验] 你声明的 csip.outputs 必填产物有以下问题：\n"
         + "\n".join(bullets)
         + format_present_files_hint(found)
-        + "\n\n请修正后回应一句简短确认（不需要重写 [STATE: ...] marker，"
-        "也不需要解释原因，专注修正即可）。"
+        + tail
     )
 
 
@@ -244,7 +273,13 @@ async def _collect_with_outputs_retry(
         workspace,
         [(n, r) for n, r in issues],
     )
-    await client.query(_build_outputs_retry_prompt(issues, workspace))
+    await client.query(
+        _build_outputs_retry_prompt(
+            issues,
+            workspace,
+            terminal_stage=_declared_terminal_stage(catalog.outputs),
+        )
+    )
     retry = await collect_turn(
         client,
         catalog,
