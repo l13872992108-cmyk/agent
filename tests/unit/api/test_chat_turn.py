@@ -7,6 +7,8 @@ import asyncio
 
 import pytest
 
+from api.chat import context_usage as context_usage_mod
+from api.chat import marker_retry as marker_retry_mod
 from api.chat import turn as stream_mod
 from api.csip import StageCatalog
 
@@ -620,6 +622,9 @@ async def test_collect_turn_raises_timeout_when_stream_hangs(monkeypatch):
         "Do not advance to the next stage",
         "Do not call any tool",
         "for the turn you just finished",
+        "state-machine snapshot",
+        "declared terminal stage",
+        "exact stage_id from the workflow context",
         "ONLY that single marker line",
     ],
 )
@@ -628,7 +633,7 @@ def test_retry_nudge_carries_explicit_stop_directives(phrase):
     audit logs. Removing any one of them silently re-opens the door for
     that mode (e.g. dropping ``Do not call any tool`` lets the model
     relaunch KB queries during retry instead of emitting the marker)."""
-    assert phrase in stream_mod._RETRY_NUDGE
+    assert phrase in marker_retry_mod.RETRY_NUDGE
 
 
 @pytest.mark.asyncio
@@ -659,6 +664,9 @@ async def test_retry_nudge_actually_dispatched_to_client_with_stop_directives():
     # made it across, not just the opening sentence.
     assert "did not include the required [STATE: ...] marker" in nudge_sent
     assert "STOP. Do not continue the workflow" in nudge_sent
+    assert "state-machine snapshot" in nudge_sent
+    assert "declared terminal stage" in nudge_sent
+    assert "exact stage_id from the workflow context" in nudge_sent
     assert "ONLY that single marker line" in nudge_sent
 
 
@@ -819,7 +827,7 @@ def test_compute_retry_timeout_scales_with_main_timeout(main_timeout, expected):
     small projects from arithmetic underflows; the //4 ratio gives heavy
     workloads enough headroom for the model to finish stage output during
     the retry pass instead of being killed mid-write."""
-    assert stream_mod._compute_retry_timeout(main_timeout) == expected
+    assert marker_retry_mod.compute_retry_timeout(main_timeout) == expected
 
 
 def test_retry_timeout_floor_is_at_least_one_minute():
@@ -827,8 +835,8 @@ def test_retry_timeout_floor_is_at_least_one_minute():
     typo, env override of 5), the retry floor is 60s. Going below that
     would force the model to emit the marker faster than network latency
     + first-token time on a normal API call."""
-    assert stream_mod._compute_retry_timeout(0) >= 60
-    assert stream_mod._compute_retry_timeout(1) >= 60
+    assert marker_retry_mod.compute_retry_timeout(0) >= 60
+    assert marker_retry_mod.compute_retry_timeout(1) >= 60
 
 
 # ---------------------------------------------------------------------------
@@ -924,7 +932,7 @@ async def test_collect_turn_logs_context_usage_when_enabled(caplog, monkeypatch)
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _Client([_turn(text)])
 
-    monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
+    monkeypatch.setattr(context_usage_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
     app_logger = logging.getLogger("api.chat.turn")
     app_logger.addHandler(caplog.handler)
     app_logger.setLevel(logging.INFO)
@@ -944,7 +952,7 @@ async def test_collect_turn_logs_context_usage_when_enabled(caplog, monkeypatch)
 
 @pytest.mark.asyncio
 async def test_collect_turn_normalizes_percentage_shape_fraction(caplog, monkeypatch):
-    """SDK semantics for ``percentage``: fraction in [0, 1]. ``_log_context_usage``
+    """SDK semantics for ``percentage``: fraction in [0, 1]. ``log_context_usage``
     multiplies by 100 to render a human-readable %. Pin the heuristic so a
     refactor that double-multiplies (or drops the multiply) is caught."""
     import logging
@@ -967,7 +975,7 @@ async def test_collect_turn_normalizes_percentage_shape_fraction(caplog, monkeyp
 
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _Client([_turn(text)])
-    monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
+    monkeypatch.setattr(context_usage_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
     app_logger = logging.getLogger("api.chat.turn")
     app_logger.addHandler(caplog.handler)
     app_logger.setLevel(logging.INFO)
@@ -1006,7 +1014,7 @@ async def test_collect_turn_normalizes_percentage_shape_already_percent(
 
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _Client([_turn(text)])
-    monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
+    monkeypatch.setattr(context_usage_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
     app_logger = logging.getLogger("api.chat.turn")
     app_logger.addHandler(caplog.handler)
     app_logger.setLevel(logging.INFO)
@@ -1032,7 +1040,7 @@ async def test_collect_turn_context_usage_handles_missing_fields(caplog, monkeyp
 
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _Client([_turn(text)])
-    monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
+    monkeypatch.setattr(context_usage_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
     app_logger = logging.getLogger("api.chat.turn")
     app_logger.addHandler(caplog.handler)
     app_logger.setLevel(logging.INFO)
@@ -1126,7 +1134,7 @@ async def test_collect_turn_skips_context_usage_when_disabled(monkeypatch):
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _Client([_turn(text)])
 
-    monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_ENABLED", False)
+    monkeypatch.setattr(context_usage_mod, "_CONTEXT_USAGE_PROBE_ENABLED", False)
     await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
     assert client.context_calls == 0, "probe must not run when CONTEXT_USAGE_PROBE=0"
 
@@ -1142,7 +1150,7 @@ async def test_collect_turn_swallows_context_usage_errors(monkeypatch):
 
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _Client([_turn(text)])
-    monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
+    monkeypatch.setattr(context_usage_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
     # Must not raise.
     result = await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
     assert result["done"] is True
@@ -1160,8 +1168,8 @@ async def test_collect_turn_swallows_context_usage_timeout(monkeypatch):
 
     text = "ok\n[STATE: stage=s1 status=completed user_action=none]"
     client = _Client([_turn(text)])
-    monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
-    monkeypatch.setattr(stream_mod, "_CONTEXT_USAGE_PROBE_TIMEOUT", 0.05)
+    monkeypatch.setattr(context_usage_mod, "_CONTEXT_USAGE_PROBE_ENABLED", True)
+    monkeypatch.setattr(context_usage_mod, "_CONTEXT_USAGE_PROBE_TIMEOUT", 0.05)
     result = await stream_mod.collect_turn(client, StageCatalog(), timeout=5)  # type: ignore[arg-type]
     assert result["done"] is True
 

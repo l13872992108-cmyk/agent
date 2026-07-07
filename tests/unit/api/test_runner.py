@@ -11,6 +11,7 @@ from api import runner, sessions
 from api.runner import (
     batch as runner_batch,
 )
+from api.runner import outputs_retry as runner_outputs_retry
 from api.runner import (
     workspace as runner_workspace,
 )
@@ -81,7 +82,7 @@ def _patch_run_dependencies(monkeypatch, *, collect_result: dict, project_root):
     ):
         return collect_result
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _fake_collect)
     monkeypatch.setattr(
         runner_workspace,
         "provision_workspace",
@@ -230,7 +231,7 @@ csip:
     ):
         return collect_result
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _fake_collect)
     monkeypatch.setattr(
         runner_batch, "generate_clean_summary", AsyncMock(return_value="ignored")
     )
@@ -330,7 +331,7 @@ async def test_run_skill_retries_once_when_required_output_missing(
             )
         return next(turns)
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
         session_id=sid,
@@ -393,7 +394,7 @@ async def test_run_skill_retries_in_conversation_when_output_empty(
             (out_dir / "final_report.md").write_text("# real report", encoding="utf-8")
         return completed_turn
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
         session_id=sid,
@@ -454,7 +455,7 @@ async def test_run_skill_retry_uses_same_pooled_client(
             )
         return completed_turn
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _fake_collect)
 
     await runner.run_skill(
         session_id=sid,
@@ -518,7 +519,7 @@ async def test_run_skill_blocks_when_required_output_still_missing_after_retry(
         # File never gets written, even on retry.
         return completed_turn
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
         session_id=sid,
@@ -599,7 +600,7 @@ async def test_run_skill_blocks_when_stage_output_missing_at_gate(
         call_count["n"] += 1
         return gate_turn
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _fake_collect)
 
     result = await runner.run_skill(
         session_id=sid,
@@ -629,7 +630,7 @@ async def test_run_skill_disconnects_client_even_on_collect_failure(
     async def _boom(*args, **kwargs):
         raise RuntimeError("collect failed")
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _boom)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _boom)
     sid = sessions.new_session_id()
     with pytest.raises(RuntimeError, match="collect failed"):
         await runner.run_skill(
@@ -727,7 +728,7 @@ async def test_chat_uses_stored_workspace(monkeypatch, tmp_path):
             "cost_usd": 0.0,
         }
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _capture)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _capture)
     await runner.chat(session_id=sid, feedback="continue")
 
     options = captured["client_options"]
@@ -902,7 +903,7 @@ async def test_restart_resume_end_to_end(monkeypatch, tmp_path):
             "cost_usd": 0.0,
         }
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _fake_collect)
 
     # 4. Drive the lifespan restart-recovery sequence.
     resumable = await sessions.reconcile_orphaned_turns(
@@ -1178,7 +1179,7 @@ async def test_pool_failure_in_cold_path_disconnects_and_does_not_cache(
     async def _boom(*args, **kwargs):
         raise RuntimeError("collect failed")
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _boom)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _boom)
     sid = sessions.new_session_id()
     with pytest.raises(RuntimeError, match="collect failed"):
         await runner.run_skill(
@@ -1390,7 +1391,7 @@ async def test_pool_in_use_set_cleared_after_failed_turn(monkeypatch, tmp_path):
     async def _boom(*args, **kwargs):
         raise RuntimeError("collect failed")
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _boom)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _boom)
     sid = sessions.new_session_id()
     with pytest.raises(RuntimeError):
         await runner.run_skill(

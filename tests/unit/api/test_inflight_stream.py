@@ -171,7 +171,8 @@ async def test_await_thinking_channel_resets_between_turns():
     first turn's event is still set" bug."""
     ch1 = EventChannel()
     inflight.register_thinking_channel("sess-cycle", ch1)
-    assert await inflight.await_thinking_channel("sess-cycle", timeout=0.1) is ch1
+    got_existing = await inflight.await_thinking_channel("sess-cycle", timeout=0.1)
+    assert got_existing is ch1
     inflight.unregister_thinking_channel("sess-cycle")
 
     # Now: no channel, no event. await should time out cleanly.

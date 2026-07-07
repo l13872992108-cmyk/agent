@@ -9,7 +9,7 @@ Audit prompt-surface changes against the platform's prompt governance. Authorita
 
 ## What counts as a prompt surface
 
-Any model-visible string. The canonical inventory lives in `.claude/prompt-inventory.md` "清单表". Surfaces: `_UNTRUSTED_DATA_ANCHOR` / `_TOOL_DISPATCH_POLICY` (`src/config.py`), the `_*_REFERENCE_HEADER` / `_STAGE_MANIFEST_TEMPLATE` / `_OUTPUTS_BLOCK_HEADER` family (`src/api/csip.py`), `_RETRY_NUDGE` (`src/api/chat/turn.py`), `_RESUME_NUDGE_BASE` (`src/api/runner/__init__.py`), `_SUMMARY_PROMPT` (`src/api/chat/summary.py`), `_TOOL_DESCRIPTION` / `_ASK_DESCRIPTION` / `_LIST_DESCRIPTION` (`src/mcp_servers/*.py`), and any `SKILL.md` body under `project_sources/skills/`.
+Any model-visible string. The canonical inventory lives in `.claude/prompt-inventory.md` "清单表". Surfaces: `_UNTRUSTED_DATA_ANCHOR` / `_TOOL_DISPATCH_POLICY` (`src/config.py`), the `_*_REFERENCE_HEADER` / `_STAGE_MANIFEST_TEMPLATE` / `_OUTPUTS_BLOCK_HEADER` family (`src/api/csip.py`), `RETRY_NUDGE` (`src/api/chat/marker_retry.py`), `_RESUME_NUDGE_BASE` (`src/api/runner/__init__.py`), `_SUMMARY_PROMPT` (`src/api/chat/summary.py`), `_TOOL_DESCRIPTION` / `_ASK_DESCRIPTION` / `_LIST_DESCRIPTION` (`src/mcp_servers/*.py`), and any `SKILL.md` body under `project_sources/skills/`.
 
 ## Review procedure
 

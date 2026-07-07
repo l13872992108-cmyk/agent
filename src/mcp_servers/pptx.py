@@ -31,7 +31,6 @@ Severity split (tuned on real decks — see the design notes in the PR):
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +44,8 @@ from skill_report_validators.pptx import err as _err
 from skill_report_validators.pptx import validate_deck_file
 
 from _logging import get_logger
+
+from ._tool_result import json_result
 
 logger = get_logger(__name__)
 
@@ -77,11 +78,7 @@ async def run_validate_deck(workspace: Path, args: dict[str, Any]) -> dict[str, 
         len(result.get("failures") or []),
         len(result.get("warnings") or []),
     )
-    return {
-        "content": [
-            {"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}
-        ]
-    }
+    return json_result(result)
 
 
 def build_pptx_server(workspace: str | Path) -> Any:

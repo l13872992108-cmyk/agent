@@ -34,6 +34,8 @@ import _load_metrics
 from _logging import current_session, get_logger
 from _request_usage import record_online_search
 
+from ._tool_result import error_result, text_result
+
 logger = get_logger(__name__)
 
 _DASHSCOPE_API_KEY = os.environ.get("DASHSCOPE_API_KEY", "")
@@ -424,10 +426,7 @@ async def search(args: dict[str, Any]) -> dict[str, Any]:
     """Execute a web search; returns plain text answer + sources."""
     query = args.get("query", "")
     if not query:
-        return {
-            "content": [{"type": "text", "text": "Error: query is required."}],
-            "is_error": True,
-        }
+        return error_result("Error: query is required.")
 
     if _DEBUG:
         logger.debug("[online-search] TOOL CALL | query=%r", query)
@@ -445,7 +444,9 @@ async def search(args: dict[str, Any]) -> dict[str, Any]:
             result[:200],
         )
 
-    return {"content": [{"type": "text", "text": result}]}
+    if result.startswith("Error:"):
+        return error_result(result)
+    return text_result(result)
 
 
 def build_online_search_server() -> Any:

@@ -4,9 +4,9 @@
 of truth** for every ``mcp__<server>__<tool>`` name the model can see. Two
 consumers depend on it being complete:
 
-- ``config._build_options`` — what's in ``allowed_tools`` (well, this path
-  actually re-imports each module's ``TOOL_NAMES`` directly, so a missing
-  aggregate row doesn't break tool registration; that's the trap).
+- ``config._build_options`` — what's in ``allowed_tools``. This now consumes
+  the descriptor catalog too, so runtime exposure and redaction share the same
+  tool-name source.
 - ``security.register_mcp_tool_names`` — the **output-redaction denylist**.
   Run at app startup over ``ALL_MCP_TOOL_NAMES``. A new MCP server that's
   wired into ``config.py`` (so the tool runs) but absent from

@@ -26,6 +26,7 @@ from claude_agent_sdk._errors import CLIConnectionError, ProcessError
 import _load_metrics
 import config
 from _logging import get_logger, set_session
+from api import sdk_stderr
 from security import (
     check_prompt_injection,
     register_skill_content,
@@ -36,12 +37,11 @@ from . import pool as pool
 from . import workspace as ws
 from .attachments import write_attachments
 
-# Facade re-export: ``test_runner_stream.test_classify_terminal_reason_unit_cases``
-# accesses this symbol via ``api.runner.stream._classify_terminal_reason``. The
-# producers themselves don't call it (it's invoked inside _drive_stream_turn),
-# so this import has no other purpose than keeping the public access path stable.
+# Facade re-export: tests access this via
+# ``api.runner.stream.classify_terminal_reason``. Producers themselves don't call
+# it (it's invoked inside _drive_stream_turn).
 from .stream_classify import (
-    _classify_terminal_reason as _classify_terminal_reason,
+    classify_terminal_reason as classify_terminal_reason,
 )
 from .stream_classify import (
     demote_gate_state_if_stage_outputs_missing as demote_gate_state_if_stage_outputs_missing,
@@ -73,10 +73,10 @@ from .stream_publish import (
 logger = get_logger("api.runner")
 
 __all__ = [
-    "_classify_terminal_reason",
     "_publish_resources_mid_turn",
     "_run_skill_stream_producer",
     "_stream_producer",
+    "classify_terminal_reason",
     "demote_gate_state_if_stage_outputs_missing",
     "demote_terminal_state_if_outputs_missing",
 ]
@@ -168,7 +168,7 @@ async def _stream_producer(
         )
         skill_name = meta.get("skill_name") or ""
         # Consecutive missing-required-output blocks carried on the persisted
-        # session_state (mirrors batch ``_collect_with_outputs_retry``): lets the
+        # session_state (mirrors ``outputs_retry.collect_with_outputs_retry``): lets the
         # outputs-retry escalate to manual_intervention after N straight misses
         # instead of nudging every turn forever.
         prior_output_block_count = int(
@@ -264,7 +264,7 @@ async def _stream_producer(
                     await evicted.disconnect()
             # Drop the captured stderr lines so a second (unrelated) failure
             # isn't mis-classified by stale "No conversation found" entries.
-            config.clear_sdk_stderr_buffer(session_id)
+            sdk_stderr.clear_sdk_stderr_buffer(session_id)
             options = csip.build_options(
                 project_name,
                 model=meta.get("model"),

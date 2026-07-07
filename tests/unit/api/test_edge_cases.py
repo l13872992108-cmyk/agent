@@ -337,8 +337,10 @@ async def test_inflight_acquire_two_calls_same_fingerprint_attach_to_first():
         assert v2 == "attach"
         assert e1.task is e2.task is first_task
         # Both awaiters must see the same result.
-        assert await e1.task == "result"
-        assert await e2.task == "result"
+        first_result = await e1.task
+        second_result = await e2.task
+        assert first_result == "result"
+        assert second_result == "result"
     finally:
         inflight.reset_for_tests()
 
@@ -760,14 +762,14 @@ async def test_event_channel_close_is_idempotent():
 
 
 # ===========================================================================
-# _collect_with_outputs_retry merge logic — recently refactored
+# collect_with_outputs_retry merge logic — recently refactored
 # ===========================================================================
 
 
 @pytest.mark.asyncio
 async def test_outputs_retry_no_op_when_no_outputs(tmp_path: Path, monkeypatch):
     """Catalog with empty outputs → no retry is attempted regardless of done flag."""
-    from api.runner import batch as runner_batch
+    from api.runner import outputs_retry
 
     calls: list[str] = []
 
@@ -775,9 +777,9 @@ async def test_outputs_retry_no_op_when_no_outputs(tmp_path: Path, monkeypatch):
         calls.append("collect")
         return {"done": True, "message": "ok", "session_state": {"status": "completed"}}
 
-    monkeypatch.setattr(runner_batch, "collect_turn", fake_collect)
+    monkeypatch.setattr(outputs_retry, "collect_turn", fake_collect)
     catalog = StageCatalog()  # no outputs
-    result = await runner_batch._collect_with_outputs_retry(
+    result = await outputs_retry.collect_with_outputs_retry(
         client=object(), catalog=catalog, workspace=tmp_path, timeout=10,
     )
     assert calls == ["collect"], "retry must not run when catalog has no outputs"
@@ -788,7 +790,7 @@ async def test_outputs_retry_no_op_when_no_outputs(tmp_path: Path, monkeypatch):
 async def test_outputs_retry_no_op_when_workspace_is_none(monkeypatch):
     """No workspace → can't validate manifest → no retry possible."""
     from api.csip import OutputSpec
-    from api.runner import batch as runner_batch
+    from api.runner import outputs_retry
 
     calls: list[str] = []
 
@@ -796,9 +798,9 @@ async def test_outputs_retry_no_op_when_workspace_is_none(monkeypatch):
         calls.append("collect")
         return {"done": True, "message": "ok"}
 
-    monkeypatch.setattr(runner_batch, "collect_turn", fake_collect)
+    monkeypatch.setattr(outputs_retry, "collect_turn", fake_collect)
     catalog = StageCatalog(outputs=(OutputSpec(name="foo.md"),))
-    result = await runner_batch._collect_with_outputs_retry(
+    result = await outputs_retry.collect_with_outputs_retry(
         client=object(), catalog=catalog, workspace=None, timeout=10,
     )
     assert calls == ["collect"]
@@ -809,7 +811,7 @@ async def test_outputs_retry_no_op_when_workspace_is_none(monkeypatch):
 async def test_outputs_retry_no_op_when_done_false(tmp_path: Path, monkeypatch):
     """Mid-turn (done=False) — outputs aren't expected yet."""
     from api.csip import OutputSpec
-    from api.runner import batch as runner_batch
+    from api.runner import outputs_retry
 
     calls: list[str] = []
 
@@ -817,9 +819,9 @@ async def test_outputs_retry_no_op_when_done_false(tmp_path: Path, monkeypatch):
         calls.append("collect")
         return {"done": False, "message": "still working"}
 
-    monkeypatch.setattr(runner_batch, "collect_turn", fake_collect)
+    monkeypatch.setattr(outputs_retry, "collect_turn", fake_collect)
     catalog = StageCatalog(outputs=(OutputSpec(name="foo.md", required=True),))
-    result = await runner_batch._collect_with_outputs_retry(
+    result = await outputs_retry.collect_with_outputs_retry(
         client=object(), catalog=catalog, workspace=tmp_path, timeout=10,
     )
     assert calls == ["collect"]
@@ -832,7 +834,7 @@ async def test_outputs_retry_keeps_original_state_when_retry_not_terminal(tmp_pa
     — must NOT downgrade the original ``done=true``. Otherwise a successful
     retry would falsely re-open the workflow."""
     from api.csip import OutputSpec
-    from api.runner import batch as runner_batch
+    from api.runner import outputs_retry
 
     # Setup: declared output is missing on disk, so retry triggers.
     catalog = StageCatalog(outputs=(OutputSpec(name="report.md", required=True),))
@@ -857,11 +859,11 @@ async def test_outputs_retry_keeps_original_state_when_retry_not_terminal(tmp_pa
             "duration_ms": 50, "cost_usd": 0.2,
         }
 
-    monkeypatch.setattr(runner_batch, "collect_turn", fake_collect)
+    monkeypatch.setattr(outputs_retry, "collect_turn", fake_collect)
 
     class _StubClient:
         async def query(self, _): pass
-    result = await runner_batch._collect_with_outputs_retry(
+    result = await outputs_retry.collect_with_outputs_retry(
         client=_StubClient(), catalog=catalog, workspace=tmp_path, timeout=10,
     )
     # Original session_state is preserved (status=completed) because retry's
@@ -880,7 +882,7 @@ async def test_outputs_retry_uses_original_message_when_retry_blank(tmp_path: Pa
     """If retry returns empty prose, keep the original — don't overwrite
     a useful message with nothing."""
     from api.csip import OutputSpec
-    from api.runner import batch as runner_batch
+    from api.runner import outputs_retry
 
     catalog = StageCatalog(outputs=(OutputSpec(name="r.md", required=True),))
     call_count = {"n": 0}
@@ -895,10 +897,10 @@ async def test_outputs_retry_uses_original_message_when_retry_blank(tmp_path: Pa
         (out / "r.md").write_text("done")
         return {"done": True, "message": "", "session_state": {"status": "completed"}}
 
-    monkeypatch.setattr(runner_batch, "collect_turn", fake_collect)
+    monkeypatch.setattr(outputs_retry, "collect_turn", fake_collect)
     class _StubClient:
         async def query(self, _): pass
-    result = await runner_batch._collect_with_outputs_retry(
+    result = await outputs_retry.collect_with_outputs_retry(
         client=_StubClient(), catalog=catalog, workspace=tmp_path, timeout=10,
     )
     assert result["message"] == "ORIGINAL"

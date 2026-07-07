@@ -25,7 +25,7 @@ Lines emitted for injection events (`INJECTION_REJECTED`, `INJECTION_ATTEMPT`, `
 `sanitize_text()` + `scan_output_patterns()` are called at `src/api/chat/turn.py`, `src/api/chat/summary.py`, `src/api/chat/stream_events.py`, `src/security/streaming_sanitizer.py`. Any new egress path must call these. `sanitize_text` covers user-home paths, repo root, `/etc`, `/var`, `/private`, container `/app/`, and the `mcp__<server>__<tool>` literal-name leak.
 
 ### 6. System-prompt anchor
-`_UNTRUSTED_DATA_ANCHOR` is appended to the `claude_code` preset (`src/config.py`). PostToolUse `hook_scan_tool_response` reanchors with `[boundary]` `additionalContext` per external tool call (WebFetch, WebSearch, Bash, `mcp__*`). New external-tool integrations must not bypass the reanchor.
+`_UNTRUSTED_DATA_ANCHOR` is appended to the `claude_code` preset (`src/config_prompt.py`). PostToolUse `hook_scan_tool_response` reanchors with `[boundary]` `additionalContext` per external tool call (WebFetch, WebSearch, Bash, `mcp__*`). New external-tool integrations must not bypass the reanchor.
 
 ### 7. Production config
 `_verify_production_config` at `src/api/app.py` raises with `STRICT_PRODUCTION_CHECK=1` if `API_AUTH_TOKEN` or `CORS_ALLOWED_ORIGINS` is missing. Treat as a deploy-time invariant; never weaken with defaults or env fallbacks.

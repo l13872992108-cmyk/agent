@@ -8,18 +8,18 @@
 
 | 层 | 路径 | 用途 | 语言 | 备注 |
 |---|---|---|---|---|
-| 系统 prompt（cached） | `src/config.py:_UNTRUSTED_DATA_ANCHOR` | 安全契约（工具输出=untrusted 数据） | 中文 | 通过 `SystemPromptPreset.append` 拼在 `claude_code` preset 之后；由 PostToolUse `hook_scan_tool_response` 周期性 reanchor |
-| 系统 prompt（cached） | `src/config.py:_TOOL_DISPATCH_POLICY` | 性能契约（独立工具调用同 message 并发） | 英文 | 紧跟 `_UNTRUSTED_DATA_ANCHOR`；指导 batch vs serial vs Agent 子代理粒度 |
-| 系统 prompt（cached） | `src/config.py:_ARTIFACT_REPAIR_POLICY` | 自修复契约（任何工具报产物有问题=改自己写的产物，不改校验器/渲染器/脚本/references，不把内部修复决策抛给用户） | 中文 | 紧跟 `_TOOL_DISPATCH_POLICY`；措辞泛化（不绑校验工具）、无条件常驻、对所有 skill 都相关；校验门是最锐利实例；spot-check 在 `test_config_security.py` |
-| 系统 prompt（cached） | `src/config.py:_EXECUTION_ENVIRONMENT` | 执行环境契约（Bash 受限：`python`/`python3` 不可用、禁装包/联网，别写 .py 脚本白烧推理） | 中文 | 紧跟 `_ARTIFACT_REPAIR_POLICY`；是 Bash policy（constants.py denylist）在 prompt 层的镜像——denylist 是硬阻断，这段是省一轮推理的提前告知；需跑脚本的 skill（如 pptx `node compile.js`）由其 SKILL.md 显式说明 |
+| 系统 prompt（cached） | `src/config_prompt.py:_UNTRUSTED_DATA_ANCHOR` | 安全契约（工具输出=untrusted 数据） | 中文 | 通过 `SystemPromptPreset.append` 拼在 `claude_code` preset 之后；由 PostToolUse `hook_scan_tool_response` 周期性 reanchor |
+| 系统 prompt（cached） | `src/config_prompt.py:_TOOL_DISPATCH_POLICY` | 性能契约（独立工具调用同 message 并发） | 英文 | 紧跟 `_UNTRUSTED_DATA_ANCHOR`；指导 batch vs serial vs Agent 子代理粒度 |
+| 系统 prompt（cached） | `src/config_prompt.py:_ARTIFACT_REPAIR_POLICY` | 自修复契约（任何工具报产物有问题=改自己写的产物，不改校验器/渲染器/脚本/references，不把内部修复决策抛给用户） | 中文 | 紧跟 `_TOOL_DISPATCH_POLICY`；措辞泛化（不绑校验工具）、无条件常驻、对所有 skill 都相关；校验门是最锐利实例；spot-check 在 `test_config_security.py` |
+| 系统 prompt（cached） | `src/config_prompt.py:_EXECUTION_ENVIRONMENT` | 执行环境契约（Bash 受限：`python`/`python3` 不可用、禁装包/联网，别写 .py 脚本白烧推理） | 中文 | 紧跟 `_ARTIFACT_REPAIR_POLICY`；是 Bash policy（constants.py denylist）在 prompt 层的镜像——denylist 是硬阻断，这段是省一轮推理的提前告知；需跑脚本的 skill（如 pptx `node compile.js`）由其 SKILL.md 显式说明 |
 | Skill manifest（拼装） | `src/api/csip.py:_STAGE_MANIFEST_TEMPLATE` | skill 入口骨架 | 英文 | 模板，由 `build_manifest()` 组合下列 reference header |
 | Skill manifest（拼装） | `src/api/csip.py:_MARKER_REFERENCE_HEADER` | CSIP `[STATE:]` marker 语法 + 状态表 | 英文 | 每个 skill manifest 必带 |
 | Skill manifest（拼装） | `src/api/csip.py:_GATE_REFERENCE_HEADER` | 当前 skill 声明的 gate 清单 | 英文 | 有 gate 才注入 |
 | Skill manifest（拼装） | `src/api/csip.py:_COMPLETION_REFERENCE` | workflow 终止规则（最后 gate 后才 emit `completed`） | 英文 | 有 gate 才注入 |
 | Skill manifest（拼装） | `src/api/csip.py:_NO_GATES_NOTE` | 无 gate skill 的退化说明 | 英文 | 与 `_COMPLETION_REFERENCE` 互斥 |
 | Skill manifest（拼装） | `src/api/csip.py:_OUTPUTS_BLOCK_HEADER` | Write 路径强约束（`output/<name>`，禁绝对路径） | 英文 | 声明 outputs 的 skill 才注入 |
-| 控制 prompt（per-turn） | `src/api/chat/turn.py:_RETRY_NUDGE` | CSIP marker 缺失时催补的强阻断指令 | 英文 | 每行措辞配有上方代码注释解释来由，改动需保留这种"逐行注释"习惯 |
-| 控制 prompt（重启续跑） | `src/api/runner/__init__.py:_build_resume_nudge`（模板 `_RESUME_NUDGE_BASE`） | 重启中断的异步任务自动续跑时发的说明性提示（"被重启打断、进度已恢复、从断点续、勿重复已完成步骤"），可选注入上次提交的 CSIP 状态作锚点 | 英文 | 非裸"继续"——依赖 `resume=sdk_session_id` 已把 partial 进度重放回上下文；逐行注释解释措辞（同 `_RETRY_NUDGE` 习惯）；无结构化状态时锚点子句优雅省略；末尾保留 `[STATE: ...]` marker 提醒 |
+| 控制 prompt（per-turn） | `src/api/chat/marker_retry.py:RETRY_NUDGE` | CSIP marker 缺失时催补的强阻断指令 | 英文 | 每行措辞配有上方代码注释解释来由，改动需保留这种"逐行注释"习惯 |
+| 控制 prompt（重启续跑） | `src/api/runner/__init__.py:_build_resume_nudge`（模板 `_RESUME_NUDGE_BASE`） | 重启中断的异步任务自动续跑时发的说明性提示（"被重启打断、进度已恢复、从断点续、勿重复已完成步骤"），可选注入上次提交的 CSIP 状态作锚点 | 英文 | 非裸"继续"——依赖 `resume=sdk_session_id` 已把 partial 进度重放回上下文；逐行注释解释措辞（同 `RETRY_NUDGE` 习惯）；无结构化状态时锚点子句优雅省略；末尾保留 `[STATE: ...]` marker 提醒 |
 | 后处理 prompt | `src/api/chat/summary.py:_SUMMARY_PROMPT` | 终端清单结论文本生成 | 中文 | declarative，禁止退回 persona 前缀（"你是 X"）/ 礼貌祈使（"请..."） |
 | 工具描述（MCP） | `src/mcp_servers/online_search.py:_TOOL_DESCRIPTION` | search 工具说明 | 英文 | 含 RULES 段：query 风格、40-90s 成本锚、同 message batch、≥`SEARCH_AGENT_THRESHOLD`(默认10) 查询改用 Agent；测试 `test_online_search_schema.py` pin 这三项 |
 | 工具描述（MCP） | `src/mcp_servers/knowledge_qa.py:_ASK_DESCRIPTION` | KB 查询工具说明 | 英文 | 含 RULES 段：merge-over-split、parallel ≤`KB_MAX_PARALLEL`(默认8)、`database` 必传；是平台内 tool description 的**风格基准** |
@@ -57,10 +57,10 @@
 **当前在用的 9 段：**
 
 ```
-<SECURITY_CONTRACT>          ... </SECURITY_CONTRACT>          ← src/config.py
-<TOOL_DISPATCH_POLICY>       ... </TOOL_DISPATCH_POLICY>       ← src/config.py
-<ARTIFACT_REPAIR_POLICY>     ... </ARTIFACT_REPAIR_POLICY>     ← src/config.py
-<EXECUTION_ENVIRONMENT>      ... </EXECUTION_ENVIRONMENT>      ← src/config.py
+<SECURITY_CONTRACT>          ... </SECURITY_CONTRACT>          ← src/config_prompt.py
+<TOOL_DISPATCH_POLICY>       ... </TOOL_DISPATCH_POLICY>       ← src/config_prompt.py
+<ARTIFACT_REPAIR_POLICY>     ... </ARTIFACT_REPAIR_POLICY>     ← src/config_prompt.py
+<EXECUTION_ENVIRONMENT>      ... </EXECUTION_ENVIRONMENT>      ← src/config_prompt.py
 <CRITICAL_MARKER_FIDELITY>   ... </CRITICAL_MARKER_FIDELITY>   ← src/api/csip.py
 <OUTPUTS>                    ... </OUTPUTS>                    ← src/api/csip.py
 <BOUNDARY>                   ... </BOUNDARY>                   ← src/security/guard.py (每次外部工具结果后注入)

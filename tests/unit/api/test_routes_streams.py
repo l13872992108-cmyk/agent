@@ -13,6 +13,7 @@ from api import inflight, runner, sessions
 from api.chat.channel import EventChannel
 from api.main import app
 from api.runner import batch as runner_batch
+from api.runner import outputs_retry as runner_outputs_retry
 from api.runner import stream as runner_stream
 from api.runner import workspace as runner_workspace
 from tests.unit.api.conftest import make_stub_provision_workspace
@@ -91,7 +92,7 @@ async def seeded_session(monkeypatch, tmp_path):
             "cost_usd": 0.0,
         }
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _fake_collect)
     sid = sessions.new_session_id()
     await runner.run_skill(
         session_id=sid,

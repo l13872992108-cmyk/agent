@@ -23,7 +23,6 @@ import re
 import pytest
 
 from api.csip import (
-    _CSIP_STATE_CHANNEL,
     _MARKER_REFERENCE_FOOTER,
     _MARKER_REFERENCE_HEADER,
     _OUTPUTS_BLOCK_HEADER,
@@ -35,7 +34,7 @@ from config import (
     _TOOL_DISPATCH_POLICY,
     _UNTRUSTED_DATA_ANCHOR,
 )
-from security.guard import _MARKER_REANCHOR
+from security.guard import MARKER_REANCHOR
 
 
 def _count_tag(text: str, tag: str) -> tuple[int, int]:
@@ -56,9 +55,8 @@ def _count_tag(text: str, tag: str) -> tuple[int, int]:
         ("_TOOL_DISPATCH_POLICY", _TOOL_DISPATCH_POLICY, "TOOL_DISPATCH_POLICY"),
         ("_ARTIFACT_REPAIR_POLICY", _ARTIFACT_REPAIR_POLICY, "ARTIFACT_REPAIR_POLICY"),
         ("_EXECUTION_ENVIRONMENT", _EXECUTION_ENVIRONMENT, "EXECUTION_ENVIRONMENT"),
-        ("_CSIP_STATE_CHANNEL", _CSIP_STATE_CHANNEL, "CSIP_STATE_CHANNEL"),
         ("_OUTPUTS_BLOCK_HEADER", _OUTPUTS_BLOCK_HEADER, "OUTPUTS"),
-        ("_MARKER_REANCHOR", _MARKER_REANCHOR, "MARKER_REANCHOR"),
+        ("MARKER_REANCHOR", MARKER_REANCHOR, "MARKER_REANCHOR"),
     ],
 )
 def test_self_contained_prompt_constant_is_balanced(name, text, expected_tag):
@@ -81,6 +79,23 @@ def test_outputs_block_advertises_check_outputs_self_check():
     assert "mcp__platform__check_outputs" in _OUTPUTS_BLOCK_HEADER
 
 
+def test_marker_reference_does_not_promote_report_state_tool():
+    """The runtime contract is prose-primary.
+
+    ``mcp__platform__report_state`` stays registered for audit/fallback, but
+    the injected marker section must not teach the model to use it as the
+    primary state channel or as a hard end-of-turn signal.
+    """
+    rendered = _format_marker_quick_reference(
+        [{"id": "s1", "label": "Stage 1", "gate": None}]
+    )
+
+    assert "mcp__platform__report_state" not in rendered
+    assert "tool_use first" not in rendered
+    assert "primary state channel" not in rendered
+    assert "hard end-of-turn signal" not in rendered
+
+
 def test_marker_reanchor_demonstrates_parser_shape():
     """The per-turn re-anchor reminder must embed the EXACT marker shape the
     parser accepts. It's a hand-written string injected into every prompt; if
@@ -89,8 +104,8 @@ def test_marker_reanchor_demonstrates_parser_shape():
     Assert the contract instead of trusting the literal."""
     from api.chat.marker import STATE_MARKER_RE
 
-    assert STATE_MARKER_RE.search(_MARKER_REANCHOR), (
-        "_MARKER_REANCHOR no longer contains a marker matching STATE_MARKER_RE — "
+    assert STATE_MARKER_RE.search(MARKER_REANCHOR), (
+        "MARKER_REANCHOR no longer contains a marker matching STATE_MARKER_RE — "
         "the injected reminder and the parser have drifted apart"
     )
 

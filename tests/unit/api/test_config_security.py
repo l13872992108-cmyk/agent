@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 import config
+from security import hook_registry
 
 # ---------------------------------------------------------------------------
 # allowed_tools / disallowed_tools / permission_mode
@@ -603,9 +604,9 @@ def reset_hook_verification_cache():
     """The verifier short-circuits after the first successful call (cached).
     Tests that need to trigger the failure path must clear the cache first.
     """
-    config._hook_registry_state["verified"] = False
+    hook_registry.hook_registry_state["verified"] = False
     yield
-    config._hook_registry_state["verified"] = False
+    hook_registry.hook_registry_state["verified"] = False
 
 
 def test_verify_hook_registry_accepts_complete_set(reset_hook_verification_cache):
@@ -614,7 +615,7 @@ def test_verify_hook_registry_accepts_complete_set(reset_hook_verification_cache
     calls the verifier), but pin it explicitly."""
     opts = config.build_agent_options()
     assert opts.hooks is not None
-    config._verify_hook_registry(opts.hooks)
+    hook_registry.verify_hook_registry(opts.hooks)
 
 
 def test_verify_hook_registry_raises_on_missing_universal_hook(
@@ -646,7 +647,7 @@ def test_verify_hook_registry_raises_on_missing_universal_hook(
         ]
     )
     with pytest.raises(RuntimeError, match="block_ssrf"):
-        config._verify_hook_registry(bad)
+        hook_registry.verify_hook_registry(bad)
 
 
 def test_verify_hook_registry_raises_on_missing_per_tool_hook(
@@ -682,7 +683,7 @@ def test_verify_hook_registry_raises_on_missing_per_tool_hook(
         ]
     )
     with pytest.raises(RuntimeError, match="bash_policy"):
-        config._verify_hook_registry(bad)
+        hook_registry.verify_hook_registry(bad)
 
 
 def test_verify_hook_registry_substring_match_tolerates_factory_wrapper_names(
@@ -720,4 +721,4 @@ def test_verify_hook_registry_substring_match_tolerates_factory_wrapper_names(
             ),
         ]
     )
-    config._verify_hook_registry(minimal)  # must not raise
+    hook_registry.verify_hook_registry(minimal)  # must not raise

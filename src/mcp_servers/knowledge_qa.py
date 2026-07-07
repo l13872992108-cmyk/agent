@@ -26,6 +26,8 @@ import _load_metrics
 from _logging import current_session, get_logger
 from _request_usage import record_knowledge_qa
 
+from ._tool_result import error_result, text_result
+
 logger = get_logger(__name__)
 
 _BASE_URL = os.environ.get("YSINSIGHT_KNOWLEDGE_QA_URL", "").rstrip("/")
@@ -82,11 +84,11 @@ def _headers() -> dict[str, str]:
 
 
 def _error(text: str) -> dict[str, Any]:
-    return {"content": [{"type": "text", "text": text}], "is_error": True}
+    return error_result(text)
 
 
 def _text(text: str) -> dict[str, Any]:
-    return {"content": [{"type": "text", "text": text}]}
+    return text_result(text)
 
 
 async def _submit_job(

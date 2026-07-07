@@ -11,7 +11,10 @@ Skills declare stages (ordered steps) and gates (completion criteria). The manif
 - `_COMPLETION_REFERENCE` — termination rules (if gates exist)
 - `_OUTPUTS_BLOCK_HEADER` — `output/<name>` path constraint (if outputs declared)
 
-State markers use format `[STATE: <stage-name>.<gate-name>]`. Skill emits `completed` only after final gate satisfied.
+State markers use the prose-primary format
+`[STATE: stage=<stage_id> status=<status> user_action=<action>]`, with
+`gate=<gate_id>` appended only for `waiting_for_*` gate states. Skill emits
+`completed` only after the final gate is satisfied.
 
 ## Runtime API
 
@@ -33,7 +36,7 @@ Clients pooled with TTL-based eviction. Pool lives in `runner.py`. On session cl
 
 ## Tool Dispatch
 
-SDK auto-concurrent independent tool calls in same assistant message. For skills requiring ≥3 min or context isolation, use `Agent` subagent. Dispatch policy defined in `config.py:_TOOL_DISPATCH_POLICY`.
+SDK auto-concurrent independent tool calls in same assistant message. For skills requiring ≥3 min or context isolation, use `Agent` subagent. Dispatch policy defined in `config_prompt.py:_TOOL_DISPATCH_POLICY`.
 
 ## Request Boundary Logging
 

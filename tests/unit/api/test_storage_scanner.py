@@ -4,7 +4,6 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-import mcp_servers.figures as figmod
 from api.storage import scanner
 
 
@@ -345,105 +344,90 @@ def test_required_issues_distinguishes_reasons(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-class _FakeCompleted:
-    def __init__(self, stdout: bytes):
-        self.stdout = stdout
-        self.stderr = b""
-        self.returncode = 0
-
-
-def _patch_figures_ssr(monkeypatch, payload: dict):
-    """Make node+renderer present and the SSR harness return ``payload``."""
-    monkeypatch.setattr(figmod.shutil, "which", lambda _n: "/usr/bin/node")
-    monkeypatch.setattr(figmod.Path, "is_file", lambda self: True)
-    monkeypatch.setattr(
-        figmod.subprocess,
-        "run",
-        lambda *_a, **_k: _FakeCompleted(json.dumps(payload).encode()),
-    )
-
-
 def _write_figures(out: Path, figures) -> None:
     _write(out / "figures.json", json.dumps(figures))
 
 
-def test_collect_flags_invalid_figures_json(tmp_path, monkeypatch):
-    """A declared figures.json that fails SSR is marked invalid → not is_valid."""
+def _content_issue(issue: str | None):
+    def _validator(_path: Path, _name: str, _media_type: str | None) -> str | None:
+        return issue
+
+    return _validator
+
+
+def test_collect_flags_injected_content_issue(tmp_path):
+    """A caller-provided content validator can mark an output invalid."""
     workspace = tmp_path / "ws"
     _write_figures(
         workspace / "output", [{"id": "fig-x", "type": "sankey", "nodes": ["a", "b"]}]
     )
-    _patch_figures_ssr(
-        monkeypatch,
-        {"ok": False, "failures": [{"id": "fig-x", "error": "node not in nodes[]"}]},
-    )
 
     [c] = scanner.collect_declared_outputs(
-        workspace, [_Spec(name="figures.json", media_type="application/json")]
+        workspace,
+        [_Spec(name="figures.json", media_type="application/json")],
+        content_validators=[_content_issue("invalid_figures")],
     )
     assert c.exists is True
     assert c.format_issue == "invalid_figures"
     assert c.is_valid is False
 
 
-def test_collect_passes_valid_figures_json(tmp_path, monkeypatch):
+def test_collect_passes_when_injected_content_validator_has_no_issue(tmp_path):
     workspace = tmp_path / "ws"
     _write_figures(workspace / "output", [{"id": "a", "type": "pie"}])
-    _patch_figures_ssr(monkeypatch, {"ok": True, "total": 1, "failures": []})
 
     [c] = scanner.collect_declared_outputs(
-        workspace, [_Spec(name="figures.json", media_type="application/json")]
+        workspace,
+        [_Spec(name="figures.json", media_type="application/json")],
+        content_validators=[_content_issue(None)],
     )
     assert c.format_issue is None
     assert c.is_valid is True
 
 
-def test_collect_fails_open_when_figures_validation_cannot_run(tmp_path, monkeypatch):
-    """echarts-missing (harness_error) must NOT block — infra gaps fail open."""
+def test_collect_fails_open_when_injected_content_validator_raises(tmp_path):
+    """Storage catches validator bugs and leaves policy to the runner."""
     workspace = tmp_path / "ws"
     _write_figures(workspace / "output", [{"id": "a", "type": "pie"}])
-    _patch_figures_ssr(monkeypatch, {"ok": False, "harness_error": "echarts missing"})
+
+    def _boom(_path: Path, _name: str, _media_type: str | None) -> str | None:
+        raise RuntimeError("validator bug")
 
     [c] = scanner.collect_declared_outputs(
-        workspace, [_Spec(name="figures.json", media_type="application/json")]
+        workspace,
+        [_Spec(name="figures.json", media_type="application/json")],
+        content_validators=[_boom],
     )
     assert c.format_issue is None
     assert c.is_valid is True
 
 
-def test_collect_does_not_ssr_validate_non_figures_outputs(tmp_path, monkeypatch):
-    """Only figures.json triggers SSR — other outputs never spawn the validator."""
+def test_collect_does_not_run_content_validator_after_format_issue(tmp_path):
     workspace = tmp_path / "ws"
     out = workspace / "output"
-    _write(out / "report.html", "<html/>")
-    _write(out / "data.json", "{}")  # json, but not figures.json
+    _write(out / "empty.md", "")
 
-    def _boom(*_a, **_k):
-        raise AssertionError("SSR validator must not run for non-figures outputs")
+    def _boom(_path: Path, _name: str, _media_type: str | None) -> str | None:
+        raise AssertionError("validator must not run after cheap format issue")
 
-    monkeypatch.setattr(figmod.subprocess, "run", _boom)
-
-    collected = scanner.collect_declared_outputs(
+    [collected] = scanner.collect_declared_outputs(
         workspace,
-        [
-            _Spec(name="report.html", media_type="text/html"),
-            _Spec(name="data.json", media_type="application/json"),
-        ],
+        [_Spec(name="empty.md", media_type="text/markdown")],
+        content_validators=[_boom],
     )
-    assert all(c.format_issue is None for c in collected)
+    assert collected.format_issue == "empty"
 
 
-def test_required_issues_reports_invalid_figures(tmp_path, monkeypatch):
+def test_required_issues_reports_content_validator_issue(tmp_path):
     """The new content issue flows through required_issues → demotion machinery."""
     workspace = tmp_path / "ws"
     _write_figures(workspace / "output", [{"id": "x", "type": "sankey", "nodes": ["a"]}])
-    _patch_figures_ssr(
-        monkeypatch, {"ok": False, "failures": [{"id": "x", "error": "bad"}]}
-    )
 
     issues = scanner.required_issues(
         scanner.collect_declared_outputs(
-            workspace, [_Spec(name="figures.json", media_type="application/json")]
+            workspace,
+            [_Spec(name="figures.json", media_type="application/json")],
+            content_validators=[_content_issue("invalid_figures")],
         )
     )
     assert issues == [("figures.json", "invalid_figures")]
@@ -456,112 +440,40 @@ def test_required_issues_reports_invalid_figures(tmp_path, monkeypatch):
 _PPTX_MEDIA = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 
-def _patch_deck(monkeypatch, verdict: dict):
-    import mcp_servers.pptx as pptxmod
-
-    monkeypatch.setattr(pptxmod, "validate_deck_file", lambda _p: verdict)
-
-
-def test_collect_flags_invalid_pptx(tmp_path, monkeypatch):
-    """A declared .pptx with layout failures (empty_chart etc.) → not is_valid."""
+def test_collect_flags_invalid_pptx_from_injected_validator(tmp_path):
     workspace = tmp_path / "ws"
     _write(workspace / "output" / "presentation.pptx", "PKfake")  # non-empty
-    _patch_deck(
-        monkeypatch,
-        {"ok": False, "slides": 40, "failures": [{"kind": "empty_chart"}], "warnings": []},
-    )
 
     [c] = scanner.collect_declared_outputs(
-        workspace, [_Spec(name="presentation.pptx", media_type=_PPTX_MEDIA)]
+        workspace,
+        [_Spec(name="presentation.pptx", media_type=_PPTX_MEDIA)],
+        content_validators=[_content_issue("invalid_deck")],
     )
     assert c.exists is True
     assert c.format_issue == "invalid_deck"
     assert c.is_valid is False
 
 
-def test_collect_passes_valid_pptx(tmp_path, monkeypatch):
+def test_collect_passes_valid_pptx_from_injected_validator(tmp_path):
     workspace = tmp_path / "ws"
     _write(workspace / "output" / "presentation.pptx", "PKfake")
-    _patch_deck(monkeypatch, {"ok": True, "slides": 40, "failures": [], "warnings": []})
 
     [c] = scanner.collect_declared_outputs(
-        workspace, [_Spec(name="presentation.pptx", media_type=_PPTX_MEDIA)]
+        workspace,
+        [_Spec(name="presentation.pptx", media_type=_PPTX_MEDIA)],
+        content_validators=[_content_issue(None)],
     )
     assert c.format_issue is None
     assert c.is_valid is True
 
 
-def test_collect_pptx_warnings_only_do_not_block(tmp_path, monkeypatch):
-    """validate_deck_file already folds warnings out of `ok`; the gate trusts it."""
-    workspace = tmp_path / "ws"
-    _write(workspace / "output" / "presentation.pptx", "PKfake")
-    _patch_deck(
-        monkeypatch,
-        {"ok": True, "slides": 40, "failures": [], "warnings": [{"kind": "overflow"}]},
-    )
-
-    [c] = scanner.collect_declared_outputs(
-        workspace, [_Spec(name="presentation.pptx", media_type=_PPTX_MEDIA)]
-    )
-    assert c.is_valid is True
-
-
-def test_collect_skips_content_validation_for_oversized_figures(tmp_path, monkeypatch):
-    """A pathologically large figures.json fails open (validator never spawned).
-
-    The content gate runs on the event-loop sync path; capping size keeps an
-    oversized own-session artifact from stalling its own request.
-    """
-    workspace = tmp_path / "ws"
-    _write_figures(workspace / "output", [{"id": "a", "type": "pie"}])
-    monkeypatch.setattr(scanner, "_FIGURES_MAX_BYTES", 4)  # tiny cap → over it
-
-    def _boom(*_a, **_k):
-        raise AssertionError("validator must not run for oversized artifact")
-
-    monkeypatch.setattr(figmod.subprocess, "run", _boom)
-
-    [c] = scanner.collect_declared_outputs(
-        workspace, [_Spec(name="figures.json", media_type="application/json")]
-    )
-    assert c.format_issue is None
-    assert c.is_valid is True
-
-
-def test_collect_skips_content_validation_for_oversized_pptx(tmp_path, monkeypatch):
-    import mcp_servers.pptx as pptxmod
-
-    workspace = tmp_path / "ws"
-    _write(workspace / "output" / "presentation.pptx", "PKfake-bytes")
-    monkeypatch.setattr(scanner, "_PPTX_MAX_BYTES", 4)
-
-    def _boom(_p):
-        raise AssertionError("deck validator must not run for oversized artifact")
-
-    monkeypatch.setattr(pptxmod, "validate_deck_file", _boom)
-
-    [c] = scanner.collect_declared_outputs(
-        workspace, [_Spec(name="presentation.pptx", media_type=_PPTX_MEDIA)]
-    )
-    assert c.is_valid is True
-
-
-def test_collect_fails_open_when_deck_validator_raises(tmp_path, monkeypatch):
-    """A validator bug must never brick delivery — unexpected error fails open."""
-    import mcp_servers.pptx as pptxmod
-
+def test_collect_without_content_validators_does_not_deep_validate(tmp_path):
     workspace = tmp_path / "ws"
     _write(workspace / "output" / "presentation.pptx", "PKfake")
 
-    def _boom(_p):
-        raise RuntimeError("validator bug")
-
-    monkeypatch.setattr(pptxmod, "validate_deck_file", _boom)
-
     [c] = scanner.collect_declared_outputs(
         workspace, [_Spec(name="presentation.pptx", media_type=_PPTX_MEDIA)]
     )
-    assert c.format_issue is None
     assert c.is_valid is True
 
 

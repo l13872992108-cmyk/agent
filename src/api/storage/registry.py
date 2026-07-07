@@ -498,7 +498,7 @@ def _save_result_impl(
     # Validation channel (unchanged semantics): only *declared required*
     # outputs that are absent drive the client's missing_required warning;
     # the in-conversation retry already ran upstream against the same
-    # manifest (see runner.batch._collect_with_outputs_retry).
+    # manifest (see runner.outputs_retry.collect_with_outputs_retry).
     for collected in collect_declared_outputs(workspace, outputs):
         if collected.exists:
             continue

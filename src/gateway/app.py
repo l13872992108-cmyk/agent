@@ -28,23 +28,16 @@ from starlette.routing import Mount, Route
 
 from _logging import get_logger
 from mcp_servers import GATEWAY_SERVER_BUILDERS
-from mcp_servers.amap import TOOL_NAMES as _AMAP_TOOLS
-from mcp_servers.figures import TOOL_NAMES as _FIGURES_TOOLS
-from mcp_servers.knowledge_qa import TOOL_NAMES as _KB_TOOLS
-from mcp_servers.online_search import TOOL_NAMES as _ONLINE_TOOLS
+from mcp_servers.descriptors import gateway_tool_names_by_server
 
 from .auth import BearerAuthMiddleware, load_gateway_tokens
 
 logger = get_logger(__name__)
 
-# server name -> its tool names, for the /catalog listing. Same per-module
-# TOOL_NAMES the denylist reads, so the catalog can't drift from reality.
-_TOOL_NAMES_BY_SERVER: dict[str, tuple[str, ...]] = {
-    "online": _ONLINE_TOOLS,
-    "amap": _AMAP_TOOLS,
-    "knowledge_qa": _KB_TOOLS,
-    "figures": _FIGURES_TOOLS,
-}
+# server name -> its tool names, for the /catalog listing. Derived from the
+# same descriptors as GATEWAY_SERVER_BUILDERS so the catalog cannot drift from
+# the hosted servers.
+_TOOL_NAMES_BY_SERVER: dict[str, tuple[str, ...]] = gateway_tool_names_by_server()
 
 assert set(_TOOL_NAMES_BY_SERVER) == set(GATEWAY_SERVER_BUILDERS), (
     f"_TOOL_NAMES_BY_SERVER and GATEWAY_SERVER_BUILDERS are out of sync: {set(_TOOL_NAMES_BY_SERVER) ^ set(GATEWAY_SERVER_BUILDERS)}"

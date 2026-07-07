@@ -4,7 +4,7 @@ validation and raises on failure). The lenient helpers exist for tests.
 
 Why the guard:
 
-``api.csip`` exposes three lenient helpers that parse / validate frontmatter
+``api.csip`` re-exports three lenient helpers that parse / validate frontmatter
 *without* the hard-gate semantics:
 
 - ``validate_skill_frontmatter`` — returns ``None`` on YAML / schema fail
@@ -20,9 +20,8 @@ module under ``src/`` imports them, it likely just bypassed the strict
 gate that ``_load_skill`` exists to enforce — a session would silently
 degrade to unstructured instead of failing loud at start.
 
-The audit walks every ``.py`` under ``src/`` (excluding ``csip.py``
-itself — it owns the definitions) and asserts none of them import the
-three lenient names. A new entry point must go through ``_load_skill``
+The audit walks every ``.py`` under ``src/`` (excluding the CSIP owner modules)
+and asserts none of them import the three lenient names. A new entry point must go through ``_load_skill``
 (or ``build_skill_prompt`` / ``load_catalog``, both of which already do).
 """
 
@@ -33,7 +32,10 @@ from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 _SRC = _REPO_ROOT / "src"
-_CSIP_OWNS_THESE = _SRC / "api" / "csip.py"
+_CSIP_OWNER_FILES = frozenset({
+    _SRC / "api" / "csip.py",
+    _SRC / "api" / "csip_frontmatter.py",
+})
 
 _BYPASS_NAMES = frozenset({
     "validate_skill_frontmatter",
@@ -55,7 +57,7 @@ def _csip_imports(tree: ast.AST) -> list[tuple[int, str]]:
         if not isinstance(node, ast.ImportFrom):
             continue
         mod = (node.module or "")
-        if not (mod == "csip" or mod.endswith(".csip")):
+        if not (mod == "csip" or mod.endswith(".csip") or mod.endswith(".csip_frontmatter")):
             continue
         for alias in node.names:
             if alias.name in _BYPASS_NAMES:
@@ -67,7 +69,7 @@ def test_no_runtime_module_imports_lenient_frontmatter_helpers() -> None:
     offenders: list[str] = []
     saw_any_file = False
     for py in sorted(_SRC.rglob("*.py")):
-        if py == _CSIP_OWNS_THESE:
+        if py in _CSIP_OWNER_FILES:
             continue
         if "__pycache__" in py.parts:
             continue

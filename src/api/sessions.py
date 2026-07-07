@@ -31,7 +31,6 @@ loop never blocks on disk I/O. SQLite uses WAL mode for concurrent reads.
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import secrets
 import sqlite3
@@ -42,8 +41,7 @@ from typing import Any
 import _load_metrics
 from _logging import get_logger, session_context
 
-from . import _db
-from .storage import cleanup as results_mod
+from . import _db, session_store
 
 logger = get_logger(__name__)
 
@@ -76,42 +74,7 @@ class TurnStatus(str, Enum):  # noqa: UP042 — 保持 str+Enum，不改 StrEnum
 
 def _connect() -> sqlite3.Connection:
     """Thin wrapper retained for tests that monkeypatch this name."""
-    return _db.connect()
-
-
-def _migrate_legacy_session_map_sync() -> None:
-    """One-time import of the old ``_session_map.json`` into SQLite.
-
-    The original mapping only carried ``platform_session_id → sdk_session_id``;
-    we ingest those rows with ``status='active'`` and fresh timestamps so the
-    sessions can still be polled / continued. After import the legacy file is
-    renamed to ``.json.migrated`` so this runs at most once.
-    """
-    legacy = results_mod.RESULTS_DIR / "_session_map.json"
-    if not legacy.exists():
-        return
-    try:
-        data = json.loads(legacy.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.warning("[migrate] cannot read legacy %s: %s", legacy, exc)
-        return
-    if not isinstance(data, dict):
-        return
-    now = datetime.now(UTC).isoformat()
-    imported = 0
-    with _connect() as conn:
-        for plat, sdk in data.items():
-            if not isinstance(plat, str) or not isinstance(sdk, str):
-                continue
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO sessions "
-                "(session_id, sdk_session_id, status, created_at, last_active_at) "
-                "VALUES (?, ?, 'active', ?, ?)",
-                (plat, sdk, now, now),
-            )
-            imported += cur.rowcount or 0
-    legacy.rename(legacy.with_suffix(".json.migrated"))
-    logger.info("[migrate] imported %d sessions from legacy session map", imported)
+    return session_store.connect()
 
 
 def init() -> None:
@@ -125,7 +88,7 @@ def init() -> None:
     global _shutting_down
     _shutting_down = False
     _db.init()
-    _migrate_legacy_session_map_sync()
+    session_store.migrate_legacy_session_map()
 
 
 # ---------------------------------------------------------------------------
@@ -164,159 +127,6 @@ def new_session_id() -> str:
     return secrets.token_hex(4)
 
 
-def _row_to_meta(row: sqlite3.Row) -> dict:
-    state = row["session_state"]
-    last_total_tokens = row["last_total_tokens"]
-    return {
-        "session_id": row["session_id"],
-        "sdk_session_id": row["sdk_session_id"],
-        "skill_name": row["skill_name"],
-        "project_name": row["project_name"],
-        "model": row["model"],
-        "upstream_label": row["upstream_label"],
-        "workspace_dir": row["workspace_dir"],
-        "status": row["status"],
-        "session_state": json.loads(state) if state else None,
-        "last_message": row["last_message"],
-        "last_total_tokens": json.loads(last_total_tokens)
-        if last_total_tokens
-        else None,
-        "turn_seq": row["turn_seq"],
-        "created_at": _parse_ts(row["created_at"]),
-        "last_active_at": _parse_ts(row["last_active_at"]),
-    }
-
-
-def _parse_ts(value: str | None) -> datetime | None:
-    return datetime.fromisoformat(value) if value else None
-
-
-def _serialize_value(key: str, value: Any) -> Any:
-    """Coerce one update field into a SQLite-compatible scalar."""
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if key == "session_state":
-        return json.dumps(value, ensure_ascii=False) if value is not None else None
-    return value
-
-
-_ALLOWED_COLUMNS = {
-    "sdk_session_id",
-    "skill_name",
-    "project_name",
-    "model",
-    "upstream_label",
-    "workspace_dir",
-    "status",
-    "session_state",
-    "created_at",
-    "last_active_at",
-}
-
-
-# ---------------------------------------------------------------------------
-# Synchronous DB ops (called inline for reads; via to_thread for writes)
-# ---------------------------------------------------------------------------
-
-
-def _upsert_sync(session_id: str, updates: dict) -> None:
-    fields: dict[str, Any] = {}
-    for k, v in updates.items():
-        if k not in _ALLOWED_COLUMNS:
-            logger.warning("[sessions-upsert] dropping unknown column %r", k)
-            continue
-        fields[k] = _serialize_value(k, v)
-
-    now = datetime.now(UTC).isoformat()
-    with _connect() as conn:
-        cur = conn.execute("SELECT 1 FROM sessions WHERE session_id=?", (session_id,))
-        existing = cur.fetchone() is not None
-        if existing:
-            if not fields:
-                return
-            assignments = ", ".join(f"{k}=?" for k in fields)
-            params = (*fields.values(), session_id)
-            conn.execute(
-                f"UPDATE sessions SET {assignments} WHERE session_id=?",  # noqa: S608 — 列名来自 _ALLOWED_COLUMNS 白名单，值参数化
-                params,
-            )
-        else:
-            row = {
-                "session_id": session_id,
-                "created_at": now,
-                "last_active_at": now,
-                "status": "active",
-                **fields,
-            }
-            cols = ", ".join(row.keys())
-            placeholders = ", ".join("?" for _ in row)
-            conn.execute(
-                f"INSERT INTO sessions ({cols}) VALUES ({placeholders})",  # noqa: S608 — 列名来自白名单键，值参数化
-                tuple(row.values()),
-            )
-
-
-def _update_sync(session_id: str, updates: dict) -> bool:
-    fields: dict[str, Any] = {}
-    for k, v in updates.items():
-        if k not in _ALLOWED_COLUMNS:
-            logger.warning("[sessions-update] dropping unknown column %r", k)
-            continue
-        fields[k] = _serialize_value(k, v)
-    if not fields:
-        return False
-    with _connect() as conn:
-        cur = conn.execute("SELECT 1 FROM sessions WHERE session_id=?", (session_id,))
-        if cur.fetchone() is None:
-            return False
-        assignments = ", ".join(f"{k}=?" for k in fields)
-        params = (*fields.values(), session_id)
-        conn.execute(
-            f"UPDATE sessions SET {assignments} WHERE session_id=?",  # noqa: S608 — 列名来自 _ALLOWED_COLUMNS 白名单，值参数化
-            params,
-        )
-        return True
-
-
-def _bind_sdk_sync(session_id: str, sdk_session_id: str) -> None:
-    """Insert if missing (so the legacy 'mapping table' use case works), else update."""
-    now = datetime.now(UTC).isoformat()
-    with _connect() as conn:
-        conn.execute(
-            "INSERT INTO sessions (session_id, sdk_session_id, status, created_at, last_active_at) "
-            "VALUES (?, ?, 'active', ?, ?) "
-            "ON CONFLICT(session_id) DO UPDATE SET sdk_session_id=excluded.sdk_session_id",
-            (session_id, sdk_session_id, now, now),
-        )
-
-
-def _delete_sync(session_id: str) -> bool:
-    with _connect() as conn:
-        cur = conn.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
-        return (cur.rowcount or 0) > 0
-
-
-def _cleanup_expired_sync(cutoff_iso: str) -> list[str]:
-    """Delete TTL-expired sessions and return the IDs that were evicted.
-
-    Uses ``DELETE ... RETURNING`` (SQLite 3.35+, available in Debian
-    bookworm's 3.40 and macOS 11+) so the delete + id capture is one
-    atomic statement — no SELECT-then-DELETE race where a session
-    transitions to ``active`` between the two.
-    """
-    with _connect() as conn:
-        cur = conn.execute(
-            # Only 'completed' — the legacy 'closed' value is never written
-            # (``close()`` DELETEs the row), so it was dead weight in the
-            # predicate. axis-1 状态只有 active / completed,见 docs/05 §"状态模型".
-            "DELETE FROM sessions "
-            "WHERE status = 'completed' AND last_active_at < ? "
-            "RETURNING session_id",
-            (cutoff_iso,),
-        )
-        return [row[0] for row in cur.fetchall()]
-
-
 # ---------------------------------------------------------------------------
 # Public sync read API
 # ---------------------------------------------------------------------------
@@ -324,28 +134,16 @@ def _cleanup_expired_sync(cutoff_iso: str) -> list[str]:
 
 def get(session_id: str) -> dict | None:
     """Look up a session's metadata by id; returns None if absent."""
-    with _connect() as conn:
-        cur = conn.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,))
-        row = cur.fetchone()
-    return _row_to_meta(row) if row else None
+    return session_store.get(session_id)
 
 
 def list_all() -> list[dict]:
     """All sessions, most-recently-active first."""
-    with _connect() as conn:
-        cur = conn.execute("SELECT * FROM sessions ORDER BY last_active_at DESC")
-        rows = cur.fetchall()
-    return [_row_to_meta(r) for r in rows]
+    return session_store.list_all()
 
 
 def get_sdk_session(session_id: str) -> str | None:
-    with _connect() as conn:
-        cur = conn.execute(
-            "SELECT sdk_session_id FROM sessions WHERE session_id=?",
-            (session_id,),
-        )
-        row = cur.fetchone()
-    return row["sdk_session_id"] if row else None
+    return session_store.get_sdk_session(session_id)
 
 
 def get_turn_status(session_id: str) -> dict | None:
@@ -356,7 +154,7 @@ def get_turn_status(session_id: str) -> dict | None:
     entry = _turn_status.get(session_id)
     if entry is not None:
         return dict(entry)
-    row = _select_async_sync(session_id)
+    row = session_store.select_async(session_id)
     if row and row["turn_status"]:
         return {
             "status": row["turn_status"],
@@ -366,31 +164,6 @@ def get_turn_status(session_id: str) -> dict | None:
             "updated_at": None,
         }
     return None
-
-
-def _select_async_sync(session_id: str) -> sqlite3.Row | None:
-    with _connect() as conn:
-        cur = conn.execute(
-            "SELECT turn_status, turn_error, turn_error_code FROM sessions WHERE session_id=?",
-            (session_id,),
-        )
-        return cur.fetchone()
-
-
-def _persist_async_sync(
-    session_id: str, status: str, error: str | None, error_code: int | None
-) -> None:
-    """Mirror the durable async lifecycle subset onto the session row.
-
-    No-op when the row doesn't exist yet (e.g. ``queued`` set before the
-    ``upsert`` in ``start_async``) — the next write (``running``) lands once
-    the row is created, which is the state that actually matters.
-    """
-    with _connect() as conn:
-        conn.execute(
-            "UPDATE sessions SET turn_status=?, turn_error=?, turn_error_code=? WHERE session_id=?",
-            (status, error, error_code, session_id),
-        )
 
 
 async def reconcile_orphaned_turns(
@@ -423,54 +196,10 @@ async def reconcile_orphaned_turns(
 
     Returns the resumable ``session_id`` list (possibly empty)."""
     return await asyncio.to_thread(
-        _reconcile_orphaned_turns_sync,
+        session_store.reconcile_orphaned_turns,
         max_resume_attempts,
         max_total,
     )
-
-
-def _reconcile_orphaned_turns_sync(
-    max_resume_attempts: int,
-    max_total: int,
-) -> list[str]:
-    with _connect() as conn:
-        # Most-recently-active first: under a ``max_total`` cap these are the
-        # clients likeliest still waiting, so they win the resume budget.
-        resumable = [
-            row["session_id"]
-            for row in conn.execute(
-                "SELECT session_id FROM sessions "
-                "WHERE turn_status IN ('queued', 'running', 'interrupted_resumable') "
-                "AND sdk_session_id IS NOT NULL AND sdk_session_id != '' "
-                "AND COALESCE(turn_resume_attempts, 0) < ? "
-                "ORDER BY last_active_at DESC",
-                (max_resume_attempts,),
-            ).fetchall()
-        ]
-        # Everything orphaned that ISN'T resumable → terminal error. The
-        # complementary predicate (no sdk_session_id, or attempts exhausted)
-        # must mirror the SELECT above exactly so no row is both resumed and
-        # errored.
-        conn.execute(
-            "UPDATE sessions SET turn_status='error', turn_error=? "
-            "WHERE turn_status IN ('queued', 'running', 'interrupted_resumable') "
-            "AND (sdk_session_id IS NULL OR sdk_session_id = '' "
-            "     OR COALESCE(turn_resume_attempts, 0) >= ?)",
-            ("interrupted_by_restart", max_resume_attempts),
-        )
-        # Per-boot resume ceiling: terminally-error the overflow so a poll
-        # resolves (no ghost). Capped sessions get the same ``turn_error`` as
-        # any other restart-interrupt — clients switch on the terminal ``error``
-        # status, not the reason string.
-        if max_total > 0 and len(resumable) > max_total:
-            overflow = resumable[max_total:]
-            resumable = resumable[:max_total]
-            conn.executemany(
-                "UPDATE sessions SET turn_status='error', turn_error=? "
-                "WHERE session_id = ?",
-                [("interrupted_by_restart", sid) for sid in overflow],
-            )
-        return resumable
 
 
 async def mark_inflight_interrupted_resumable() -> int:
@@ -485,30 +214,12 @@ async def mark_inflight_interrupted_resumable() -> int:
     guard in ``set_turn_status`` which stops the dying tasks from overwriting
     this. ``reconcile_orphaned_turns`` on next boot treats the marked rows like
     ``running`` (resume if there's an sdk_session_id)."""
-    return await asyncio.to_thread(_mark_inflight_interrupted_resumable_sync)
-
-
-def _mark_inflight_interrupted_resumable_sync() -> int:
-    with _connect() as conn:
-        cur = conn.execute(
-            "UPDATE sessions SET turn_status='interrupted_resumable' "
-            "WHERE turn_status IN ('queued', 'running')"
-        )
-        return cur.rowcount or 0
+    return await asyncio.to_thread(session_store.mark_inflight_interrupted_resumable)
 
 
 async def bump_resume_attempt(session_id: str) -> None:
     """Increment the auto-resume counter (crash-loop cap; see reconcile)."""
-    await asyncio.to_thread(_bump_resume_attempt_sync, session_id)
-
-
-def _bump_resume_attempt_sync(session_id: str) -> None:
-    with _connect() as conn:
-        conn.execute(
-            "UPDATE sessions SET turn_resume_attempts = "
-            "COALESCE(turn_resume_attempts, 0) + 1 WHERE session_id = ?",
-            (session_id,),
-        )
+    await asyncio.to_thread(session_store.bump_resume_attempt, session_id)
 
 
 # ---------------------------------------------------------------------------
@@ -517,20 +228,20 @@ def _bump_resume_attempt_sync(session_id: str) -> None:
 
 
 async def upsert(session_id: str, updates: dict) -> None:
-    await asyncio.to_thread(_upsert_sync, session_id, updates)
+    await asyncio.to_thread(session_store.upsert, session_id, updates)
 
 
 async def update(session_id: str, updates: dict) -> bool:
-    return await asyncio.to_thread(_update_sync, session_id, updates)
+    return await asyncio.to_thread(session_store.update, session_id, updates)
 
 
 async def bind_sdk_session(session_id: str, sdk_session_id: str) -> None:
-    await asyncio.to_thread(_bind_sdk_sync, session_id, sdk_session_id)
+    await asyncio.to_thread(session_store.bind_sdk_session, session_id, sdk_session_id)
 
 
 async def close(session_id: str) -> bool:
     """Delete session metadata; clear in-memory async-task state too."""
-    deleted = await asyncio.to_thread(_delete_sync, session_id)
+    deleted = await asyncio.to_thread(session_store.delete, session_id)
     async with _turn_lock:
         _turn_status.pop(session_id, None)
         _tasks.pop(session_id, None)
@@ -579,7 +290,7 @@ async def cleanup_expired() -> int:
     line for greppability without per-sid noise.
     """
     cutoff = (datetime.now(UTC) - timedelta(hours=SESSION_TTL_HOURS)).isoformat()
-    evicted_ids = await asyncio.to_thread(_cleanup_expired_sync, cutoff)
+    evicted_ids = await asyncio.to_thread(session_store.cleanup_expired, cutoff)
     async with _turn_lock:
         # Mirror the SQLite delete on both in-memory dicts so neither
         # the result dict nor the asyncio.Task reference outlives the
@@ -749,7 +460,7 @@ async def set_turn_status(
     # poll after a restart still resolves. Outside the lock — disk I/O must not
     # serialize concurrent status writers.
     await asyncio.to_thread(
-        _persist_async_sync, session_id, status.value, error, error_code
+        session_store.persist_async, session_id, status.value, error, error_code
     )
 
 
@@ -773,24 +484,8 @@ async def record_turn_result(
       record across a restart-resume. ``COALESCE`` guards legacy NULL rows.
     """
     return await asyncio.to_thread(
-        _record_turn_result_sync, session_id, message, total_tokens
+        session_store.record_turn_result, session_id, message, total_tokens
     )
-
-
-def _record_turn_result_sync(
-    session_id: str,
-    message: str,
-    total_tokens: dict | None = None,
-) -> int:
-    total_tokens_json = json.dumps(total_tokens) if total_tokens is not None else None
-    with _connect() as conn:
-        cur = conn.execute(
-            "UPDATE sessions SET turn_seq = COALESCE(turn_seq, 0) + 1, "
-            "last_message = ?, last_total_tokens = ? WHERE session_id = ? RETURNING turn_seq",
-            (message, total_tokens_json, session_id),
-        )
-        row = cur.fetchone()
-        return int(row[0]) if row else 0
 
 
 async def register_task(session_id: str, task: asyncio.Task) -> None:

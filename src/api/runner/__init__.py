@@ -368,7 +368,7 @@ async def _async_chat_task(session_id: str, feedback: str) -> None:
 # calls, written output files), and ``resume=sdk_session_id`` replays that
 # transcript back into the model's context. The nudge is built per session so
 # it can carry the last *committed* CSIP state as an anchor. Wording rationale,
-# line by line (mirrors the ``_RETRY_NUDGE`` per-line-comment discipline):
+# line by line (mirrors the marker ``RETRY_NUDGE`` per-line-comment discipline):
 #
 # - "interrupted by a platform restart, not by you" — stated as FACT, never a
 #   conditional ("if you were interrupted"): we KNOW it was, and a hedge just

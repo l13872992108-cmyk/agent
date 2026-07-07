@@ -19,6 +19,7 @@ from pathlib import Path
 
 from .. import csip, sessions
 from ..storage.scanner import collect_declared_outputs, required_issues
+from .content_validators import default_content_validators
 
 
 @dataclass(frozen=True)
@@ -67,7 +68,11 @@ def probe_required_outputs(session_id: str) -> OutputsProbe | None:
 
     catalog = csip.load_catalog(skill_name, workspace)
     declared = list(catalog.outputs)
-    collected = collect_declared_outputs(Path(workspace), declared)
+    collected = collect_declared_outputs(
+        Path(workspace),
+        declared,
+        content_validators=default_content_validators(),
+    )
     issues = required_issues(collected)
     out_dir = Path(workspace) / "output"
     present = (
@@ -88,7 +93,7 @@ def format_present_files_hint(present: list[str]) -> str:
     """Hint appended when a required output is missing but other files exist in
     ``output/``: tells the model to rename a mis-named file or actually write a
     never-saved one. Shared by the server-side retry nudge
-    (``batch._build_outputs_retry_prompt``) and the ``check_outputs`` tool so the
+    (``output_contract.build_outputs_retry_prompt``) and the ``check_outputs`` tool so the
     guidance can't drift between them. Empty string when nothing's present."""
     if not present:
         return ""

@@ -13,7 +13,6 @@ marker we send one nudge and retry once before falling back to
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -53,86 +52,27 @@ from security import (
 
 from ..csip import StageCatalog
 from ._usage import log_turn_usage
+from .context_usage import log_context_usage
 from .marker import (
     count_tools_after_last_report_state as _count_tools_after_last_report_state,
 )
 from .marker import (
     default_state,
-    parse_state,
-    parse_state_from_tool_use,
     strip_markers,
 )
+from .marker_retry import (
+    RETRY_NUDGE,
+    compute_retry_timeout,
+)
+from .sdk_decode import (
+    block_input_preview,
+    result_summary,
+    thinking_text,
+    tool_result_text,
+)
+from .state_resolution import resolve_state_channels
 
 logger = get_logger(__name__)
-
-
-# Retry nudge — sent after a turn finishes without a parseable
-# ``[STATE: ...]`` marker. Strong stop-and-emit-marker framing because the
-# previous, weaker version ("respond with only the marker line") was
-# routinely overridden by skill-level workflow priors: the model treated
-# the nudge as a continuation signal and started the next stage instead
-# of just appending the marker. Specific guards added based on observed
-# failure modes:
-#
-# - ``STOP`` + ``Do not continue the workflow`` — explicit halt
-# - ``Do not advance to the next stage`` — directly contradicts the most
-#   common failure mode (datavibe Stage 3.5 → 4 transition)
-# - ``Do not call any tool`` — observed turns where the model launched
-#   fresh KB queries during retry instead of emitting the marker
-# - ``for the turn you just finished`` — clarifies that the marker
-#   describes the prior turn's state, not the next one's planned state
-# - ``ONLY that single marker line — nothing before it, nothing after it``
-#   — caps the response shape so retries are fast and cheap
-_RETRY_NUDGE = (
-    "Your previous turn did not include the required [STATE: ...] marker.\n\n"
-    "STOP. Do not continue the workflow. Do not advance to the next stage. "
-    "Do not call any tool. Do not write any new prose or reasoning. Your "
-    "only task right now is to append the marker line for the turn you "
-    "just finished — not for the stage you would do next.\n\n"
-    "Output it in the format described in the skill manifest. Respond "
-    "with ONLY that single marker line — nothing before it, nothing after it."
-)
-
-# CSIP retry timeout — see ``_compute_retry_timeout``. The constant is a
-# *floor*, not a ceiling: heavy projects (datavibe) need retry budgets much
-# larger than 60s because the model in practice keeps writing stage outputs
-# during the retry pass instead of just emitting the missing marker, and a
-# tight cap turns a slow but successful turn into a ``TimeoutError("")`` →
-# ``turn_status=error`` with an empty error string.
-_RETRY_TIMEOUT_FLOOR_SECONDS = 60
-
-
-def _compute_retry_timeout(main_timeout: int) -> int:
-    """Retry budget for the CSIP-marker re-emission turn.
-
-    Scales with the project's main turn timeout so per-project overrides
-    (metadata.toml ``request_timeout_seconds``) propagate to retries
-    automatically. Heavy turns can spend significant time in retry when
-    the model continues writing stage outputs instead of just appending
-    the marker; a fixed 60 s cap was empirically too tight for long-turn
-    workloads (datavibe Stage 3.5/4/5 collapse).
-
-    - ``main_timeout=300`` (default)         → ``max(60, 75)`` = 75 s
-    - ``main_timeout=1800`` (long-turn opt-in) → ``max(60, 450)`` = 450 s
-    """
-    return max(_RETRY_TIMEOUT_FLOOR_SECONDS, main_timeout // 4)
-
-
-# Best-effort context-usage probe at end of every turn. The SDK exposes
-# ``client.get_context_usage()`` (claude-agent-sdk 0.1.52+) returning a
-# breakdown matching the CLI ``/context`` command — total / max tokens,
-# percentage, auto-compact threshold. Logging it on every turn lets ops
-# spot context saturation before the model starts compacting (which
-# changes its behavior — earlier turns become summaries). Set
-# ``CONTEXT_USAGE_PROBE=0`` to disable if the probe ever causes latency
-# regression. Hard-bounded by ``_CONTEXT_USAGE_PROBE_TIMEOUT`` so a stuck
-# CLI can't extend the turn beyond the configured timeout.
-_CONTEXT_USAGE_PROBE_ENABLED = os.environ.get(
-    "CONTEXT_USAGE_PROBE", "1"
-).strip().lower() not in ("0", "false", "no", "")
-_CONTEXT_USAGE_PROBE_TIMEOUT = float(
-    os.environ.get("CONTEXT_USAGE_PROBE_TIMEOUT_SECONDS", "1.5")
-)
 
 
 @dataclass
@@ -261,11 +201,7 @@ async def _consume_stream(
                     # before user-visible prose. Hugely useful for debugging why
                     # a turn went one way vs another. Log full text at DEBUG,
                     # snippet at INFO so default logs stay readable.
-                    text = (
-                        getattr(block, "thinking", None)
-                        or getattr(block, "text", "")
-                        or ""
-                    )
+                    text = thinking_text(block)
                     sanitized_text = sanitize_text(text)
                     snippet = sanitized_text.strip().replace("\n", " ")[:300]
                     logger.info("[turn-thinking] len=%d %s", len(text), snippet)
@@ -290,10 +226,7 @@ async def _consume_stream(
                     # but having them on the regular logger too lets ops
                     # correlate "what did the model decide to call" against
                     # neighbouring text/thinking blocks in one timeline.
-                    raw_input = getattr(block, "input", None)
-                    input_preview = (
-                        repr(raw_input)[:240] if raw_input is not None else ""
-                    )
+                    input_preview = block_input_preview(block)
                     logger.info(
                         "[turn-tool-use] name=%s id=%s input=%s",
                         block.name,
@@ -307,13 +240,7 @@ async def _consume_stream(
                     # Tool results may carry attacker-controlled content
                     # (search hits, fetched pages, KB docs) so the same
                     # sanitize rules apply before we log it.
-                    content = block.content
-                    if isinstance(content, list):
-                        text = " ".join(
-                            (getattr(c, "text", None) or "") for c in content
-                        )
-                    else:
-                        text = str(content or "")
+                    text = tool_result_text(block)
                     snippet = sanitize_text(text).strip().replace("\n", " ")[:200]
                     logger.info(
                         "[turn-tool-result] tool_use_id=%s is_error=%s len=%d %s",
@@ -329,10 +256,7 @@ async def _consume_stream(
                     # them in the platform's allowlist today, but if a
                     # provider config exposes them they'll flow through;
                     # logging keeps them auditable instead of invisible.
-                    raw_input = getattr(block, "input", None)
-                    input_preview = (
-                        repr(raw_input)[:240] if raw_input is not None else ""
-                    )
+                    input_preview = block_input_preview(block)
                     logger.info(
                         "[turn-server-tool-use] name=%s id=%s input=%s",
                         block.name,
@@ -340,8 +264,7 @@ async def _consume_stream(
                         input_preview,
                     )
                 elif isinstance(block, ServerToolResultBlock):
-                    content = getattr(block, "content", None)
-                    text = str(content or "")
+                    text = tool_result_text(block)
                     snippet = sanitize_text(text).strip().replace("\n", " ")[:200]
                     logger.info(
                         "[turn-server-tool-result] tool_use_id=%s len=%d %s",
@@ -350,10 +273,9 @@ async def _consume_stream(
                         snippet,
                     )
         elif isinstance(msg, ResultMessage):
-            result_text = msg.result or ""
-            # ``api_error_status`` is a claude-agent-sdk 0.1.76+ field not yet
-            # present in pyright's stubs.
-            api_status = msg.api_error_status  # pyright: ignore[reportAttributeAccessIssue]
+            result = result_summary(msg)
+            result_text = result.result_text
+            api_status = result.api_error_status
             # When the SDK reports an error, ``result`` carries whatever body
             # the upstream returned — squid's HTML error page if the egress
             # proxy blocked the host, OR an upstream API rejection body (auth
@@ -364,7 +286,7 @@ async def _consume_stream(
             # detail nor provider identity reaches the client. Platform-
             # internal terminations (e.g. max_turns, no status, no signature)
             # still pass through unchanged.
-            if msg.is_error:
+            if result.is_error:
                 classified = safe_result_message(result_text, api_status=api_status)
                 if classified is not None:
                     safe_msg, category = classified
@@ -373,7 +295,7 @@ async def _consume_stream(
                         "subtype=%s original_len=%d",
                         category,
                         api_status,
-                        msg.subtype,
+                        result.subtype,
                         len(result_text),
                     )
                     # The same upstream error usually ALSO surfaced as an
@@ -389,18 +311,16 @@ async def _consume_stream(
                     chunks.clear()
                     result_text = safe_msg
             _append_chunk(chunks, result_text)
-            sdk_session_id = msg.session_id
-            duration_ms = msg.duration_ms
-            cost_usd = msg.total_cost_usd
+            sdk_session_id = result.session_id
+            duration_ms = result.duration_ms
+            cost_usd = result.cost_usd
             # Capture the model that actually served — usage["model"] is the
             # SDK-reported actual model (post-fallback). Keeps the last-seen
             # value when ResultMessage carries no usage dict (rare; transport-
             # level failures), so a successful early turn isn't overwritten by
             # a late no-usage frame.
-            if msg.usage:
-                got = msg.usage.get("model")
-                if got:
-                    model_name = str(got)
+            if result.model_name:
+                model_name = result.model_name
             # Always-on per-run stop signal. ``num_turns`` is the SDK's INTERNAL
             # agentic turn count (tool-use cycles) bounded by ``max_turns`` —
             # distinct from the platform's ``llm_turns`` in [request-summary]
@@ -415,10 +335,10 @@ async def _consume_stream(
                 "is_error=%s duration_ms=%s",
                 # ``num_turns`` via getattr — observability must never crash a
                 # turn if a message shape / SDK version lacks the field.
-                getattr(msg, "num_turns", None),
-                msg.stop_reason,
-                msg.subtype,
-                msg.is_error,
+                result.num_turns,
+                result.stop_reason,
+                result.subtype,
+                result.is_error,
                 duration_ms,
             )
             # Per-turn token usage. Third-party gateways may diverge from
@@ -426,9 +346,9 @@ async def _consume_stream(
             # explicitly *and* dump the raw dict for any custom estimator
             # downstream. ``total_cost_usd`` is logged for comparison but
             # treated as advisory only when the backend is a proxy.
-            if msg.usage:
+            if result.usage is not None:
                 record_llm_turn(
-                    log_turn_usage(logger, msg.usage, cost_usd, msg.model_usage)
+                    log_turn_usage(logger, result.usage, cost_usd, result.model_usage)
                 )
             # claude-agent-sdk 0.1.76 exposes the upstream HTTP status on
             # error results (e.g. 429 / 500 / 529). Surface it on errored
@@ -436,12 +356,12 @@ async def _consume_stream(
             # instead of fishing in the audit trail. Safe to log — it's a
             # status code, no secrets or model output. ``api_status`` was
             # read once above and reused here.
-            if msg.is_error:
+            if result.is_error:
                 logger.warning(
                     "[turn-result-error] subtype=%s api_status=%s stop_reason=%s",
-                    msg.subtype,
+                    result.subtype,
                     api_status,
-                    msg.stop_reason,
+                    result.stop_reason,
                 )
         elif isinstance(msg, RateLimitEvent):
             # SDK rate-limit notifications interleaved with the response
@@ -533,45 +453,6 @@ def _sum(a, b):
     return (a or 0) + (b or 0)
 
 
-async def _log_context_usage(client: ClaudeSDKClient) -> None:
-    """Best-effort probe of ``client.get_context_usage()``; never raises.
-
-    Three failure modes the wrapper has to absorb:
-    - ``AttributeError`` if the SDK or pooled client doesn't expose the method
-      (e.g. tests pass a duck-typed fake).
-    - Timeout — the probe goes over the CLI control channel and could
-      coincide with backpressure; bounded by ``_CONTEXT_USAGE_PROBE_TIMEOUT``.
-    - Generic exception — the SDK may surface CLI-side errors here; we
-      degrade to a single warning rather than failing the whole turn.
-    """
-    if not _CONTEXT_USAGE_PROBE_ENABLED:
-        return
-    try:
-        usage = await asyncio.wait_for(
-            client.get_context_usage(),
-            timeout=_CONTEXT_USAGE_PROBE_TIMEOUT,
-        )
-    except (TimeoutError, AttributeError, asyncio.CancelledError):
-        return
-    except Exception as exc:
-        logger.debug("[context-usage] probe failed: %r", exc)
-        return
-
-    pct = usage.get("percentage")
-    total = usage.get("totalTokens")
-    max_tokens = usage.get("maxTokens")
-    auto_compact = usage.get("isAutoCompactEnabled")
-    model = usage.get("model")
-    logger.info(
-        "[context-usage] model=%s total=%s/%s pct=%.2f%% auto_compact=%s",
-        model,
-        total,
-        max_tokens,
-        (pct * 100.0) if isinstance(pct, float) and pct <= 1.0 else (pct or 0.0),
-        auto_compact,
-    )
-
-
 @timed("collect_turn")
 async def collect_turn(
     client: ClaudeSDKClient,
@@ -633,38 +514,10 @@ async def collect_turn(
             _final_status,
             post_state_tools,
         )
-    # CSIP state-channel architecture — LOCKED DECISION (see
-    # docs/91.design-rationale.md §15 + CLAUDE.md "CSIP architecture"):
-    # prose ``[STATE: ...]`` marker is the PRIMARY channel. tool_use
-    # (``mcp__platform__report_state``) is AUXILIARY — recorded for audit
-    # telemetry but does NOT take precedence over prose.
-    #
-    # Rationale: Anthropic's tool_use protocol has no native turn-end signal,
-    # so making tool primary requires bolted-on stop mechanisms (Step A STOP
-    # imperative + interrupt fallback) that surfaced 2 failure modes in
-    # 2026-05-29 testing (datavibe boundary violation + conversation spam
-    # loop). Prose marker piggybacks state on the model's natural "I'm done
-    # writing" signal, which IS Anthropic's native stop_reason=end_turn
-    # trigger. No bolt-on required.
-    #
-    # ``tool_reason`` is still recorded even when prose wins so audit
-    # distinguishes "model didn't call tool" (no_marker) from "model called
-    # but args failed validation" (invalid_*) for cost / behavior telemetry.
-    prose_state = parse_state(first.text, catalog)
-    tool_state, tool_reason = parse_state_from_tool_use(first.tool_use_blocks, catalog)
-    if prose_state is not None:
-        state = prose_state
-        state_source: str = "prose"
-    elif tool_state is not None:
-        # Prose missing — accept tool as fallback rather than retry, since
-        # the model DID commit state. Audit row shows source=tool_use so
-        # this rescue path is observable. Tool's args have already passed
-        # SDK schema validation so this is structurally safe.
-        state = tool_state
-        state_source = "tool_use"
-    else:
-        state = None
-        state_source = "none"
+    resolution = resolve_state_channels(first.text, first.tool_use_blocks, catalog)
+    state = resolution.state
+    state_source = resolution.source
+    tool_reason = resolution.tool_reason
 
     retry_triggered = False
     retry_duration_ms: int | None = None
@@ -673,51 +526,44 @@ async def collect_turn(
     if state is None and allow_retry:
         retry_triggered = True
         logger.info("[csip-retry] no valid marker — nudging LLM (TD-006)")
-        await client.query(_RETRY_NUDGE)
-        retry_timeout = min(timeout, _compute_retry_timeout(timeout))
+        await client.query(RETRY_NUDGE)
+        retry_timeout = min(timeout, compute_retry_timeout(timeout))
         retry = await asyncio.wait_for(_consume_stream(client), timeout=retry_timeout)
         retry_duration_ms = retry.duration_ms
-        # Same channel priority on retry: prose first, tool_use fallback.
-        retry_prose_state = parse_state(retry.text, catalog)
-        retry_tool_state, retry_tool_reason = parse_state_from_tool_use(
+        retry_resolution = resolve_state_channels(
+            retry.text,
             retry.tool_use_blocks,
             catalog,
         )
-        if retry_prose_state is not None:
-            retry_state = retry_prose_state
-            retry_source = "prose"
-        elif retry_tool_state is not None:
-            retry_state = retry_tool_state
-            retry_source = "tool_use"
-        else:
-            retry_state = None
-            retry_source = "none"
-        if retry_state is not None:
-            state = retry_state
-            state_source = retry_source
+        if retry_resolution.state is not None:
             first = _merge_retry_frame(first, retry)
+            merged_resolution = resolve_state_channels(
+                first.text,
+                first.tool_use_blocks,
+                catalog,
+            )
+            state = retry_resolution.state
+            state_source = retry_resolution.source
+            tool_reason = retry_resolution.tool_reason
+            resolution = merged_resolution
             retry_outcome = "success"
         else:
             retry_outcome = "fallback_unstructured"
-        # Retry's tool_reason supersedes the initial one — the audit row
-        # describes the final state, not the pre-retry intermediate.
-        tool_reason = retry_tool_reason
+            # Retry's tool_reason supersedes the initial one — the audit row
+            # describes the final state, not the pre-retry intermediate.
+            tool_reason = retry_resolution.tool_reason
 
     # Detect dual emission — model wrote prose [STATE: ...] AND called the
     # tool. When source=tool_use we still scan the text for prose markers
     # so the audit row records "did the model spend tokens on both
     # channels". Quantifies the Phase 1 → Phase 2 cost case.
-    prose_also = parse_state(first.text, catalog) is not None
+    prose_also = resolution.prose_also
     # Count report_state calls in this turn. A single turn calling the tool
     # ≥10 times is a spam pattern (model loops on the STOP signal — observed
     # on kimi 2026-05-29 single-haiku turn at 150 calls). Sum of all turns'
     # tool_call_count maps to STATE_TOOL_INVOKED row count for the session,
     # so SESSION_SUMMARY can later expose total spam load if useful.
-    tool_call_count = sum(
-        1
-        for _b in first.tool_use_blocks
-        if getattr(_b, "name", None) == "mcp__platform__report_state"
-    )
+    tool_call_count = resolution.tool_call_count
 
     # Bump per-session counters BEFORE emitting the row so turn_num
     # reflects this turn (1-indexed). Returns the counter value.
@@ -808,7 +654,7 @@ async def collect_turn(
             retry_duration_ms,
         )
 
-    await _log_context_usage(client)
+    await log_context_usage(client, logger)
 
     return {
         "message": strip_markers(first.text),

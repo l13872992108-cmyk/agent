@@ -37,7 +37,7 @@
 | 双树 vendoring（原始交付 vs 适配版） | `_upstream/<vendor>/...`(原始) + `workflow/...`(适配) | 映射为 `SkillVersion.provenance` / `SkillVersion.adapted` |
 | skill 路径注册 | `project_sources/metadata.toml` 各 project 的 `skills` 数组 | runtime 侧 pull 后生成；registry 侧由 channel/pin 决定 |
 | 生成 project 软链 | `src/generate_projects.py` | 改造为 pull client 的落地步骤 |
-| frontmatter 合规校验 | `src/api/csip.py`：`SkillFrontmatter`(pydantic)、`_parse_frontmatter_strict`、`validate_skill_frontmatter`、`parse_skill_stages` | 抽为 Skill Hub 合规硬门复用的库 |
+| frontmatter 合规校验 | `src/api/csip_frontmatter.py`：`SkillFrontmatter`(pydantic)、`parse_frontmatter_strict`、`validate_skill_frontmatter`、`parse_skill_stages`（`src/api/csip.py` 只 re-export 兼容名） | 抽为 Skill Hub 合规硬门复用的库 |
 | CI 合规兜底 | `tests/unit/test_workflow_skills_frontmatter.py` | 迁为 Skill Hub 投稿流水线的同步门 |
 | 启动期扫 skill 建脱敏 denylist | `src/security/skill_registry.py`（`app.lifespan` 扫 `project_sources/skills`） | **保持不变**——pull 在启动扫描前落地，机制无感知 |
 | 出口脱敏/注入防线 | `src/security/sanitize.py`、`scan_output_patterns`、注入 hook | 复用于 Skill Hub 摄入面 + eval 沙箱 |

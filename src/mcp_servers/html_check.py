@@ -29,7 +29,6 @@ Severity split:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +53,8 @@ from skill_report_validators.html import (
 )
 
 from _logging import get_logger
+
+from ._tool_result import json_result
 
 logger = get_logger(__name__)
 
@@ -90,11 +91,7 @@ async def run_check_html(workspace: Path, args: dict[str, Any]) -> dict[str, Any
         len(result.get("warnings") or []),
         rel,
     )
-    return {
-        "content": [
-            {"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}
-        ]
-    }
+    return json_result(result)
 
 
 def build_html_server(workspace: str | Path) -> Any:

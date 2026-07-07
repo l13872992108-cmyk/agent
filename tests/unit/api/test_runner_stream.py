@@ -8,12 +8,12 @@ from typing import Any
 import pytest
 from claude_agent_sdk._errors import ProcessError
 
-import config as platform_config
 from _request_usage import RequestUsage
-from api import csip, inflight, runner, sessions
+from api import csip, inflight, runner, sdk_stderr, sessions
 from api.chat import stream_events
 from api.chat.channel import EventChannel
 from api.runner import batch as runner_batch
+from api.runner import outputs_retry as runner_outputs_retry
 from api.runner import stream as runner_stream
 from api.runner import workspace as runner_workspace
 from tests.unit.api.conftest import make_stub_provision_workspace
@@ -87,7 +87,7 @@ async def _seeded_session(monkeypatch, tmp_path):
             "cost_usd": 0.0,
         }
 
-    monkeypatch.setattr(runner_batch, "collect_turn", _fake_collect)
+    monkeypatch.setattr(runner_outputs_retry, "collect_turn", _fake_collect)
 
     sid = sessions.new_session_id()
     await runner.run_skill(
@@ -860,7 +860,7 @@ async def test_watchdog_does_not_fire_when_subscriber_attached(
 async def test_producer_self_heals_on_orphan_resume_id(monkeypatch, _seeded_session):
     """When ``claude --resume <stale-uuid>`` exits 1 with the
     "No conversation found" stderr signature, the producer must:
-      1. detect via the captured stderr buffer (config.recent_sdk_stderr),
+      1. detect via the captured stderr buffer (sdk_stderr.recent_sdk_stderr),
       2. evict any pooled client + clear the stderr buffer,
       3. rebuild options WITHOUT resume,
       4. rebind the freshly-created sdk_session_id to the platform session,
@@ -898,13 +898,9 @@ async def test_producer_self_heals_on_orphan_resume_id(monkeypatch, _seeded_sess
             # Seed the per-session buffer so _is_orphan_resume_error fires.
             # In production this is populated by the SDK's stderr callback
             # before ProcessError surfaces; here we inject it directly.
-            platform_config._SDK_STDERR_BUFFERS[session_id] = __import__(
-                "collections",
-                fromlist=["deque"],
-            ).deque(
-                ["No conversation found with session ID: sdk-seed"],
-                maxlen=50,
-            )
+            handler = sdk_stderr.make_sdk_stderr_handler(session_id)
+            assert handler is not None
+            handler("No conversation found with session ID: sdk-seed")
             raise ProcessError(
                 "Command failed with exit code 1",
                 exit_code=1,
@@ -968,7 +964,7 @@ async def test_producer_self_heals_on_orphan_resume_id(monkeypatch, _seeded_sess
 
     # Stderr buffer was cleared after the retry so a later unrelated
     # ProcessError can't be mis-classified by the stale orphan line.
-    assert platform_config.recent_sdk_stderr(sid) == []
+    assert sdk_stderr.recent_sdk_stderr(sid) == []
 
 
 async def test_orphan_detector_rejects_unrelated_process_errors(
@@ -980,13 +976,9 @@ async def test_orphan_detector_rejects_unrelated_process_errors(
     sid = _seeded_session
 
     # Stderr buffer with a non-orphan line — must NOT match the regex.
-    platform_config._SDK_STDERR_BUFFERS[sid] = __import__(
-        "collections",
-        fromlist=["deque"],
-    ).deque(
-        ["fatal: out of memory while parsing tool output"],
-        maxlen=50,
-    )
+    handler = sdk_stderr.make_sdk_stderr_handler(sid)
+    assert handler is not None
+    handler("fatal: out of memory while parsing tool output")
 
     async def fake_drive(*, session_id, client, catalog, **_):
         raise ProcessError("OOM", exit_code=1, stderr="…")
@@ -1012,7 +1004,7 @@ async def test_orphan_detector_rejects_unrelated_process_errors(
     assert sessions.get_sdk_session(sid) == "sdk-seed"
     assert "error" in types or "fatal_error" in types or types[-1] == "done"
     # Cleanup so the next test starts with an empty buffer.
-    platform_config.clear_sdk_stderr_buffer(sid)
+    sdk_stderr.clear_sdk_stderr_buffer(sid)
 
 
 # ---------------------------------------------------------------------------
@@ -1584,7 +1576,7 @@ def test_classify_terminal_reason_unit_cases():
     end-to-end producer tests above exercise indirectly. Keep the two
     tiers in sync: if a branch is added here, add an end-to-end test
     that exercises it through the producer."""
-    classify = runner_stream._classify_terminal_reason
+    classify = runner_stream.classify_terminal_reason
 
     # None state, no invalid marker seen → ambiguous (truly missing)
     assert classify(None, False) == "ambiguous"
@@ -1775,7 +1767,9 @@ def test_outputs_retry_prompt_mentions_terminal_stage_violation():
     """The SSE retry prompt must explain the allowed terminal stage when
     the model marks completion too early; a generic "reason=terminal_stage
     not_allowed" is too vague for the second pass to recover reliably."""
-    prompt = runner_batch._build_outputs_retry_prompt(
+    from api.runner.output_contract import build_outputs_retry_prompt
+
+    prompt = build_outputs_retry_prompt(
         [("step2_sectors", "terminal_stage_not_allowed")],
         terminal_stage="step7_review",
     )
@@ -2131,6 +2125,97 @@ async def test_stream_outputs_retry_resolves_on_rename(monkeypatch, tmp_path):
     assert any(s.get("is_final") for s in states)
 
 
+async def test_stream_outputs_retry_resolves_markerless_file_fix(
+    monkeypatch, tmp_path
+):
+    """The retry prompt allows fixing files without re-emitting a marker.
+
+    If the retry writes the declared output and only sends prose/turn_end, the
+    stream path must re-check disk before publishing the deferred blocked state.
+    """
+    out = tmp_path / "output"
+    out.mkdir()
+    catalog = csip.StageCatalog(
+        outputs=(
+            csip.OutputSpec(name="positioning-report.md", media_type="text/markdown"),
+        )
+    )
+
+    calls = {"n": 0}
+
+    async def fake_stream_turn(client, catalog, *, timeout, lang, **_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            yield (
+                "main",
+                {
+                    "event": "state",
+                    "data": {
+                        "status": "completed",
+                        "is_final": True,
+                        "stage_id": "step6",
+                    },
+                },
+            )
+            yield (
+                "main",
+                {
+                    "event": "turn_end",
+                    "data": {
+                        "done": True,
+                        "duration_ms": 5,
+                        "cost_usd": 0.0,
+                        "sdk_session_id": "s",
+                    },
+                },
+            )
+        else:
+            (out / "positioning-report.md").write_text("# body", encoding="utf-8")
+            yield (
+                "main",
+                {"event": "text_chunk", "data": {"text": "已补齐 output 文件"}},
+            )
+            yield (
+                "main",
+                {
+                    "event": "turn_end",
+                    "data": {"done": True, "duration_ms": 3, "cost_usd": 0.0},
+                },
+            )
+
+    monkeypatch.setattr(stream_events, "stream_turn", fake_stream_turn)
+
+    client = _FakeClient()
+    mc = _CollectChannel()
+    (
+        done_flag,
+        _text,
+        state,
+        _dur,
+        _cost,
+        _sdk,
+        terminal_reason,
+    ) = await runner_stream._drive_stream_turn(
+        session_id="sid",
+        client=client,
+        catalog=catalog,
+        workspace=str(tmp_path),
+        timeout=30,
+        lang="zh",
+        main_channel=mc,
+        thinking_channel=_CollectChannel(),
+        phase_state={"current": None, "last_event_at": 0.0},
+        raw_text_sink=[],
+    )
+
+    assert sum("[平台校验]" in q for q in client.queries) == 1
+    assert done_flag is True
+    assert state is not None and state.get("is_final") is True
+    assert terminal_reason == "workflow_complete"
+    states = [e["data"] for e in mc.events if e["event"] == "state"]
+    assert all(s.get("status") != "blocked" for s in states)
+
+
 async def test_stream_outputs_retry_blocks_when_still_missing(monkeypatch, tmp_path):
     """If the corrective nudge fails to produce the declared output, the turn is
     demoted to blocked (not looped) so the workflow never locks as complete with
@@ -2206,10 +2291,10 @@ async def test_stream_outputs_retry_blocks_when_still_missing(monkeypatch, tmp_p
 async def test_stream_outputs_retry_escalates_to_manual_intervention(
     monkeypatch, tmp_path
 ):
-    """After _OUTPUTS_BLOCK_MAX consecutive blocks (counter carried on the
+    """After OUTPUTS_BLOCK_MAX consecutive blocks (counter carried on the
     persisted session_state) the demoted state flips user_action to
     manual_intervention so the client stops auto-prompting a stuck model."""
-    from api.runner.batch import _OUTPUTS_BLOCK_MAX
+    from api.runner.output_contract import OUTPUTS_BLOCK_MAX
 
     out = tmp_path / "output"
     out.mkdir()
@@ -2255,9 +2340,9 @@ async def test_stream_outputs_retry_escalates_to_manual_intervention(
         thinking_channel=_CollectChannel(),
         phase_state={"current": None, "last_event_at": 0.0},
         raw_text_sink=[],
-        prior_output_block_count=_OUTPUTS_BLOCK_MAX - 1,
+        prior_output_block_count=OUTPUTS_BLOCK_MAX - 1,
     )
 
     assert state is not None
-    assert state.get("output_block_count") == _OUTPUTS_BLOCK_MAX
+    assert state.get("output_block_count") == OUTPUTS_BLOCK_MAX
     assert state.get("user_action_required") == "manual_intervention"

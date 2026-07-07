@@ -35,133 +35,18 @@ from _request_usage import (
 from config import get_request_timeout
 from security import (
     check_prompt_injection,
-    get_audit_logger,
     register_skill_content,
 )
-from security.guard import _MARKER_REANCHOR
+from security.guard import MARKER_REANCHOR
 
 from .. import csip, inflight, sessions, storage
-from ..chat import collect_turn, generate_clean_summary
+from ..chat import generate_clean_summary
 from . import pool as pool
 from . import workspace as ws
 from .attachments import write_attachments
-from .stream_classify import (
-    _declared_terminal_stage,
-    demote_gate_state_if_stage_outputs_missing,
-    demote_terminal_state_if_outputs_missing,
-)
+from .outputs_retry import collect_with_outputs_retry
 
 logger = get_logger("api.runner")
-_audit = get_audit_logger()
-
-
-# ---------------------------------------------------------------------------
-# Conversational outputs retry
-# ---------------------------------------------------------------------------
-
-# Cap retry collect at 10 min — same as ``chat._RETRY_TIMEOUT_CAP``. We
-# mirror it here instead of importing because that constant is a private
-# of the marker module and the cap should be specific to *this* retry.
-_OUTPUTS_RETRY_TIMEOUT_CAP = 600
-
-# After this many consecutive failed nudges for the same required outputs,
-# demote user_action_required to "manual_intervention" so callers (e.g.
-# datavibe) stop auto-retrying and surface the blockage to the human.
-_OUTPUTS_BLOCK_MAX = 3
-
-
-def _apply_output_block_escalation(state: dict, prior_output_block_count: int) -> int:
-    """Bump the consecutive-block counter on a demoted state and, at the cap,
-    flip user_action to ``manual_intervention``. Returns the new count (callers
-    use it for messaging). Shared by the batch + SSE (``stream_drive``)
-    outputs-retry paths so the escalation rule lives in one place."""
-    block_count = prior_output_block_count + 1
-    state["output_block_count"] = block_count
-    if block_count >= _OUTPUTS_BLOCK_MAX:
-        state["user_action_required"] = "manual_intervention"
-    return block_count
-
-
-def _build_outputs_retry_prompt(
-    issues: list[tuple[str, str]],
-    workspace: Path | None = None,
-    *,
-    terminal_stage: str | None = None,
-) -> str:
-    """Compose the corrective ``[平台校验]`` user message for the retry.
-
-    Listing each issue with its specific reason (missing / empty /
-    invalid_utf8) lets the LLM choose the right corrective action — write
-    a fresh file, replace an empty one, or re-encode a binary blob —
-    without us having to spell out a generic "please fix it" instruction.
-
-    When ``workspace`` is supplied the prompt also lists the files currently
-    in ``output/`` so a model that mis-named the file can rename rather than
-    regenerate from scratch.
-    """
-    from .outputs_probe import format_present_files_hint
-
-    found: list[str] = []
-    if workspace is not None:
-        output_dir = workspace / "output"
-        if output_dir.is_dir():
-            found = sorted(p.name for p in output_dir.iterdir() if p.is_file())
-
-    bullets = []
-    needs_marker_retry = False
-    for name, reason in issues:
-        if reason == "terminal_stage_not_allowed":
-            needs_marker_retry = True
-            if terminal_stage:
-                bullets.append(
-                    f"- `{name}`：你把工作流提前标成了 completed。"
-                    f"只有 `{terminal_stage}` 这个 stage 可以返回 `status=completed`；"
-                    f"当前这个 stage 先继续推进，不要在这里结束工作流。"
-                )
-            else:
-                bullets.append(
-                    f"- `{name}`：你把工作流提前标成了 completed。"
-                    "当前这个 stage 还不能结束工作流；请改回非 completed 状态。"
-                )
-            continue
-        if reason == "missing":
-            bullets.append(
-                f"- `{name}`：在 output/ 目录下找不到。"
-                f"用 Write 工具，**file_path 直接写 `output/{name}`**"
-                "（你的工作目录已经是 session workspace，不要加 `workspace/` 前缀，"
-                "否则会写到 `workspace/output/` 这种错位置）。"
-            )
-        elif reason == "empty":
-            bullets.append(
-                f"- `{name}`：文件存在但为空（0 字节）。"
-                f"用 Write 工具 file_path=`output/{name}` 重新写入完整内容。"
-            )
-        elif reason == "invalid_utf8":
-            bullets.append(
-                f"- `{name}`：声明为文本类型但内容不是有效 UTF-8。"
-                f"用 Write 工具 file_path=`output/{name}` 写入纯文本内容（不要写入二进制）。"
-            )
-        else:
-            bullets.append(f"- `{name}`：{reason}")
-
-    if needs_marker_retry:
-        tail = (
-            "\n\n请修正后重新输出一条正确的 [STATE: stage="
-            f"{terminal_stage or '...'} status=completed user_action=none] marker，"
-            "不要猜别的 stage 名，也不要在这个 stage 标成 completed。"
-        )
-    else:
-        tail = (
-            "\n\n请修正后回应一句简短确认（不需要重写 [STATE: ...] marker，"
-            "也不需要解释原因，专注修正即可）。"
-        )
-
-    return (
-        "[平台校验] 你声明的 csip.outputs 必填产物有以下问题：\n"
-        + "\n".join(bullets)
-        + format_present_files_hint(found)
-        + tail
-    )
 
 
 def _attach_request_usage(finalized: dict, request_usage, session_id: str) -> None:
@@ -200,160 +85,6 @@ def _record_request_into_session(session_id: str, request_usage, done: bool) -> 
         sessions.log_close(logger)
 
 
-def _sum_opt(a, b):
-    if a is None and b is None:
-        return None
-    return (a or 0) + (b or 0)
-
-
-async def _collect_with_outputs_retry(
-    client: ClaudeSDKClient,
-    catalog: csip.StageCatalog,
-    workspace: Path | None,
-    *,
-    timeout: int,
-    on_sdk_session_id=None,
-    prior_output_block_count: int = 0,
-) -> dict:
-    """Wrap ``collect_turn`` with conversational outputs retry.
-
-    On ``done=true`` with declared outputs and a real workspace path,
-    walk the manifest, identify required failures (missing / empty /
-    non-UTF-8 text), nudge the LLM on the same SDK conversation, and
-    merge the retry frame's metadata back into the original turn.
-
-    ``allow_retry=False`` on the retry's own ``collect_turn`` keeps the
-    marker re-injection logic from compounding — if the retry response
-    has no marker, fall back to the current state rather than triggering
-    yet another nudge.
-    """
-    turn = await collect_turn(
-        client,
-        catalog,
-        timeout=timeout,
-        on_sdk_session_id=on_sdk_session_id,
-    )
-    if not catalog.outputs or workspace is None:
-        return turn
-    if not turn.get("done"):
-        # Non-terminal turn pausing at a step gate: enforce that stage's
-        # declared intermediate files exist before the gate hands back to the
-        # user. No nudge (the gate hands back regardless) — demote the state in
-        # place, mirroring the SSE path's per-gate guard so batch + stream
-        # enforce the same contract.
-        demoted_state, gate_issues = demote_gate_state_if_stage_outputs_missing(
-            turn.get("session_state"), workspace, catalog.outputs
-        )
-        if gate_issues:
-            logger.warning(
-                "[outputs-gate] step-gate state demoted to blocked — "
-                "required output(s) missing: %s",
-                [f"{n}:{r}" for n, r in gate_issues],
-            )
-            turn = dict(turn)
-            turn["session_state"] = demoted_state
-            turn["warnings"] = [f"missing_stage_output:{n}" for n, _ in gate_issues]
-        return turn
-
-    from ..storage.scanner import collect_declared_outputs, required_issues
-
-    issues = required_issues(collect_declared_outputs(workspace, list(catalog.outputs)))
-    if not issues:
-        return turn
-
-    # App-log line mirrors the audit row so a single grep on the request's
-    # sid reveals the outputs-retry trigger without having to cross-reference
-    # ``agent_audit.log``. Audit log keeps its tamper-evident copy too.
-    logger.info(
-        "[outputs-retry] nudging LLM — %d required output(s) failed: %s",
-        len(issues),
-        [f"{n}:{r}" for n, r in issues],
-    )
-    _audit.warning(
-        "MANIFEST_RETRY workspace=%s issues=%s",
-        workspace,
-        [(n, r) for n, r in issues],
-    )
-    await client.query(
-        _build_outputs_retry_prompt(
-            issues,
-            workspace,
-            terminal_stage=_declared_terminal_stage(catalog.outputs),
-        )
-    )
-    retry = await collect_turn(
-        client,
-        catalog,
-        timeout=min(timeout, _OUTPUTS_RETRY_TIMEOUT_CAP),
-        allow_retry=False,
-    )
-
-    merged = dict(turn)
-    # Use the retry's prose when present (the LLM's "wrote it" ack);
-    # otherwise keep the original status=completed message so downstream
-    # summary generation has something to work with.
-    if retry.get("message"):
-        merged["message"] = retry["message"]
-    merged["duration_ms"] = _sum_opt(turn.get("duration_ms"), retry.get("duration_ms"))
-    merged["cost_usd"] = _sum_opt(turn.get("cost_usd"), retry.get("cost_usd"))
-    # Prefer the retry's session_state only if it's still terminal — a
-    # mid-state marker would falsely re-open the workflow on the client.
-    retry_state = retry.get("session_state") or {}
-    if retry_state.get("status") == "completed":
-        merged["session_state"] = retry_state
-        merged["done"] = True
-
-    demoted_state, issues_after = demote_terminal_state_if_outputs_missing(
-        merged.get("session_state"), workspace, catalog.outputs
-    )
-    if issues_after:
-        # Mirror ``[csip-retry-result] outcome=fallback_unstructured`` so the
-        # two retry families parse the same way: outcome=resolved when the
-        # retry recovered every required output; outcome=degraded when at
-        # least one required file is still missing/empty after the nudge.
-        logger.warning(
-            "[outputs-retry-result] outcome=degraded surviving=%s",
-            [f"{n}:{r}" for n, r in issues_after],
-        )
-        _audit.warning(
-            "MANIFEST_DEGRADED workspace=%s issues=%s",
-            workspace,
-            [(n, r) for n, r in issues_after],
-        )
-        # One nudge already failed above, so DON'T lock the workflow as done
-        # with a required deliverable still missing — that false-complete
-        # strands the user with no report and no PPT button (no ``role=final``
-        # resource ever gets registered). Demote to the blocked state from the
-        # shared guard and hand control back so the user can re-prompt;
-        # looping the nudge would spin forever when the model keeps mis-naming
-        # the file.
-        surviving = "、".join(n for n, _ in issues_after)
-        final_demoted = dict(demoted_state or {})
-        block_count = _apply_output_block_escalation(
-            final_demoted, prior_output_block_count
-        )
-        if final_demoted.get("user_action_required") == "manual_intervention":
-            msg = (
-                f"⚠️ 报告已连续 {block_count} 次未按声明文件名落盘（缺：{surviving}）。"
-                "平台已停止自动重试，请人工检查 output/ 目录后重新操作。"
-            )
-        else:
-            msg = (
-                f"⚠️ 工作流未完成：声明的必填最终交付物还没写进 output/（缺：{surviving}）。"
-                "请回复「重新生成报告」，我会按声明的文件名把母版报告补齐后再交付。"
-            )
-        merged["session_state"] = final_demoted
-        merged["done"] = False
-        merged["warnings"] = [f"missing_required_output:{n}" for n, _ in issues_after]
-        merged["message"] = msg
-    else:
-        logger.info(
-            "[outputs-retry-result] outcome=resolved required=%d",
-            len(issues),
-        )
-    return merged
-
-
 # ---------------------------------------------------------------------------
 # Per-turn execution
 # ---------------------------------------------------------------------------
@@ -382,7 +113,7 @@ async def _try_pooled_turn(
     try:
         try:
             await cached.query(prompt)
-            result = await _collect_with_outputs_retry(
+            result = await collect_with_outputs_retry(
                 cached,
                 catalog,
                 workspace,
@@ -428,7 +159,7 @@ async def _run_turn(
     when chatting), connect, query, collect. On success, cache it for next
     turn. On failure, disconnect and re-raise without caching.
 
-    Both paths run ``_collect_with_outputs_retry`` so any
+    Both paths run ``collect_with_outputs_retry`` so any
     ``csip.outputs`` failures get one corrective nudge **inside the same
     SDK conversation** before the turn dict propagates upward.
     """
@@ -455,7 +186,7 @@ async def _run_turn(
     # attention range as the conversation grows. ① (guard.py PostToolUse) covers
     # tool-heavy turns; this covers pure-text continuation turns. The retry nudge
     # path (collect_turn) is separate and intentionally not wrapped.
-    prompt = prompt + "\n\n" + _MARKER_REANCHOR
+    prompt = prompt + "\n\n" + MARKER_REANCHOR
 
     if session_id is not None:
         cached = await _try_pooled_turn(
@@ -476,7 +207,7 @@ async def _run_turn(
             inflight.set_client(session_id, client)
         try:
             await client.query(prompt)
-            result = await _collect_with_outputs_retry(
+            result = await collect_with_outputs_retry(
                 client,
                 catalog,
                 workspace,
@@ -537,7 +268,7 @@ async def _finalize_done_turn(
     user-visible summary.
 
     The conversational outputs retry already ran inside ``_run_turn``
-    (see ``_collect_with_outputs_retry``); by the time we get here the
+    (see ``collect_with_outputs_retry``); by the time we get here the
     workspace is in its final state. This function just snapshots it
     via ``save_result`` (manifest-driven) and surfaces any required
     misses that survived the retry as response warnings.

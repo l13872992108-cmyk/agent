@@ -79,6 +79,17 @@ def test_check_outputs_no_session_context():
     assert _text(res).startswith(csipmod.CHECK_RESULT_ERROR)
 
 
+def test_report_state_description_preserves_prose_primary_contract():
+    """The auxiliary tool description must not resurrect tool_use-first CSIP."""
+    desc = csipmod._TOOL_DESCRIPTION
+
+    assert "The primary state channel is the prose [STATE: ...] marker" in desc
+    assert "parsed first by the platform" in desc
+    assert "tool_use first" not in desc
+    assert "primary state channel + the **hard end-of-turn signal**" not in desc
+    assert "platform reads tool_use first" not in desc
+
+
 def test_check_outputs_session_unavailable(monkeypatch):
     monkeypatch.setattr("api.sessions.get", lambda sid: None)
     res = _call()

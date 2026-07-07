@@ -35,7 +35,7 @@ from claude_agent_sdk import create_sdk_mcp_server, tool
 from _logging import current_session, get_logger
 from paths import REPO_ROOT
 
-from ._tool_result import token_result
+from ._tool_result import error_result, json_result, token_result
 
 logger = get_logger(__name__)
 
@@ -196,22 +196,9 @@ async def validate_figures(args: dict[str, Any]) -> dict[str, Any]:
     """SSR-validate the passed figure-specs; return per-figure failures."""
     figures = args.get("figures")
     if not isinstance(figures, list):
-        return {
-            "content": [
-                {
-                    "type": "text",
-                    "text": "Error: `figures` must be the figures.json array.",
-                }
-            ],
-            "is_error": True,
-        }
+        return error_result("Error: `figures` must be the figures.json array.")
     if not _RENDERER.is_file():
-        return {
-            "content": [
-                {"type": "text", "text": f"Error: renderer not found at {_RENDERER}."}
-            ],
-            "is_error": True,
-        }
+        return error_result(f"Error: renderer not found at {_RENDERER}.")
 
     # The harness reads the figures from a temp file (avoids argv length limits
     # for a report with many figures) and prints a single JSON object.
@@ -240,20 +227,10 @@ async def validate_figures(args: dict[str, Any]) -> dict[str, Any]:
             )
         except TimeoutError:
             proc.kill()
-            return {
-                "content": [
-                    {"type": "text", "text": "Error: figure validation timed out."}
-                ],
-                "is_error": True,
-            }
+            return error_result("Error: figure validation timed out.")
     except OSError as exc:
         logger.warning("[figures] node spawn failed: %s", exc)
-        return {
-            "content": [
-                {"type": "text", "text": f"Error: could not run validator: {exc}"}
-            ],
-            "is_error": True,
-        }
+        return error_result(f"Error: could not run validator: {exc}")
     finally:
         with contextlib.suppress(OSError):
             os.unlink(tmp.name)
@@ -265,12 +242,7 @@ async def validate_figures(args: dict[str, Any]) -> dict[str, Any]:
             -500:
         ]
         logger.warning("[figures] unparseable harness output: %s", tail)
-        return {
-            "content": [
-                {"type": "text", "text": f"Error: validator produced no JSON. {tail}"}
-            ],
-            "is_error": True,
-        }
+        return error_result(f"Error: validator produced no JSON. {tail}")
 
     logger.info(
         "[figures] validate ok=%s total=%s failures=%d",
@@ -278,11 +250,7 @@ async def validate_figures(args: dict[str, Any]) -> dict[str, Any]:
         result.get("total"),
         len(result.get("failures") or []),
     )
-    return {
-        "content": [
-            {"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}
-        ]
-    }
+    return json_result(result)
 
 
 # ---------------------------------------------------------------------------

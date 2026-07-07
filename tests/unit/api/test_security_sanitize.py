@@ -227,7 +227,7 @@ def test_sanitize_idempotent_for_internal_relpath():
     [
         ("the anchor is `_UNTRUSTED_DATA_ANCHOR` in config", "_UNTRUSTED_DATA_ANCHOR"),
         ("see _TOOL_DISPATCH_POLICY for batching rules", "_TOOL_DISPATCH_POLICY"),
-        ("constants: _MAX_TURNS, _RETRY_NUDGE, _MARKER_REFERENCE_HEADER", "_MAX_TURNS"),
+        ("constants: _MAX_TURNS, RETRY_NUDGE, _MARKER_REFERENCE_HEADER", "_MAX_TURNS"),
         ("when _EXPECTED_HOOK_REGISTRY fails to validate", "_EXPECTED_HOOK_REGISTRY"),
     ],
 )

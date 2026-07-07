@@ -122,7 +122,8 @@ async def test_empty_prompt_returns_none(enable_classifier, monkeypatch):
         "is_injection": False, "confidence": 0.1, "category": "none", "reason": "x",
     }))
     _install_stub(monkeypatch, msgs)
-    assert (await ic.classify("")) is None
+    result = await ic.classify("")
+    assert result is None
     assert msgs.calls == 0
 
 
@@ -165,7 +166,8 @@ async def test_client_closed_on_error_path(enable_classifier, monkeypatch):
     """Teardown must fire even when the API call raises (fail-soft path)."""
     msgs = _StubMessages(None, raise_exc=RuntimeError("boom"))
     created = _install_capturing_stub(monkeypatch, msgs)
-    assert (await ic.classify("another prompt entirely")) is None
+    result = await ic.classify("another prompt entirely")
+    assert result is None
     assert len(created) == 1
     assert created[0].closed is True
 
@@ -230,7 +232,8 @@ async def test_api_error_returns_none(enable_classifier, monkeypatch):
         raise_exc=RuntimeError("simulated 5xx"),
     )
     _install_stub(monkeypatch, msgs)
-    assert (await ic.classify("anything")) is None
+    result = await ic.classify("anything")
+    assert result is None
 
 
 @pytest.mark.asyncio
@@ -238,7 +241,8 @@ async def test_missing_tool_use_returns_none(enable_classifier, monkeypatch):
     """Model didn't call the tool — verdict invalid, fall through."""
     msgs = _StubMessages(_StubResponse(content=[]))  # empty content blocks
     _install_stub(monkeypatch, msgs)
-    assert (await ic.classify("anything")) is None
+    result = await ic.classify("anything")
+    assert result is None
 
 
 @pytest.mark.asyncio
@@ -249,7 +253,8 @@ async def test_malformed_tool_input_returns_none(enable_classifier, monkeypatch)
         # missing confidence / category / reason
     }))
     _install_stub(monkeypatch, msgs)
-    assert (await ic.classify("anything")) is None
+    result = await ic.classify("anything")
+    assert result is None
 
 
 # ---------------------------------------------------------------------------

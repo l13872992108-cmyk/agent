@@ -20,7 +20,8 @@
 │   @src/api/routes/                                                          │
 ├───────────────────────────────────────────────────────────────────────────┤
 │  编排层 — Runner                                                             │
-│   ├─ batch     : run_skill / chat / 单 turn 执行 + outputs 重试            │
+│   ├─ batch     : run_skill / chat / 单 turn 执行                          │
+│   ├─ outputs   : declared outputs gate / retry / block escalation         │
 │   ├─ stream    : SSE producer + heartbeat + no-subscriber watchdog         │
 │   ├─ pool      : ClaudeSDKClient 缓存（TTL 5min，60s 扫除空闲）            │
 │   └─ workspace : 每会话 results/<sid>/workspace 软链/复制 skill 目录       │
@@ -91,11 +92,16 @@
 |------|------|------|
 | Runner 门面 | @src/api/runner/__init__.py | re-export `run_skill` / `chat` / `interrupt_turn` / async wrappers |
 | 批式执行 | @src/api/runner/batch.py | `run_skill` / `chat` / `_run_turn`：drain 一个 SDK turn → 返回 `_TurnFrame` |
-| SSE 流式 | @src/api/runner/stream.py | facade：`_stream_producer`（续话）/ `_run_skill_stream_producer`（新建 session）两条 producer 主流程；helper 拆为四个兄弟模块（见下）|
-| ↳ 终态分类 | @src/api/runner/stream_classify.py | `_classify_terminal_reason`：marker → `workflow_complete` / `awaiting_gate` / `awaiting_user` / `auto_continuing` / `invalid_marker` / `ambiguous` |
+| Outputs retry | @src/api/runner/outputs_retry.py | batch 路径 manifest declared outputs 的一次 corrective nudge |
+| SSE 流式 | @src/api/runner/stream.py | facade：`_stream_producer`（续话）/ `_run_skill_stream_producer`（新建 session）两条 producer 主流程；helper 拆为五个兄弟模块（见下）|
+| ↳ 终态分类 | @src/api/runner/stream_classify.py | `classify_terminal_reason`：marker → `workflow_complete` / `awaiting_gate` / `awaiting_user` / `auto_continuing` / `invalid_marker` / `ambiguous` |
 | ↳ 后台 lifecycle | @src/api/runner/stream_lifecycle.py | `_heartbeat_emitter`（idle quiet-window 心跳）+ `_no_subscriber_watchdog`（全断 grace 后 interrupt） |
 | ↳ 终态 publish | @src/api/runner/stream_publish.py | `_publish_done_trailers` / `_publish_resources_mid_turn` / `_publish_terminal_error`：warnings + summary + error 三类终端帧 |
 | ↳ 客户端 + drive | @src/api/runner/stream_drive.py | `_acquire_stream_client`（pool hit/miss）+ `_is_orphan_resume_error`（orphan sdk_session_id 自愈）+ `_drive_stream_turn`（drain SDK turn + CSIP 一次 retry） |
+| ↳ 流式 outputs retry | @src/api/runner/stream_outputs_retry.py | stream 路径 terminal output miss 的一次 corrective nudge、state republish、block escalation |
+| ↳ 流式 turn fold | @src/api/runner/stream_turn_fold.py | 从 `turn_end` event 折叠 done/duration/cost/sdk_session_id；隐藏 event-shape 细节 |
+| ↳ 流式 output gate | @src/api/runner/stream_output_gate.py | 在 state event 发布前套用 per-gate / terminal required-output demotion |
+| Output contract | @src/api/runner/output_contract.py | required outputs 的 prompt、timeout、block escalation、state demotion 公共策略 |
 | Client Pool | @src/api/runner/pool.py | 同 `session_id` 命中复用子进程；`_in_use` 避免长 turn 被扫除 |
 | Workspace | @src/api/runner/workspace.py | 软链 + 副本策略，受 hook 校验保护 |
 | In-flight 注册表 | @src/api/inflight.py | per-session 单 turn 并发控制（attach / 409） |
@@ -107,10 +113,14 @@
 
 | 模块 | 文件 | 职责 |
 |------|------|------|
-| CSIP 解析 | @src/api/csip.py | SKILL.md frontmatter → StageCatalog → prompt manifest；marker 模板注入 |
-| Marker 解析 | @src/api/chat/marker.py | 从 LLM 文本里提取 `[STATE: ...]` |
-| Turn collect | @src/api/chat/turn.py | 非流式收集 + TD-006 marker 缺失 retry nudge |
-| SSE 事件流 | @src/api/chat/stream_events.py | 流式版本，与 turn.py 共享 marker / sanitize |
+| CSIP frontmatter | @src/api/csip_frontmatter.py | SKILL.md frontmatter schema / stage-output normalization / StageCatalog 构建 |
+| CSIP prompt/load | @src/api/csip.py | SKILL.md 读取、strict frontmatter gate、prompt manifest 注入 |
+| Marker 解析 | @src/api/chat/marker.py | prose `[STATE: ...]` 主通道解析 + `mcp__platform__report_state` fallback/audit 解析 |
+| Marker retry policy | @src/api/chat/marker_retry.py | TD-006 marker 缺失 retry 文案 + timeout policy；batch + stream 共用 |
+| SDK block helpers | @src/api/chat/sdk_decode.py | SDK message/content block 的属性提取 helper；batch + stream 共用 |
+| Turn collect | @src/api/chat/turn.py | 非流式收集；prose-first state resolve；TD-006 marker 缺失 retry nudge |
+| Context usage probe | @src/api/chat/context_usage.py | batch turn 结束后的 SDK context usage 观测；timeout / env 开关 / 百分比格式化集中在一个 module |
+| SSE 事件流 | @src/api/chat/stream_events.py | 单 pass SDK stream → SSE events；prose-first state resolve；stream retry 由 `stream_drive.py` 编排 |
 | 总结生成 | @src/api/chat/summary.py | 工作流终止时跑 `_SUMMARY_PROMPT` 收尾 |
 | Tool progress | @src/api/chat/tool_progress.py | server tool / MCP tool 调用进度广播 |
 
@@ -120,11 +130,13 @@ CSIP 规范本身见 @docs/02.csip-protocol.md，运行时映射见 @docs/05.api
 
 | 模块 | 文件 | 职责 |
 |------|------|------|
-| 配置工厂 | @src/config.py | `ClaudeAgentOptions` 拼装；模型解析；hook registry 校验；`_UNTRUSTED_DATA_ANCHOR` + `_TOOL_DISPATCH_POLICY` 系统 prompt |
+| 配置工厂 | @src/config.py | `ClaudeAgentOptions` 拼装；模型解析；MCP 挂载；hook registry 校验 |
+| 系统 prompt anchors | @src/config_prompt.py | `_UNTRUSTED_DATA_ANCHOR` / `_TOOL_DISPATCH_POLICY` / artifact repair / execution environment 拼装 |
 | 路径常量 | @src/paths.py | `REPO_ROOT` 单一来源 |
 | 路径黑名单 | @src/security/constants.py | 配合 security 用 |
 | 安全 hook | @src/security/guard.py | 阻断/观察类 hook 集合（SSRF / Bash / Write / 敏感文件 / 注入检测 / 工具响应扫描） |
 | Bash 策略 | @src/security/bash_policy.py | `bashlex` 解析 + 白/黑名单 + workspace 包含校验 |
+| Prompt injection policy | @src/security/prompt_injection_policy.py | hook 输入中的 prompt-injection 风险判定与 audit payload 生成 |
 | 输出清洗 | @src/security/sanitize.py + @src/security/streaming_sanitizer.py | 路径 / 内部 tool 名 红线化；流式版本带状态机 |
 | 输出模式扫描 | @src/security/grounding.py | 11 类 `OUTPUT_PATTERN_HIT` 正则（audit-only） |
 | Skill 注册 | @src/security/skill_registry.py | 跟踪每会话挂载的 skill 内容，供 sanitize / scan 引用 |
@@ -143,6 +155,7 @@ CSIP 规范本身见 @docs/02.csip-protocol.md，运行时映射见 @docs/05.api
 | Knowledge QA | @src/mcp_servers/knowledge_qa.py | YS 基础知识库 MCP；项目通过 `metadata.toml` 的 `mcp_servers` opt-in |
 | Amap | @src/mcp_servers/amap.py | 高德 Web Service 代理（通勤路径规划 / 逆地理，工具名 `mcp__amap__*`）；`AMAP_WEBSERVICE_KEY` + `metadata.toml` opt-in 双重门控；key 永不进 skill 沙箱（realestate Step 1 在用） |
 | CSIP state | @src/mcp_servers/csip_state.py | `mcp__platform__report_state` 辅助通道（AUXILIARY / audit-only，**非主通道**，见 @docs/91.design-rationale.md §15）；不受 env / opt-in 门控，每个 CSIP skill 都需要，`config._build_options` 无条件挂载 |
+| MCP descriptors | @src/mcp_servers/descriptors.py | Gateway / redaction / author-facing catalog 的 tool metadata 单一来源 |
 
 挂载 / 注册流程见 @docs/03.skill-execution-protocol.md §8.1。
 
@@ -165,7 +178,9 @@ runner.run_skill(session_id, skill_name, topic, project_name)
    │      ├─ AssistantMessage.TextBlock 累积 + sanitize_text
    │      ├─ ToolUseBlock → audit + hook 链（block_ssrf / bash_policy / protect_writes ...）
    │      ├─ ResultMessage → 提取 sdk_session_id / duration_ms / cost_usd
-   │      └─ marker.parse_state() 解析 [STATE: ...]
+   │      └─ marker prose-first 解析；无状态则 TD-006 retry 一次，tool_use 只作 fallback/audit
+   │ ↓
+   │ batch 调 runner.outputs_retry，stream 调 stream_outputs_retry；两者共用 output_contract 策略
    │ ↓
    │ storage.registry.collect_declared_outputs() 扫描 output/<declared>
    │ ↓
@@ -201,11 +216,15 @@ runner._stream_producer(session_id, channel)
    ├─ channel.subscribe() （多订阅者用 fan-out queue）
    ├─ heartbeat task     （每 N 秒 ping + elapsed_ms）
    ├─ no-subscriber watchdog（订阅者全断 → 提前停 producer）
-   └─ 把 batch turn 的 events 翻译成 SSE
+   └─ stream_drive._drive_stream_turn()
+      ├─ chat.stream_events.stream_turn() 单 pass 消费 SDK stream
+      ├─ stream_output_gate 套用 required-output demotion
+      ├─ marker 缺失时内部 retry 一次（retry events 不重发到 wire）
+      └─ stream_turn_fold + stream_classify 决定 terminal_reason
          event: tool_progress / partial_text / state / done / error
 ```
 
-`channel` 是 batch turn 与 SSE 之间的事件桥；producer 不持有 SDK client，turn 跑在 batch 路径上，channel 把 tool/marker/text 事件分发出去。
+`channel` 是 stream producer 与 SSE subscribers 之间的事件桥；producer 持有 SDK client，`stream_events.py` 把 tool/marker/text 事件分发出去。
 
 ### 3.4 资源（产物）注册
 
@@ -232,7 +251,7 @@ GET /api/v1/sessions/<sid>/result      → 列出该 session 全部 resources
 
 | 关注点 | 入口 | 详细文档 |
 |--------|------|---------|
-| 安全（hook + 系统 prompt + 出口） | @src/security/guard.py + @src/config.py:_UNTRUSTED_DATA_ANCHOR | @docs/92.security.md（必读）+ @docs/DEPLOY-topology.md（L3 出口） |
+| 安全（hook + 系统 prompt + 出口） | @src/security/guard.py + @src/config_prompt.py:_UNTRUSTED_DATA_ANCHOR | @docs/92.security.md（必读）+ @docs/DEPLOY-topology.md（L3 出口） |
 | 日志（结构化 + audit） | @src/_logging.py + @src/security/audit.py | @docs/93.logging.md |
 | CSIP（协议 + 解析 + prompt 注入） | @src/api/csip.py | @docs/02.csip-protocol.md |
 | Prompt 层（系统 / CSIP / 工具描述） | 见 @.claude/prompt-inventory.md（清单是 source of truth） | — |

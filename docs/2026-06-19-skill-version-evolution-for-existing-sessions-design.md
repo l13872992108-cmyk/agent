@@ -217,7 +217,7 @@
 - workspace 拷贝/重建：`src/api/runner/workspace.py:28-61,64-110`
 - DB 无版本字段：`src/api/_db.py:28-45`
 - 启动注册 + 后台轮询：`src/api/app.py:464-470,506`
-- frontmatter→catalog 解析：`src/api/csip.py`（`SkillFrontmatter`、`parse_skill_stages`）
+- frontmatter→catalog 解析：`src/api/csip_frontmatter.py`（`SkillFrontmatter`、`parse_skill_stages`；`src/api/csip.py` 保留兼容 re-export）
 
 **相关已有文档**
 - `docs/2026-06-10-skill-hub-management-platform-design.md`（skill 全生命周期 / 版本化 registry 设计；本文的版本管理诉求长期应收敛到那里）
