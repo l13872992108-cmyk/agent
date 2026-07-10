@@ -55,9 +55,9 @@ async def test_close_removes_state():
     assert closed is False
 
 
-def test_new_session_id_is_8_hex():
+def test_new_session_id_is_16_hex():
     sid = sessions_mod.new_session_id()
-    assert len(sid) == 8
+    assert len(sid) == 16
     int(sid, 16)  # parse must succeed
 
 

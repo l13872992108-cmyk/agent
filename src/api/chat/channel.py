@@ -23,6 +23,41 @@ class ChannelClosedError(Exception):
     """Raised when ``subscribe()`` is called after ``close()``."""
 
 
+class _Subscription:
+    def __init__(
+        self,
+        subscribers: list[asyncio.Queue[dict[str, Any] | None]],
+        q: asyncio.Queue[dict[str, Any] | None],
+    ) -> None:
+        self._subscribers = subscribers
+        self._q = q
+        self._closed = False
+
+    def __aiter__(self) -> _Subscription:
+        return self
+
+    async def __anext__(self) -> dict[str, Any]:
+        try:
+            evt = await self._q.get()
+        except asyncio.CancelledError:
+            await self.aclose()
+            raise
+        if evt is None:
+            await self.aclose()
+            raise StopAsyncIteration
+        return evt
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._subscribers.remove(self._q)
+        except ValueError:
+            # Close can race with channel shutdown or repeated aclose calls.
+            pass
+
+
 class EventChannel:
     def __init__(self, *, backlog: int = 0) -> None:
         self._subscribers: list[asyncio.Queue[dict[str, Any] | None]] = []
@@ -64,7 +99,7 @@ class EventChannel:
                         "data": {"text": last_thinking_text},
                     }
                 )
-        return self._iterate(q)
+        return _Subscription(self._subscribers, q)
 
     async def publish(self, event: dict[str, Any]) -> None:
         if self._closed:
@@ -73,14 +108,14 @@ class EventChannel:
         if self._backlog is not None and not self._subscribers:
             self._backlog.append(event)
             return
-        for q in self._subscribers:
+        for q in list(self._subscribers):
             await q.put(event)
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        for q in self._subscribers:
+        for q in list(self._subscribers):
             await q.put(None)
 
     @property
@@ -90,12 +125,3 @@ class EventChannel:
     @property
     def closed(self) -> bool:
         return self._closed
-
-    async def _iterate(
-        self, q: asyncio.Queue[dict[str, Any] | None]
-    ) -> AsyncIterator[dict[str, Any]]:
-        while True:
-            evt = await q.get()
-            if evt is None:
-                return
-            yield evt

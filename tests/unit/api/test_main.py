@@ -84,6 +84,7 @@ def test_health_llm_reachable_with_clean_body(client, monkeypatch):
     body = resp.json()
     assert body["status"] == "reachable"
     assert body["upstream_http_status"] == 401
+    assert "base_url" not in body
 
 
 def test_health_llm_returns_503_on_squid_block(client, monkeypatch):
@@ -108,6 +109,7 @@ def test_health_llm_returns_503_on_squid_block(client, monkeypatch):
     body = resp.json()
     assert body["status"] == "egress_blocked"
     assert "squid.conf" in body["hint"]
+    assert "base_url" not in body
 
 
 def test_health_llm_returns_503_on_connect_error(client, monkeypatch):
@@ -124,7 +126,32 @@ def test_health_llm_returns_503_on_connect_error(client, monkeypatch):
 
     resp = client.get("/health/llm")
     assert resp.status_code == 503
-    assert resp.json()["status"] == "unreachable"
+    body = resp.json()
+    assert body["status"] == "unreachable"
+    assert "base_url" not in body
+
+
+def test_health_llm_has_strict_route_rate_limit(client, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    import httpx
+
+    from api.app import limiter
+
+    mock_client = MagicMock()
+    mock_async_ctx = MagicMock()
+    mock_async_ctx.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_async_ctx.__aexit__ = AsyncMock(return_value=None)
+    mock_client.post = AsyncMock(
+        return_value=_llm_response(401, '{"error": {"type": "authentication_error"}}')
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: mock_async_ctx)
+    limiter.reset()
+
+    statuses = [client.get("/health/llm").status_code for _ in range(11)]
+
+    assert statuses[:10] == [200] * 10
+    assert statuses[10] == 429
 
 
 # ---------------------------------------------------------------------------

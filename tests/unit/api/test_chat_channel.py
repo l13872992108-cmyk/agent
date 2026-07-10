@@ -63,6 +63,27 @@ async def test_subscriber_count_reflects_active_subs():
     assert ch.subscriber_count == 2
 
 
+async def test_subscriber_removed_when_iterator_is_closed():
+    ch = EventChannel()
+    sub = await ch.subscribe()
+    assert ch.subscriber_count == 1
+
+    await sub.aclose()
+
+    assert ch.subscriber_count == 0
+
+
+async def test_subscriber_removed_after_channel_close_is_consumed():
+    ch = EventChannel()
+    sub = await ch.subscribe()
+    await ch.close()
+
+    received = [evt async for evt in sub]
+
+    assert received == []
+    assert ch.subscriber_count == 0
+
+
 async def test_publish_after_close_is_silently_ignored():
     ch = EventChannel()
     sub = await ch.subscribe()

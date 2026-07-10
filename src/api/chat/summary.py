@@ -105,18 +105,21 @@ async def generate_clean_summary(
 
     resolved_model = model or config.model or "claude-sonnet-4-6"
     prompt = _SUMMARY_PROMPT.format(raw_output=raw_output[:_RAW_OUTPUT_BUDGET_CHARS])
+    headers = {
+        "Content-Type": "application/json",
+        "anthropic-version": "2023-06-01",
+    }
+    if config.api_key:
+        headers["x-api-key"] = token
+    else:
+        headers["Authorization"] = f"Bearer {token}"
 
     start = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=config.timeout) as http:
             resp = await http.post(
                 f"{base_url.rstrip('/')}/v1/messages",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                    "anthropic-version": "2023-06-01",
-                    "anthropic-dangerous-direct-password-access": "true",
-                },
+                headers=headers,
                 json={
                     "model": resolved_model,
                     "max_tokens": config.max_tokens,

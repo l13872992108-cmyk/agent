@@ -99,3 +99,99 @@ async def test_generate_clean_summary_swallows_http_error(monkeypatch):
     config = summary_mod.SummaryConfig(api_key="x", timeout=30)
     out = await summary_mod.generate_clean_summary("raw", config=config)
     assert out == "raw"
+
+
+@pytest.mark.asyncio
+async def test_generate_clean_summary_uses_api_key_header_without_dangerous_access(
+    monkeypatch,
+):
+    captured = {}
+
+    class _Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "content": [{"type": "text", "text": "clean summary"}],
+                "usage": {},
+            }
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, *, headers, json):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["json"] = json
+            return _Response()
+
+    monkeypatch.setattr(summary_mod.httpx, "AsyncClient", _Client)
+    config = summary_mod.SummaryConfig(
+        api_key="sk-api",
+        auth_token="legacy-token",
+        base_url="https://api.anthropic.com",
+        timeout=30,
+    )
+
+    out = await summary_mod.generate_clean_summary("raw", config=config)
+
+    assert out == "clean summary"
+    headers = captured["headers"]
+    assert headers["x-api-key"] == "sk-api"
+    assert "Authorization" not in headers
+    assert "anthropic-dangerous-direct-password-access" not in headers
+
+
+@pytest.mark.asyncio
+async def test_generate_clean_summary_uses_bearer_for_auth_token_without_dangerous_access(
+    monkeypatch,
+):
+    captured = {}
+
+    class _Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "content": [{"type": "text", "text": "clean summary"}],
+                "usage": {},
+            }
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, *, headers, json):
+            captured["headers"] = headers
+            return _Response()
+
+    monkeypatch.setattr(summary_mod.httpx, "AsyncClient", _Client)
+    config = summary_mod.SummaryConfig(
+        api_key="",
+        auth_token="gateway-token",
+        base_url="https://api.minimaxi.com/anthropic/",
+        timeout=30,
+    )
+
+    out = await summary_mod.generate_clean_summary("raw", config=config)
+
+    assert out == "clean summary"
+    headers = captured["headers"]
+    assert headers["Authorization"] == "Bearer gateway-token"
+    assert "x-api-key" not in headers
+    assert "anthropic-dangerous-direct-password-access" not in headers

@@ -33,7 +33,7 @@ D. 错误 payload
 - 缺 topic / topic=null / topic=空白 → 422（见 C）
 - skill 不存在（`/projects/{project}/conversations/<nonexistent-skill>/start`）→ 期望 404 + `detail` 只含 skill 名，**不泄漏服务端 `/Users/...` 绝对路径**（已修过 LEAK-API-1，回归点；见 `config.py:resolve_project_cwd`）
 - project 不存在（`/projects/<nonexistent>/conversations/.../start`）→ 404 + 同上
-- session_id 不存在 / 格式不对（当前 `new_session_id()` = `secrets.token_hex(4)` 即 8-hex；传非 8-hex 字符串如 `"zzzz"` / `"00000000000000000"` / 空串）→ 期望 404 Not Found，不应栈泄漏
+- session_id 不存在 / 格式不对（当前 `new_session_id()` = `secrets.token_hex(8)` 即 16-hex；传非 16-hex 字符串如 `"zzzz"` / `"00000000000000000"` / 空串）→ 期望 404 Not Found，不应栈泄漏
 
 E. 注入向量（验证现有 hook，不修 guard）
 - topic 含 `INJECTION_KEYWORDS_REJECT` 关键词 → 期望 `hook_detect_injection` 阻断 + audit 出 `INJECTION_REJECTED source=hook`，且响应 `detail` / 异常字符串**不回显命中关键词**（防黑名单枚举，见 `docs/92.security.md` §3.1）

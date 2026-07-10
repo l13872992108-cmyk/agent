@@ -10,7 +10,7 @@ from . import health, resources, sessions, skills, streams
 
 def register_routes(app: FastAPI, limiter: Limiter) -> None:
     """Mount all route modules onto the app, sharing one rate limiter."""
-    health.register(app)
+    health.register(app, limiter)
     skills.register(app, limiter)
     sessions.register(app, limiter)
     resources.register(app, limiter)

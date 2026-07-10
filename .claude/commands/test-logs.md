@@ -12,7 +12,7 @@ description: 双日志合规审查（agent.log + audit log）——两份独立�
 —— Part A：agent.log 合规 ——
 
 A1. 行格式（93 §1）
-- 每行 `时间 LEVEL  logger-name  [sid=<8hex> req=<8hex>] [event-name] ...` 齐全
+- 每行 `时间 LEVEL  logger-name  [sid=<16hex> req=<8hex>] [event-name] ...` 齐全
 - 不应出现 `sid=- req=-` 噪音；如有，定位是哪条调用没在 request context 内（`set_session()` / `RequestIDMiddleware` 漏调）
 - 事件名 `[kebab-name]`，全小写连字符
 - 时间字段统一叫 `duration_ms`，整数毫秒，`%.0f` 格式
@@ -52,7 +52,7 @@ B3. 防御命中是预期，不是异常（**不要写进违规清单**）
 
 C1. ID 体系映射（参考 `docs/94.debug.md` §ID 体系）
 - 用前端拿到的 backend session_id 走"backend → platform session_id → workspace 目录"3 步映射；任一步断说明 ID 桥接漏。
-- platform session_id 在 agent.log 是 `sid=<8hex>` 前缀；在 audit log 出现在 PRE/POST 行的 tool_input path 后缀（`results/<sid>/...`）——两份 log 都能定位到同一 session。
+- platform session_id 在 agent.log 是 `sid=<16hex>` 前缀；在 audit log 出现在 PRE/POST 行的 tool_input path 后缀（`results/<sid>/...`）——两份 log 都能定位到同一 session。
 
 C2. 同一 turn 的双日志关联
 - agent.log 一次 turn 由 `[turn] start` 到 `[turn] end` 圈定

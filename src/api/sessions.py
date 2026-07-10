@@ -123,8 +123,8 @@ def begin_shutdown() -> None:
 
 
 def new_session_id() -> str:
-    """Short opaque ID (8 hex chars). Matches workspace dir name conventions."""
-    return secrets.token_hex(4)
+    """Opaque session ID (16 hex chars) used in URLs and workspace names."""
+    return secrets.token_hex(8)
 
 
 # ---------------------------------------------------------------------------
