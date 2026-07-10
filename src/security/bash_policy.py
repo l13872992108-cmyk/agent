@@ -30,23 +30,17 @@ module walks a real bash AST (via ``bashlex``) and applies:
    must not name a sensitive file (``SKILL.md`` / ``.env`` / ``*.pem`` …). This
    makes Bash asset-dimensioned: it can't ``cat`` what Read/Write/Edit refuse.
 
-What this layer does **not** stop — the argv[0]-only check is blind to what an
-allow-listed tool does with its *following* arguments, so any allow-listed tool
-that can spawn or fetch is an indirect-exec / exfil vector this layer lets
-through. Empirically (verified 2026-06-22) these are still ALLOW and rely on L3
-(container egress firewall + read-only rootfs) to contain:
-- ``find … -exec <cmd>`` — runs an arbitrary command per match.
-- ``awk``/``gawk 'BEGIN { system("…") }'`` (also ``cmd | getline``).
-- ``tar --to-command=<cmd>`` / ``--use-compress-program=<cmd>``.
-- ``node`` — JS can ``child_process.spawn`` / ``fetch`` (allow-listed for the
-  ``pptx`` project's ``node compile.js``).
+The argv[0] check is only the first layer. A small set of allowed tools have
+secondary execution or embedded path options, so this module also denies
+high-risk option grammar for ``find`` / ``tar`` and parses file-producing
+destination options for ``cp`` / ``mv`` / ``tar``. ``awk`` / ``gawk`` are not
+allow-listed because their program language has too many execution/read escape
+forms to validate cheaply.
 
-  **Why these stay allow-listed:** each has a real, in-workflow use (file ops /
-  text processing / archiving / deck compile); their exec capability is
-  incidental. Closing it here would mean either deleting legitimate tools or
-  parsing every tool's option grammar (a fragile, bypassable surface in its own
-  right). The deliberate design (see CLAUDE.md «Security» + docs/92) bounds this
-  whole class at **L3**, not here.
+``node`` remains allow-listed only with the interpreter script-arg rule because
+the ``pptx`` project needs ``node compile.js``. Its JS runtime can still spawn or
+fetch, so L3 containment (container egress firewall + read-only rootfs) remains
+part of the threat model for that intentional exception.
 
   Contrast: ``env`` / ``xargs`` were REMOVED from the allowlist (2026-06-22)
   because they are *pure* wrapper-execers with **no** legitimate in-workflow use
@@ -325,7 +319,21 @@ _FILE_PRODUCERS = frozenset(
 # Commands whose first positional is a pattern, not a path. We skip workspace
 # containment on argv[1] for these so ``grep '/etc' file`` doesn't false-deny
 # on a literal pattern that happens to look like a path.
-_PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "awk", "gawk", "sed"})
+_PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "sed"})
+_FIND_EXEC_OPTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+_TARGET_DIRECTORY_OPTIONS = ("--target-directory",)
+_TAR_EXEC_LONG_OPTIONS = frozenset(
+    {
+        "--to-command",
+        "--use-compress-program",
+        "--rsh-command",
+        "--info-script",
+        "--new-volume-script",
+    }
+)
+_TAR_PATH_LONG_OPTIONS = frozenset({"--file", "--files-from", "--directory"})
+_TAR_EXEC_SHORT_OPTIONS = frozenset({"I"})
+_TAR_PATH_SHORT_OPTIONS = frozenset({"f", "T", "C"})
 
 
 def _check_command(cmd_node, workspace: Path) -> PolicyViolation | None:
@@ -351,6 +359,11 @@ def _check_command(cmd_node, workspace: Path) -> PolicyViolation | None:
         )
     if argv0 not in BASH_EXECUTABLE_ALLOWLIST:
         return PolicyViolation(reason=f"命令 {argv0} 不在白名单", argv0=argv0)
+
+    if argv0 == "find":
+        violation = _check_find_options(argv)
+        if violation:
+            return violation
 
     # Interpreter script-arg rule: argv[1] must be a literal path inside
     # workspace; reject -c / -m / -e / - / no-args invocations.
@@ -405,6 +418,137 @@ def _check_command(cmd_node, workspace: Path) -> PolicyViolation | None:
     return None
 
 
+def _path_option_violation(
+    argv0: str,
+    option: str,
+    value: str | None,
+    workspace: Path,
+) -> PolicyViolation | None:
+    if value is None:
+        return PolicyViolation(
+            reason=f"{argv0} 选项 {option} 的路径值来自子 shell，禁止",
+            argv0=argv0,
+        )
+    if not is_path_inside_workspace(value, workspace):
+        return PolicyViolation(
+            reason=f"{argv0} 选项 {option} 路径不在 workspace: {value}",
+            argv0=argv0,
+            path=value,
+        )
+    return None
+
+
+def _deny_option(argv0: str, option: str) -> PolicyViolation:
+    return PolicyViolation(
+        reason=f"{argv0} 选项 {option} 可执行外部命令，禁止",
+        argv0=argv0,
+    )
+
+
+def _check_long_path_option(
+    argv0: str,
+    option: str,
+    argv: list[str | None],
+    index: int,
+    workspace: Path,
+) -> tuple[PolicyViolation | None, bool]:
+    arg = argv[index]
+    if arg is None:
+        return None, False
+    if arg == option:
+        value = argv[index + 1] if index + 1 < len(argv) else None
+        return _path_option_violation(argv0, option, value, workspace), True
+    prefix = option + "="
+    if arg.startswith(prefix):
+        return _path_option_violation(
+            argv0, option, arg[len(prefix) :], workspace
+        ), True
+    return None, False
+
+
+def _check_cp_mv_options(
+    argv0: str, argv: list[str | None], workspace: Path
+) -> PolicyViolation | None:
+    for index, arg in enumerate(argv[1:], start=1):
+        if arg is None:
+            continue
+        for option in _TARGET_DIRECTORY_OPTIONS:
+            violation, matched = _check_long_path_option(
+                argv0, option, argv, index, workspace
+            )
+            if violation is not None:
+                return violation
+            if matched:
+                break
+        if arg == "-t":
+            value = argv[index + 1] if index + 1 < len(argv) else None
+            violation = _path_option_violation(argv0, "-t", value, workspace)
+            if violation is not None:
+                return violation
+        elif arg.startswith("-t") and len(arg) > 2:
+            violation = _path_option_violation(argv0, "-t", arg[2:], workspace)
+            if violation is not None:
+                return violation
+    return None
+
+
+def _check_find_options(argv: list[str | None]) -> PolicyViolation | None:
+    for arg in argv[1:]:
+        if arg in _FIND_EXEC_OPTIONS:
+            return _deny_option("find", arg)
+    return None
+
+
+def _check_tar_short_options(
+    argv: list[str | None],
+    index: int,
+    workspace: Path,
+) -> tuple[PolicyViolation | None, bool]:
+    arg = argv[index]
+    if arg is None or not arg.startswith("-") or arg.startswith("--") or arg == "-":
+        return None, False
+
+    options = arg[1:]
+    for offset, option in enumerate(options):
+        if option in _TAR_EXEC_SHORT_OPTIONS:
+            return _deny_option("tar", f"-{option}"), True
+        if option not in _TAR_PATH_SHORT_OPTIONS:
+            continue
+        rest = options[offset + 1 :]
+        value = rest if rest else (argv[index + 1] if index + 1 < len(argv) else None)
+        violation = _path_option_violation("tar", f"-{option}", value, workspace)
+        return violation, True
+    return None, False
+
+
+def _check_tar_options(
+    argv: list[str | None],
+    workspace: Path,
+) -> PolicyViolation | None:
+    for index, arg in enumerate(argv[1:], start=1):
+        if arg is None:
+            continue
+        if arg == "--":
+            break
+        for option in _TAR_EXEC_LONG_OPTIONS:
+            if arg == option or arg.startswith(option + "="):
+                return _deny_option("tar", option)
+        if arg.startswith("--checkpoint-action=exec="):
+            return _deny_option("tar", "--checkpoint-action=exec")
+        for option in _TAR_PATH_LONG_OPTIONS:
+            violation, matched = _check_long_path_option(
+                "tar", option, argv, index, workspace
+            )
+            if violation is not None:
+                return violation
+            if matched:
+                break
+        violation, _matched = _check_tar_short_options(argv, index, workspace)
+        if violation is not None:
+            return violation
+    return None
+
+
 def _is_sensitive_arg(arg: str) -> bool:
     """True if ``arg`` names a sensitive file the Read/Write/Edit hooks deny.
 
@@ -436,8 +580,7 @@ def _check_argv_path_args(
     "looks like an escape path" pre-filter — a bare relative name still
     resolves inside the workspace (cwd), so legitimate ops don't false-deny,
     but a symlink that resolves *outside* is now caught on the read side too.
-    ``grep``/``awk``/``sed`` argv[1] is skipped because it's a pattern, not a
-    path.
+    ``grep``/``sed`` argv[1] is skipped because it's a pattern, not a path.
     """
     skip_first = argv0 in _PATTERN_FIRST
     positional_index = -1
@@ -572,6 +715,9 @@ def _check_file_producer_paths(
 
     # cp/mv: last positional is the destination.
     if argv0 in ("cp", "mv"):
+        violation = _check_cp_mv_options(argv0, argv, workspace)
+        if violation is not None:
+            return violation
         positional = [a for a in argv[1:] if a is not None and not a.startswith("-")]
         if positional:
             dest = positional[-1]
@@ -582,6 +728,11 @@ def _check_file_producer_paths(
                     path=dest,
                 )
         return None
+
+    if argv0 == "tar":
+        violation = _check_tar_options(argv, workspace)
+        if violation is not None:
+            return violation
 
     # ln/tar/zip/gzip/bzip2: any -f / -o option's value, plus any positional
     # path that points outside workspace, is suspicious. Conservative pass.

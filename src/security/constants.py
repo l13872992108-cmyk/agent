@@ -80,11 +80,11 @@ BLOCKED_PATH_PREFIXES: tuple[str, ...] = (
 #
 # Threat model: LLM under indirect-prompt-injection runs `Bash`. Direct shell
 # escapes (curl/wget/bash -c/python -c, and pure wrapper-execers env/xargs) are
-# stopped here at the parser layer. Indirect escapes through allow-listed tools
-# whose exec is incidental to a legitimate use — `find -exec`, `awk/gawk
-# system()`, `tar --to-command`/`--use-compress-program`, `node` (JS can spawn)
-# — are NOT stopped here (the argv[0]-only check is blind to following args);
-# defence-in-depth relies on the L3 container egress firewall + read-only rootfs.
+# stopped here at the parser layer. Tools with common secondary-exec surfaces
+# are either removed (awk/gawk) or have their dangerous option grammar denied
+# in bash_policy.py (find -exec, tar --to-command / --use-compress-program);
+# defence-in-depth still relies on the L3 container egress firewall + read-only
+# rootfs for residual tool-specific behavior.
 # See bash_policy.py module docstring for the keep-vs-deny rule of thumb and the
 # "never allow-list a wrapper-execer" rule. Full threat model: docs/92.security.md.
 # ---------------------------------------------------------------------------
@@ -117,8 +117,6 @@ BASH_EXECUTABLE_ALLOWLIST: frozenset[str] = frozenset(
         "realpath",
         "readlink",
         # Text proc
-        "awk",
-        "gawk",
         "sed",
         "grep",
         "egrep",

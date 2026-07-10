@@ -145,7 +145,7 @@ def test_parser_rejects_overlong_command(workspace: Path):
         "mkdir -p output/figures",
         "cp output/a.html output/b.html",
         "jq '.foo' output/data.json",
-        "awk '{print $1}' output/data.txt",
+        "sed -n '1p' output/data.txt",
         "grep -r pattern output/",
         "find output -name '*.json'",
         "tar -czf output/bundle.tgz output/",
@@ -434,6 +434,24 @@ def test_mv_dest_outside_denied(workspace: Path):
     assert violation.argv0 == "mv"
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cp output/a.txt --target-directory=/tmp",
+        "cp output/a.txt --target-directory /tmp",
+        "cp output/a.txt -t /tmp",
+        "mv output/a.txt --target-directory=/tmp",
+        "mv output/a.txt --target-directory /tmp",
+        "mv output/a.txt -t /tmp",
+    ],
+)
+def test_cp_mv_target_directory_option_outside_denied(cmd: str, workspace: Path):
+    violation = evaluate_bash_command(cmd, workspace)
+    assert violation is not None
+    assert violation.argv0 in {"cp", "mv"}
+    assert violation.path == "/tmp"
+
+
 # ---------------------------------------------------------------------------
 # argv path containment — closes the read-exfil gap (cat /etc/passwd, etc.)
 # ---------------------------------------------------------------------------
@@ -455,6 +473,21 @@ def test_cat_ssh_key_denied(workspace: Path):
 def test_find_etc_denied(workspace: Path):
     violation = evaluate_bash_command("find /etc -name '*.conf'", workspace)
     assert violation is not None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'find output -exec sh -c "cat /etc/passwd" \\;',
+        "find output -execdir cat /etc/passwd \\;",
+        "find output -ok cat /etc/passwd \\;",
+        "find output -okdir cat /etc/passwd \\;",
+    ],
+)
+def test_find_exec_forms_denied(workspace: Path, cmd: str):
+    violation = evaluate_bash_command(cmd, workspace)
+    assert violation is not None
+    assert violation.argv0 == "find"
 
 
 def test_ls_tmp_denied(workspace: Path):
@@ -501,16 +534,55 @@ def test_grep_path_arg_outside_workspace_denied(workspace: Path):
     assert "/etc/passwd" in (violation.path or "")
 
 
-def test_awk_pattern_first_skipped(workspace: Path):
-    assert (
-        evaluate_bash_command("awk '/^foo/ {print}' output/log.txt", workspace) is None
+@pytest.mark.parametrize("argv0", ["awk", "gawk"])
+def test_awk_gawk_denied_due_secondary_exec_surface(workspace: Path, argv0: str):
+    violation = evaluate_bash_command(
+        f"{argv0} 'BEGIN {{ system(\"cat /etc/passwd\") }}'", workspace
     )
+    assert violation is not None
+    assert violation.argv0 == argv0
 
 
 def test_sed_pattern_first_skipped(workspace: Path):
     assert (
         evaluate_bash_command("sed 's|/old|/new|g' output/log.txt", workspace) is None
     )
+
+
+@pytest.mark.parametrize(
+    "cmd,path",
+    [
+        ("tar --files-from=/etc/passwd -cf output/out.tar", "/etc/passwd"),
+        ("tar --files-from /etc/passwd -cf output/out.tar", "/etc/passwd"),
+        ("tar -T /etc/passwd -cf output/out.tar", "/etc/passwd"),
+        ("tar --file=/tmp/out.tgz -cf output/a.txt", "/tmp/out.tgz"),
+        ("tar --file /tmp/out.tgz -cf output/a.txt", "/tmp/out.tgz"),
+        ("tar -f /tmp/out.tgz -c output/a.txt", "/tmp/out.tgz"),
+        ("tar -cf /tmp/out.tgz output/a.txt", "/tmp/out.tgz"),
+        ("tar -C /tmp -cf output/out.tgz .", "/tmp"),
+    ],
+)
+def test_tar_option_paths_outside_workspace_denied(
+    workspace: Path, cmd: str, path: str
+):
+    violation = evaluate_bash_command(cmd, workspace)
+    assert violation is not None
+    assert violation.argv0 == "tar"
+    assert violation.path == path
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "tar --to-command='sh -c id' -xf output/in.tar",
+        "tar --use-compress-program=/bin/sh -cf output/out.tar output/a.txt",
+        "tar -I /bin/sh -cf output/out.tar output/a.txt",
+    ],
+)
+def test_tar_exec_options_denied(workspace: Path, cmd: str):
+    violation = evaluate_bash_command(cmd, workspace)
+    assert violation is not None
+    assert violation.argv0 == "tar"
 
 
 def test_realpath_via_symlink_inside_workspace_outside_resolves_denied(
