@@ -33,7 +33,7 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - `permission_mode=dontAsk` + `allowed_tools` — 白名单外工具静默拒绝
 - `make_hook_bash_policy(workspace)` — `bashlex` 解析每条 Bash，argv[0] 走 `BASH_EXECUTABLE_ALLOWLIST`/`DENYLIST`；写入目标 + argv 路径参数必须在 session workspace 内；命令长度上限。`python`/`python3` 整体禁（denylist，无 skill 需要模型跑 Python），唯一 allow-list 的解释器是 `node`（仅脚本路径形式，服务 pptx `node compile.js`）。**argv[0]-only 看不到后随参数**：`find -exec`/`awk system()`/`tar --to-command`/`node spawn` 这类"exec 是顺带能力"的间接 exec 这层挡不住，靠 L3 兜底（刻意取舍）；**改 allowlist 不变量：绝不加 wrapper-execer（`env`/`xargs`/`timeout`/`nice`/`nohup`…），会给所有被禁命令重开绕过口**。详见 `bash_policy.py` docstring + [`docs/92.security.md`](docs/92.security.md) 防线表
 - `make_hook_protect_writes(workspace)` — Write/Edit 的 `file_path` realpath 后必须在 workspace 内（防 `..` 穿越 + symlink 逃逸）
-- `make_hook_protect_sensitive_files(workspace)` — 阻止 Read/Write/Edit 访问 `.env`、`SKILL.md`、`~/.ssh/`、`/etc/` 等；workspace 内路径绕过前缀黑名单（workspace 自身落在 `~/...` 下，否则会被 home 规则误杀）
+- `make_hook_protect_sensitive_files(workspace)` — 阻止 Read/Write/Edit 访问 `.env`、`SKILL.md`、`~/.ssh/`、`/etc/` 等；Read 额外要求路径 realpath 后必须在当前 session workspace 内；workspace 内路径绕过前缀黑名单（workspace 自身落在 `~/...` 下，否则会被 home 规则误杀）
 - `hook_block_ssrf` — **universal matcher**（不限 WebFetch），内部 self-filter 到 `WebFetch` + `mcp__*`；递归遍历 `tool_input` 任意嵌套字段，对 strip 后以 `http(s)://` 起头的字符串值做判定（`urlparse` + `ipaddress` 6 属性：loopback/link_local/private/multicast/unspecified/reserved），覆盖 IPv4 RFC 1918 + IPv6 内网；scheme 必须 ∈ {http, https}；非 IP 主机名走 `BLOCKED_HOSTNAMES`（localhost / GCP IMDS / Docker / k8s service DNS）；DNS rebinding 由 L3 出口防火墙兜底（**部署必须项**，见下方）
 - `max_turns=_MAX_TURNS`（默认 150，env `MAX_TURNS` 覆盖）— 防止无限循环；累计跨 `/chat` `/continue`，resume 不重置
 - HTTP `BodySizeLimitMiddleware` — 请求 body > `API_MAX_BODY_BYTES`（默认 1 MiB）→ 413
@@ -71,7 +71,7 @@ Agent Skill Platform 的行为准则 + 安全约束。详细说明见 `docs/`。
 - 请求边界（`run_skill` / `chat` / SSE producer）必须包 `request_timing_scope`（batch path 已包，SSE 是手动 `start_request_timing` / `finalize_request_timing`）；它最终吐出一行 `[request-summary] entrypoint=... total_ms=... <stage>_ms=... done=... status=...`，**这是查耗时的主入口**。新增异步阶段时用 `@timed("stage-name")` 装饰函数，分段会自动累加进 summary。
 - `[request-usage]` → `[request-summary]` → `[session-usage]` 是请求结束三连发，顺序由 `runner.batch._record_request_into_session` / `runner.stream._stream_producer` 的 finally 控制；改这两块时保留 token → timing → session 的顺序，反过来会让 grep 读起来跟因果反。
 - 含外部输入（用户 prompt、工具返回、SDK ResultMessage）的字段先过 `sanitize_text` 再 log，否则 token / 路径 / 内部 mcp 工具名可能落进 `logs/agent.log` 没被红线。
-- 上面前两条(get_logger / `[kebab-name]` tag)由 **`tests/unit/test_logging_spec.py` 锁死**——pre-commit 跑全部 pytest,违规直接红。新增合法例外(如新的 audit-style sink)在该测试里 inline 加白名单 + 鉴权理由,**不要静默改测试跳过**。
+- 上面前两条(get_logger / `[kebab-name]` tag)由 **`tests/unit/test_logging_spec.py` 锁死**——pre-commit 跑全部 pytest，违规直接红。新增合法例外(如新的 audit-style sink)在该测试里 inline 加白名单 + 鉴权理由，**不要静默改测试跳过**。
 
 ## 规范类索引（按需读）
 

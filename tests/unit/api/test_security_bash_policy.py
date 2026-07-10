@@ -948,6 +948,65 @@ async def test_sensitive_files_factory_blocks_ssh_outside_workspace(workspace: P
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
+@pytest.mark.asyncio
+async def test_sensitive_files_factory_allows_read_inside_workspace(workspace: Path):
+    from security.guard import make_hook_protect_sensitive_files
+
+    hook = make_hook_protect_sensitive_files(workspace)
+    result = await hook(
+        {
+            "tool_name": "Read",
+            "tool_input": {"file_path": "output/report.md"},
+            "hook_event_name": "PreToolUse",
+        },
+        "id-1",
+        None,
+    )
+    assert result == {}
+
+
+@pytest.mark.asyncio
+async def test_sensitive_files_factory_blocks_read_outside_workspace(workspace: Path):
+    from security.guard import make_hook_protect_sensitive_files
+
+    hook = make_hook_protect_sensitive_files(workspace)
+    result = await hook(
+        {
+            "tool_name": "Read",
+            "tool_input": {"file_path": "/tmp/ordinary-report.md"},
+            "hook_event_name": "PreToolUse",
+        },
+        "id-1",
+        None,
+    )
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.asyncio
+async def test_sensitive_files_factory_blocks_read_sibling_session_workspace(
+    tmp_path: Path,
+):
+    from security.guard import make_hook_protect_sensitive_files
+
+    workspace = tmp_path / "results" / "sid-a" / "workspace"
+    sibling = tmp_path / "results" / "sid-b" / "workspace" / "secret.txt"
+    workspace.mkdir(parents=True)
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("secret", encoding="utf-8")
+
+    hook = make_hook_protect_sensitive_files(workspace)
+    result = await hook(
+        {
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(sibling)},
+            "hook_event_name": "PreToolUse",
+        },
+        "id-1",
+        None,
+    )
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
 # ---------------------------------------------------------------------------
 # audit_interpreter_runs — non-blocking audit signal (does not affect deny)
 # ---------------------------------------------------------------------------

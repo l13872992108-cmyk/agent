@@ -114,8 +114,9 @@ def _check_sensitive_path(
     workspace, since those are signals the skill is doing something it
     shouldn't.
 
-    Prefix checks (``BLOCKED_PATH_PREFIXES``) apply only to paths that
-    resolve **outside** the workspace. Without this exemption, the workspace
+    ``Read`` is workspace-confined when a workspace is provided. Prefix checks
+    (``BLOCKED_PATH_PREFIXES``) still cover module-level calls and non-Read
+    tools outside the workspace. Without the workspace exemption, the workspace
     living under ``~/programming/.../results/...`` collides with the ``~/``
     prefix and every legitimate workspace operation gets denied (PR-D
     integration regression).
@@ -153,6 +154,17 @@ def _check_sensitive_path(
             resolved,
         )
         return _deny_filename(file_path, tool_name)
+    if workspace is not None and tool_name == "Read":
+        _audit.warning(
+            "READ_DENIED path=%s workspace=%s reason=outside_workspace",
+            file_path,
+            workspace,
+        )
+        return _deny(
+            {"hook_event_name": "PreToolUse"},
+            "禁止读取 workspace 之外的文件。",
+            f"拒绝读取 workspace 之外的路径: {file_path}",
+        )
     return None
 
 

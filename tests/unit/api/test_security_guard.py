@@ -388,9 +388,13 @@ async def test_protect_denies_service_account_filename(protect_hook):
 
 
 @pytest.mark.asyncio
-async def test_protect_allows_normal_path(protect_hook):
+async def test_protect_allows_normal_workspace_path(protect_hook):
     result = await protect_hook(
-        {"tool_name": "Read", "tool_input": {"file_path": "/tmp/safe.md"}, "hook_event_name": "PreToolUse"},
+        {
+            "tool_name": "Read",
+            "tool_input": {"file_path": "safe.md"},
+            "hook_event_name": "PreToolUse",
+        },
         "id-1",
         None,
     )
@@ -433,11 +437,10 @@ async def test_protect_denies_grep_on_skill_manifest(protect_hook):
 @pytest.mark.asyncio
 async def test_protect_allows_skill_helper_file(protect_hook):
     """Bundled non-manifest files inside ``.claude/skills/<name>/`` are
-    fine — only ``SKILL.md`` itself is gated. (Path under ``/tmp/`` so
-    the home-directory prefix rule doesn't independently block it.)"""
+    fine — only ``SKILL.md`` itself is gated."""
     result = await protect_hook(
         {"tool_name": "Read",
-         "tool_input": {"file_path": "/tmp/.claude/skills/foo/data.json"},
+         "tool_input": {"file_path": ".claude/skills/foo/data.json"},
          "hook_event_name": "PreToolUse"},
         "id-1", None,
     )
