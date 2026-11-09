@@ -54,8 +54,56 @@ def get_projects_root() -> Path:
     return get_project_root() / "projects"
 
 
+def get_hub_bindings_path() -> Path:
+    """Hub 发布的 skill→projects 绑定清单（由 skill_hub_pull 原子写入）。"""
+    import hub_bindings
+
+    return hub_bindings.bindings_path()
+
+
+def load_hub_bindings() -> dict[str, list[str]]:
+    """读取绑定清单；损坏/缺失一律视为无绑定（不阻断生成）。"""
+    import hub_bindings
+
+    return hub_bindings.load()
+
+
+def apply_hub_bindings(projects: dict, project_meta: Path) -> None:
+    """把 Hub 绑定的 skill 并入各项目的 ``skills`` 数组（与 metadata.toml 取并集）。
+
+    项目级其它配置仍以 ``metadata.toml`` 为准；指向不存在项目/目录的绑定
+    只告警，不制造空项目。
+    """
+    for skill_name, project_names in load_hub_bindings().items():
+        skill_rel = f"skills/workflow/{skill_name}"
+        if not (project_meta / skill_rel).is_dir():
+            logger.warning(
+                "[hub-bindings] skill dir missing: %s — binding ignored", skill_rel
+            )
+            continue
+        for project_name in project_names:
+            project_config = projects.get(project_name)
+            if project_config is None:
+                logger.warning(
+                    "[hub-bindings] unknown project %s for skill %s — binding ignored",
+                    project_name,
+                    skill_name,
+                )
+                continue
+            skills = list(project_config.get("skills") or [])
+            if skill_rel not in skills:
+                skills.append(skill_rel)
+                project_config["skills"] = skills
+                logger.info("[hub-bindings] bind %s -> %s", skill_rel, project_name)
+
+
 def ensure_symlink(src: Path, dst: Path, dry_run: bool = False) -> bool:
-    """创建软链，若已存在且正确则跳过，若存在但不正确则替换。返回是否执行了操作。"""
+    """创建软链；Windows 无软链权限时复制降级。
+
+    已启用开发者模式的 Windows 和类 Unix 环境仍使用软链。普通培训机常见
+    ``WinError 1314`` 时复制真源，使生成流程可运行；下次生成会替换复制物，
+    因此 ``project_sources/`` 仍是唯一真源。
+    """
     dst.parent.mkdir(parents=True, exist_ok=True)
 
     if dst.is_symlink() and dst.resolve() == src.resolve():
@@ -65,8 +113,24 @@ def ensure_symlink(src: Path, dst: Path, dry_run: bool = False) -> bool:
     logger.info("[symlink] %s %s -> %s", action, dst, src)
 
     if not dry_run:
-        dst.unlink(missing_ok=True)
-        os.symlink(src, dst)
+        if dst.is_dir() and not dst.is_symlink():
+            shutil.rmtree(dst)
+        else:
+            dst.unlink(missing_ok=True)
+        try:
+            os.symlink(src, dst)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            logger.warning(
+                "[symlink-fallback] no Windows symlink privilege; copying %s -> %s",
+                src,
+                dst,
+            )
+            if src.is_dir():
+                shutil.copytree(src, dst)
+            else:
+                shutil.copy2(src, dst)
     return True
 
 
@@ -102,7 +166,7 @@ def generate_project(
         extra_prompt = project_config.get("extra_prompt", "").strip()
         if extra_prompt:
             # 合并 extra_prompt 到 CLAUDE 内容文件（实体文件，不软链）
-            merged_content = claude_src_path.read_text()
+            merged_content = claude_src_path.read_text(encoding="utf-8").rstrip()
             if merged_content.strip():
                 merged_content += "\n\n"
             merged_content += f"{extra_prompt}\n"
@@ -110,7 +174,7 @@ def generate_project(
             if dry_run:
                 logger.info("[merge] %s", merged_file)
             else:
-                merged_file.write_text(merged_content)
+                merged_file.write_text(merged_content, encoding="utf-8")
                 logger.info("[merge] %s", merged_file)
             ensure_symlink(merged_file, claude_dst, dry_run)
         else:
@@ -152,6 +216,7 @@ def regenerate_all(
 
     metadata = tomllib.loads(metadata_file.read_text(encoding="utf-8"))
     projects = metadata.get("project", {})
+    apply_hub_bindings(projects, project_meta)
 
     if project:
         if project not in projects:
@@ -181,3 +246,9 @@ def regenerate_all(
         )
 
     logger.info("[gen-done] generated %d project(s)", len(target_projects))
+
+
+if __name__ == "__main__":
+    # Local development / classroom entrypoint. Destructive clean is not used;
+    # existing generated projects are refreshed from project_sources safely.
+    regenerate_all(confirmator=LambdaConfirmator(True))

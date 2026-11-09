@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import shutil
 import tarfile
@@ -33,6 +34,11 @@ log = get_logger(__name__)
 
 _SKILLS_DEST = REPO_ROOT / "project_sources" / "skills" / "workflow"
 _DEFAULT_CHANNEL = "stable"
+
+# 归属守卫：目标目录没有 .content_hash（= 非本客户端安装的）时默认不覆盖，
+# 避免把仓库里手写的同名 skill 静默抹掉。SKILL_HUB_TAKEOVER=1 才接管。
+_TAKEOVER_ENV = "SKILL_HUB_TAKEOVER"
+_BINDINGS_ENV = "SKILL_HUB_BINDINGS_FILE"
 
 # 已知内网 hostname — 不含 localhost：同源校验（step 3）已确保 artifact_url
 # 与 hub origin 完全匹配，若 hub 本身在 localhost 则 artifact 也必须在 localhost，
@@ -123,6 +129,57 @@ def _assert_safe_url(url: str, hub_origin: str) -> None:
         raise ValueError(f"blocked hostname in artifact_url: {artifact_host}")
 
 
+def _takeover_enabled() -> bool:
+    return os.getenv(_TAKEOVER_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _is_managed(dest_dir: Path) -> bool:
+    """本客户端安装过的目录会带 .content_hash marker。"""
+    return (dest_dir / ".content_hash").is_file()
+
+
+def _should_install(dest_dir: Path) -> bool:
+    """不存在 → 可写；本客户端装的 → 可写；其它（仓库手写）→ 需显式接管。"""
+    if not dest_dir.exists():
+        return True
+    if _is_managed(dest_dir):
+        return True
+    return _takeover_enabled()
+
+
+def _bindings_path() -> Path:
+    override = os.getenv(_BINDINGS_ENV, "").strip()
+    if override:
+        return Path(override)
+    return REPO_ROOT / "project_sources" / "hub_bindings.json"
+
+
+def _write_bindings(mapping: dict[str, list[str]]) -> None:
+    """原子写 skill→projects 绑定清单，供 generate_projects 合并。
+
+    Hub 的 resolve 响应里 ``projects`` 是可选的；没有绑定时删除旧文件，
+    避免删掉的 skill 继续留在项目里。
+    """
+    payload = {
+        name: projects
+        for name, projects in sorted(mapping.items())
+        if projects
+    }
+    path = _bindings_path()
+    if not payload:
+        if path.exists():
+            path.unlink()
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp_text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    try:
+        tmp.write_text(tmp_text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def pull_skills() -> dict[str, str]:
     """同步拉取。返回 {skill_id: content_hash} 已落地的映射。
 
@@ -151,11 +208,27 @@ def pull_skills() -> dict[str, str]:
                 return {}
 
             pulled: dict[str, str] = {}
+            bindings: dict[str, list[str]] = {}
             for skill_id, info in skills.items():
                 content_hash: str = info["content_hash"]
                 artifact_url: str = info["artifact_url"]
                 name = skill_id.split("/")[-1]  # <namespace>/<name> → <name>
                 dest_dir = _SKILLS_DEST / name
+
+                projects = [
+                    p for p in (info.get("projects") or []) if isinstance(p, str) and p
+                ]
+                if projects:
+                    bindings[name] = projects
+
+                if not _should_install(dest_dir):
+                    log.warning(
+                        "[skill-hub-pull] skip unmanaged local skill=%s "
+                        "(set %s=1 to adopt it)",
+                        name,
+                        _TAKEOVER_ENV,
+                    )
+                    continue
 
                 if _is_up_to_date(dest_dir, content_hash):
                     log.info("[skill-hub-pull] up-to-date skill=%s", name)
@@ -196,7 +269,12 @@ def pull_skills() -> dict[str, str]:
                 )
                 pulled[skill_id] = content_hash
 
-            log.info("[skill-hub-pull] done: %d skill(s) pulled", len(pulled))
+            _write_bindings(bindings)
+            log.info(
+                "[skill-hub-pull] done: %d skill(s) pulled, %d binding(s)",
+                len(pulled),
+                len(bindings),
+            )
             return pulled
 
     except Exception as exc:

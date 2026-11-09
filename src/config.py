@@ -362,7 +362,13 @@ def project_declares_skill(project_name: str | None, skill_name: str) -> bool:
     declared = {
         Path(str(s).strip()).name for s in raw if isinstance(s, str) and str(s).strip()
     }
-    return skill_name in declared
+    if skill_name in declared:
+        return True
+    # Phase 0 解耦：Hub 拉取的 skill 不在 metadata.toml 里，由 pull 写出的
+    # hub_bindings.json 声明它属于哪些项目；不并进来的话"拉下来了但调不到"。
+    import hub_bindings
+
+    return skill_name in hub_bindings.skills_for_project(project_name)
 
 
 def _resolve_upstream_profile(
