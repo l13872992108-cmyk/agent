@@ -138,6 +138,9 @@ ignore = [
 "src/gateway/app.py" = ["S101"]   # 模块加载期不变量断言（catalog/registry 零漂移守卫）
 "src/_logging.py" = ["N802"]      # shouldRollover/doRollover 是 stdlib 日志
                                   # handler 的 override 方法名，必须保持驼峰
+# Skill Hub 验收脚本：assert 就是检查项的表达方式（失败即非零退出），
+# 固定的假 token 只用于本地临时实例。
+"scripts/hub_acceptance.py" = ["S101", "S105", "S106", "S603", "BLE001"]
 
 [tool.coverage.run]
 source = ["src"]
