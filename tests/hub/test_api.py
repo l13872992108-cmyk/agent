@@ -239,3 +239,12 @@ def test_health_is_open(client: TestClient) -> None:
     resp = client.get("/health")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
+
+
+def test_root_landing_is_readable(client: TestClient) -> None:
+    """根路径给导航信息，不能是 404（浏览器直接打开 8100 的场景）。"""
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["service"] == "skill-hub"
+    assert body["docs"] == "/docs"

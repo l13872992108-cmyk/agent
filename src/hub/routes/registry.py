@@ -28,6 +28,25 @@ def _base_url(request: Request) -> str:
     return f"{request.url.scheme}://{host}"
 
 
+@router.get("/")
+def root() -> dict[str, object]:
+    """服务入口：给出人可读的导航，而不是 404。
+
+    Hub 没有前端（Phase 0），根路径之前只返回 ``Not Found``，直接把
+    8100 贴进浏览器会看起来像服务坏了。这里返回固定元信息，不涉数据。
+    """
+    return {
+        "service": "skill-hub",
+        "version": "0.1.0",
+        "docs": "/docs",
+        "health": "/health",
+        "resolve": "/registry/resolve/{channel}",
+        "channels": "/api/v1/channels/{channel}",
+        "artifacts": "/artifacts/{content_hash}",
+        "note": "read/write endpoints need Authorization: Bearer <token>",
+    }
+
+
 @router.get("/health", response_model=HealthOut)
 def health(request: Request) -> HealthOut:
     settings = request.app.state.settings
