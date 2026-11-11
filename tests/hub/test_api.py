@@ -257,7 +257,11 @@ def test_ui_page_is_self_contained(client: TestClient) -> None:
     assert resp.headers["content-type"].startswith("text/html")
     body = resp.text
     assert "Skill Hub 管理台" in body
-    for marker in ("/api/v1/skills", "/api/v1/channels", "读取失败"):
+    for marker in (
+        "/api/v1/skills", "/api/v1/channels",
+        "connectBar", "尚未连接（401）",   # 首次打开必须告诉用户要填 token
+        "consumeHashToken", "hashchange",  # #token= 一键打开
+    ):
         assert marker in body
     assert "cdn." not in body and "unpkg" not in body and "jsdelivr" not in body
 

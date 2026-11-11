@@ -69,6 +69,13 @@
   .toast{position:fixed;right:18px;bottom:18px;max-width:420px;padding:12px 14px;border-radius:9px;
          font-size:13px;display:none;box-shadow:0 8px 30px #0008;z-index:20;white-space:pre-wrap}
   .toast.show{display:block}
+  .connectbar{display:none;gap:10px;align-items:center;flex-wrap:wrap;
+              margin:14px 20px 0;padding:11px 14px;border-radius:9px;
+              background:#1b2436;border:1px solid #2d3f5e;color:#d6e2f7;font-size:13px}
+  .connectbar.show{display:flex}
+  .connectbar code{background:#0d1117;border:1px solid var(--line);border-radius:5px;padding:1px 5px}
+  .pill.off{color:var(--warn);border-color:#5c4a26}
+  .pill.on{color:var(--ok);border-color:#245c33}
   .toast.ok{background:#10251a;border:1px solid #245c33;color:#b7f0c4}
   .toast.err{background:#2a1416;border:1px solid #5c2626;color:#ffc9c6}
 </style>
@@ -77,6 +84,7 @@
 <header>
   <h1>Skill Hub 管理台</h1>
   <span class="badge" id="origin"></span>
+  <span class="pill" id="authState">未连接</span>
   <span class="spacer"></span>
   <div class="conn">
     <input id="readToken" type="password" placeholder="read token" autocomplete="off">
@@ -85,6 +93,13 @@
     <button id="refreshAll" class="primary">刷新</button>
   </div>
 </header>
+
+<div class="connectbar" id="connectBar">
+  <strong>还没连接 Hub。</strong>
+  在右上角填入 <code>read token</code>（值在仓库 <code>var/hub/hub.env</code> 的 <code>HUB_READ_TOKEN=</code>，
+  要发布/上传再填 <code>HUB_WRITE_TOKEN=</code>），然后点「保存 token」。
+  <button id="focusToken">去填写</button>
+</div>
 
 <main>
   <section>
@@ -177,12 +192,36 @@ function toast(text, kind = "ok") {
   toast._t = setTimeout(() => el.classList.remove("show"), 4200);
 }
 
+function setAuthState(connected) {
+  const pill = $("authState");
+  pill.textContent = connected ? "已连接" : "未连接";
+  pill.className = "pill " + (connected ? "on" : "off");
+  $("connectBar").classList.toggle("show", !connected);
+}
+
+function consumeHashToken() {
+  const raw = location.hash.startsWith("#") ? location.hash.slice(1) : "";
+  if (!raw) return false;
+  const params = new URLSearchParams(raw);
+  const read = params.get("token") || "";
+  const write = params.get("write") || "";
+  if (!read && !write) return false;
+  if (read) localStorage.setItem("hub.read", read);
+  if (write) localStorage.setItem("hub.write", write);
+  // fragment 只存在于浏览器侧；读完立刻从地址栏/历史里去掉，避免被截图或回看
+  history.replaceState(null, "", location.pathname + location.search);
+  toast("已从链接载入 token（已从地址栏移除）", "ok");
+  return true;
+}
+
 function loadTokens() {
+  consumeHashToken();
   S.read = localStorage.getItem("hub.read") || "";
   S.write = localStorage.getItem("hub.write") || "";
   $("readToken").value = S.read;
   $("writeToken").value = S.write;
   $("origin").textContent = location.origin;
+  setAuthState(!!S.read);
 }
 
 async function api(path, { method = "GET", body, write = false, form = null } = {}) {
@@ -227,8 +266,15 @@ async function loadSkills() {
       tr.onclick = () => selectSkill(tr.dataset.skill);
     });
   } catch (e) {
-    $("skillRows").innerHTML = `<tr><td colspan="3" class="empty">读取失败：${esc(e.message)}</td></tr>`;
-    if (e.status === 401) toast("读接口 401：先填 read token 再点「保存 token」", "err");
+    if (e.status === 401) {
+      setAuthState(false);
+      $("skillRows").innerHTML = `<tr><td colspan="3" class="empty">
+        尚未连接（401）。请填 read token 后点「保存 token」<br>
+        <button onclick="document.getElementById('readToken').focus()">去填写</button></td></tr>`;
+      $("skillCount").textContent = "";
+    } else {
+      $("skillRows").innerHTML = `<tr><td colspan="3" class="empty">读取失败：${esc(e.message)}</td></tr>`;
+    }
   }
 }
 
@@ -320,7 +366,12 @@ async function loadChannel() {
     });
     await loadHistory();
   } catch (e) {
-    $("channelRows").innerHTML = `<tr><td colspan="6" class="empty">读取失败：${esc(e.message)}</td></tr>`;
+    if (e.status === 401) {
+      setAuthState(false);
+      $("channelRows").innerHTML = `<tr><td colspan="6" class="empty">尚未连接（401）：先填 read token</td></tr>`;
+    } else {
+      $("channelRows").innerHTML = `<tr><td colspan="6" class="empty">读取失败：${esc(e.message)}</td></tr>`;
+    }
   }
 }
 
@@ -440,7 +491,9 @@ $("saveTokens").onclick = () => {
   S.write = $("writeToken").value.trim();
   localStorage.setItem("hub.read", S.read);
   localStorage.setItem("hub.write", S.write);
-  toast("token 已保存到 localStorage", "ok");
+  setAuthState(!!S.read);
+  toast(S.read ? (S.write ? "read + write token 已保存" : "read token 已保存（上传/发布还需 write token）")
+                : "还没填 read token", S.read ? "ok" : "err");
   refreshAll();
 };
 $("refreshAll").onclick = refreshAll;
@@ -452,6 +505,11 @@ $("channelSelect").onchange = loadChannel;
 $("publishBtn").onclick = publish;
 $("uploadBtn").onclick = upload;
 
+$("focusToken").onclick = () => $("readToken").focus();
+// 同一页面内只改 fragment 不会重新执行脚本，所以 hashchange 也要接管
+window.addEventListener("hashchange", () => {
+  if (consumeHashToken()) { loadTokens(); refreshAll(); }
+});
 loadTokens();
 refreshAll();
 window.HubUI = { state: S, reload: refreshAll, selectSkill, publish, upload, removeEntry, deprecate };

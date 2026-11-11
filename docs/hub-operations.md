@@ -66,6 +66,17 @@ HUB_PUBLIC_URL=http://127.0.0.1:8100 HUB_READ_TOKEN=... HUB_WRITE_TOKEN=... \
 | 历史 | 指针变更、actor、reason | `GET /api/v1/channels/{ch}/history` |
 | 上传 | tar.gz + semver + changelog → 硬门明细 | `POST /api/v1/skills/.../versions` |
 
+打开方式（推荐一条命令，自动带 token）：
+
+```bash
+.venv/Scripts/python.exe scripts/open_hub_ui.py
+# token 从 var/hub/hub.env 读取，经 URL fragment 传入，页面读完立即从地址栏移除；
+# fragment 不会进入 HTTP 请求或 Hub 访问日志。--print 会打印含 token 的完整链接（慎用）。
+```
+
+手动打开则需在右上角粘贴 `HUB_READ_TOKEN`（发布再填 `HUB_WRITE_TOKEN`）并点「保存 token」；
+未填时页面显示「未连接」引导条，而不是空白表格。
+
 要点：
 - 页面本身**不含数据也不含 token**，所以 `GET /ui` 不需要鉴权；401 只可能出现在它发的 API 调用上。
 - token 存在浏览器 `localStorage`（key `hub.read` / `hub.write`），换浏览器/隐私窗口需重填。
