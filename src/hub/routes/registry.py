@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import HTMLResponse
 
 from hub import store
 from hub.artifacts import ArtifactError, ArtifactStore
@@ -17,6 +20,8 @@ from hub.policy import assert_channel_allowed
 from hub.schemas import HealthOut, ResolveOut, ResolveSkillOut
 
 router = APIRouter(tags=["registry"])
+
+_UI_HTML = Path(__file__).resolve().parents[1] / "ui" / "index.html"
 
 
 def _base_url(request: Request) -> str:
@@ -38,6 +43,7 @@ def root() -> dict[str, object]:
     return {
         "service": "skill-hub",
         "version": "0.1.0",
+        "ui": "/ui",
         "docs": "/docs",
         "health": "/health",
         "resolve": "/registry/resolve/{channel}",
@@ -45,6 +51,20 @@ def root() -> dict[str, object]:
         "artifacts": "/artifacts/{content_hash}",
         "note": "read/write endpoints need Authorization: Bearer <token>",
     }
+
+
+@router.get("/ui", response_class=HTMLResponse, include_in_schema=False)
+def ui_page() -> HTMLResponse:
+    """单文件管理台（无构建、无 CDN）。
+
+    页面本身不含数据，也不含 token；所有写操作由浏览器带上用户填的 token
+    调 /api/v1，因此这个 GET 不需要鉴权。
+    """
+    html = _UI_HTML.read_text(encoding="utf-8")
+    return HTMLResponse(
+        content=html,
+        headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/health", response_model=HealthOut)

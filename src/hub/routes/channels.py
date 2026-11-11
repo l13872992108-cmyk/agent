@@ -37,10 +37,10 @@ def set_entry(
     actor = actor_label(request)
     with request.app.state.write_lock, session(settings.db_path) as conn:
         if store.get_skill(conn, skill_id) is None:
-            raise not_found("skill_not_found", skill_id)
+            raise not_found("skill_not_found", f"skill not found: {skill_id}")
         version = store.get_version(conn, skill_id, payload.semver)
         if version is None:
-            raise not_found("version_not_found", f"{skill_id}@{payload.semver}")
+            raise not_found("version_not_found", f"version not found: {skill_id}@{payload.semver}")
         if version["state"] == "rejected":
             raise conflict("version_rejected", "a rejected version cannot be published")
         if version["state"] == "deprecated":
@@ -66,7 +66,7 @@ def set_entry(
         )
         row = store.channel_entry(conn, channel, skill_id)
         if row is None:  # pragma: no cover - 刚写入的指针不可能缺席
-            raise not_found("entry_not_found", f"{channel}:{skill_id}")
+            raise not_found("entry_not_found", f"entry not found: {channel}:{skill_id}")
         return ChannelEntryOut(
             channel=channel,
             skill_id=skill_id,
@@ -91,7 +91,7 @@ def delete_entry(channel: str, namespace: str, name: str, request: Request) -> d
             conn, channel=channel, skill_id=skill_id, actor=actor, reason=None
         )
         if not removed:
-            raise not_found("entry_not_found", f"{channel}:{skill_id}")
+            raise not_found("entry_not_found", f"entry not found: {channel}:{skill_id}")
         store.audit(
             conn,
             action="channel.delete",
@@ -118,6 +118,7 @@ def get_channel(channel: str, request: Request) -> ChannelOut:
                 semver=row["semver"],
                 projects=store.parse_projects(row["projects"]),
                 updated_at=row["updated_at"],
+                content_hash=row["content_hash"],
             )
             for row in rows
         ],

@@ -248,3 +248,37 @@ def test_root_landing_is_readable(client: TestClient) -> None:
     body = resp.json()
     assert body["service"] == "skill-hub"
     assert body["docs"] == "/docs"
+
+
+def test_ui_page_is_self_contained(client: TestClient) -> None:
+    """管理台是一个自包含页面：200 + text/html + 无外部 CDN。"""
+    resp = client.get("/ui")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/html")
+    body = resp.text
+    assert "Skill Hub 管理台" in body
+    for marker in ("/api/v1/skills", "/api/v1/channels", "读取失败"):
+        assert marker in body
+    assert "cdn." not in body and "unpkg" not in body and "jsdelivr" not in body
+
+
+def test_channel_list_exposes_hash_and_readable_errors(
+    client: TestClient, write_headers, read_headers, artifact_factory
+) -> None:
+    body = upload_skill(client, write_headers, artifact_factory()).json()
+    client.put(
+        "/api/v1/channels/stable/entries/demo/demo-skill",
+        json={"semver": "1.0.0", "projects": ["agent-skill-demo"]},
+        headers=write_headers,
+    )
+    listing = client.get("/api/v1/channels/stable", headers=read_headers).json()
+    entry = listing["entries"][0]
+    assert entry["content_hash"] == body["content_hash"]  # UI 的 hash 列不是空的
+
+    missing = client.put(
+        "/api/v1/channels/stable/entries/demo/demo-skill",
+        json={"semver": "9.9.9", "projects": []},
+        headers=write_headers,
+    )
+    assert missing.status_code == 404
+    assert "version not found" in missing.json()["message"]

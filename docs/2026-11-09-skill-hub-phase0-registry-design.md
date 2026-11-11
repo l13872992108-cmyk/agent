@@ -622,4 +622,6 @@ SKILL_HUB_POLL_INTERVAL=300
 | `parse_skill_outputs` 对坏条目是「跳过 + warning」 | `src/api/csip_frontmatter.py:240-250` | 硬门不复用它，改用 `OutputSpec.model_validate` 严格校验 |
 | Hub 重打包与旧 marker 不一致 | 仓库内 11 个 `.content_hash` 为上一版工具产物 | 每次拉取按 Hub 规则重算并重写 marker；`.content_hash` 属运行期状态（建议后续从版本库移除） |
 
+补充：Phase 0 额外提供了 `GET /ui` 单文件管理台（列表/版本/发布/回滚/下线/上传），不引入前端构建链；它只是 11 个端点的薄壳，不改变本设计的任何契约。
+
 验收：`scripts/hub_acceptance.py` 13/13（A6 在真实 runtime 上单独跑通：`hub-e2e` skill 经 Hub → pull → 绑定 → 会话，`total_tokens.total=37421`）。

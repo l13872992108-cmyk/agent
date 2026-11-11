@@ -150,7 +150,7 @@ def _process_upload(
             )
             row = store.get_version(conn, skill_id, semver)
             if row is None:  # pragma: no cover - 刚插入的行不可能缺席
-                raise not_found("version_not_found", f"{skill_id}@{semver}")
+                raise not_found("version_not_found", f"version not found: {skill_id}@{semver}")
             return (201 if gate.passed else 422), _version_payload(row)
 
 
@@ -183,7 +183,7 @@ def list_versions(namespace: str, name: str, request: Request) -> VersionListOut
     skill_id = f"{namespace}/{name}"
     with session(settings.db_path) as conn:
         if store.get_skill(conn, skill_id) is None:
-            raise not_found("skill_not_found", skill_id)
+            raise not_found("skill_not_found", f"skill not found: {skill_id}")
         rows = store.list_versions(conn, skill_id)
     return VersionListOut(
         skill_id=skill_id, versions=[_version_payload(row) for row in rows]
@@ -201,7 +201,7 @@ def get_version(namespace: str, name: str, semver: str, request: Request) -> Ver
     with session(settings.db_path) as conn:
         row = store.get_version(conn, skill_id, semver)
     if row is None:
-        raise not_found("version_not_found", f"{skill_id}@{semver}")
+        raise not_found("version_not_found", f"version not found: {skill_id}@{semver}")
     return _version_payload(row)
 
 
@@ -263,7 +263,7 @@ def deprecate_version(
     with request.app.state.write_lock, session(settings.db_path) as conn:
         row = store.get_version(conn, skill_id, semver)
         if row is None:
-            raise not_found("version_not_found", f"{skill_id}@{semver}")
+            raise not_found("version_not_found", f"version not found: {skill_id}@{semver}")
         channels = store.skills_pointing_at(conn, skill_id, semver)
         if channels:
             raise conflict(
@@ -279,5 +279,5 @@ def deprecate_version(
         )
         row = store.get_version(conn, skill_id, semver)
         if row is None:  # pragma: no cover - 刚更新的行不可能缺席
-            raise not_found("version_not_found", f"{skill_id}@{semver}")
+            raise not_found("version_not_found", f"version not found: {skill_id}@{semver}")
         return _version_payload(row)

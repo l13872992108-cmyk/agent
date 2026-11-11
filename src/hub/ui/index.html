@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skill Hub 管理台</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --panel-2:#1b202a; --line:#252c38;
+    --fg:#e6e9ef; --muted:#8b94a7; --accent:#4f8cff; --ok:#3fb950; --warn:#d29922; --err:#f85149;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+  header{display:flex;gap:16px;align-items:center;padding:14px 20px;border-bottom:1px solid var(--line);
+         background:linear-gradient(180deg,#171c25,#12161d);position:sticky;top:0;z-index:5}
+  header h1{font-size:16px;margin:0;font-weight:600;letter-spacing:.2px}
+  header .badge{font:11px var(--mono);color:var(--muted);border:1px solid var(--line);padding:2px 6px;border-radius:4px}
+  header .spacer{flex:1}
+  .conn{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .conn input{width:180px}
+  main{padding:18px 20px 60px;max-width:1400px;margin:0 auto;display:grid;gap:16px;
+       grid-template-columns:minmax(320px,1fr) minmax(420px,1.6fr)}
+  @media (max-width:1050px){main{grid-template-columns:1fr}}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  section > h2{margin:0;padding:11px 14px;font-size:13px;font-weight:600;color:var(--fg);
+               border-bottom:1px solid var(--line);background:var(--panel-2);
+               display:flex;gap:10px;align-items:center}
+  section > h2 .spacer{flex:1}
+  .body{padding:12px 14px}
+  .full{grid-column:1/-1}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+  th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.4px}
+  tr.sel{background:#1d2635}
+  tbody tr{cursor:pointer}
+  tbody tr:hover{background:#1a2130}
+  code, .mono{font-family:var(--mono);font-size:12px}
+  .muted{color:var(--muted)}
+  .pill{font:11px var(--mono);padding:2px 7px;border-radius:99px;border:1px solid var(--line);color:var(--muted)}
+  .pill.validated,.pill.published{color:var(--ok);border-color:#245c33}
+  .pill.rejected{color:var(--err);border-color:#5c2626}
+  .pill.deprecated{color:var(--warn);border-color:#5c4a26}
+  input,select,textarea,button{font:inherit;color:var(--fg);background:#0d1117;border:1px solid var(--line);
+       border-radius:7px;padding:7px 9px;outline:none}
+  input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+  button{cursor:pointer;background:#1d2533;border-color:#2c3646}
+  button:hover{border-color:#3d4b60}
+  button.primary{background:#1c3a6b;border-color:#2c56a0;color:#dce9ff}
+  button.primary:hover{background:#22467f}
+  button.danger{color:#ffb4b0;border-color:#5c2a2a}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .row > label{color:var(--muted);font-size:12px}
+  .grid-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .grid-form .wide{grid-column:1/-1}
+  .msg{margin-top:10px;padding:9px 11px;border-radius:8px;font-size:13px;display:none;white-space:pre-wrap}
+  .msg.show{display:block}
+  .msg.ok{background:#10251a;border:1px solid #245c33;color:#b7f0c4}
+  .msg.err{background:#2a1416;border:1px solid #5c2626;color:#ffc9c6}
+  .msg.info{background:#141c2a;border:1px solid #2a3a55;color:#c7d8f5}
+  .checks{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px}
+  .checks li{font:12px var(--mono)}
+  .checks .ok{color:var(--ok)} .checks .no{color:var(--err)}
+  .empty{padding:18px;text-align:center;color:var(--muted);font-size:13px}
+  .hint{color:var(--muted);font-size:12px;margin-top:6px}
+  .hash{color:var(--muted)}
+  .toast{position:fixed;right:18px;bottom:18px;max-width:420px;padding:12px 14px;border-radius:9px;
+         font-size:13px;display:none;box-shadow:0 8px 30px #0008;z-index:20;white-space:pre-wrap}
+  .toast.show{display:block}
+  .toast.ok{background:#10251a;border:1px solid #245c33;color:#b7f0c4}
+  .toast.err{background:#2a1416;border:1px solid #5c2626;color:#ffc9c6}
+</style>
+</head>
+<body>
+<header>
+  <h1>Skill Hub 管理台</h1>
+  <span class="badge" id="origin"></span>
+  <span class="spacer"></span>
+  <div class="conn">
+    <input id="readToken" type="password" placeholder="read token" autocomplete="off">
+    <input id="writeToken" type="password" placeholder="write token" autocomplete="off">
+    <button id="saveTokens">保存 token</button>
+    <button id="refreshAll" class="primary">刷新</button>
+  </div>
+</header>
+
+<main>
+  <section>
+    <h2>Skills <span class="spacer"></span><span class="muted" id="skillCount"></span>
+      <button id="reloadSkills">刷新</button></h2>
+    <div class="body" style="padding:0">
+      <table>
+        <thead><tr><th>skill_id</th><th>namespace</th><th>创建时间</th></tr></thead>
+        <tbody id="skillRows"><tr><td colspan="3" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>版本 <span class="muted" id="selectedSkill">未选择 skill</span>
+      <span class="spacer"></span><button id="reloadVersions">刷新</button></h2>
+    <div class="body" style="padding:0">
+      <table>
+        <thead><tr><th>semver</th><th>状态</th><th>硬门</th><th>content_hash</th><th>创建时间</th><th>操作</th></tr></thead>
+        <tbody id="versionRows"><tr><td colspan="6" class="empty">先在上方选择一个 skill</td></tr></tbody>
+      </table>
+    </div>
+    <div class="body" id="publishPanel" style="display:none">
+      <div class="row">
+        <label>发布到 channel</label>
+        <select id="pubChannel"><option>stable</option><option>staging</option></select>
+        <label>semver</label><input id="pubSemver" style="width:120px" placeholder="1.0.0">
+        <label>projects</label><input id="pubProjects" style="flex:1;min-width:180px" placeholder="逗号分隔，可空">
+        <button id="publishBtn" class="primary">设置指针</button>
+      </div>
+      <div class="hint">回滚 = 把指针指回旧 semver；projects 决定 runtime 把它绑到哪些项目。</div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Channel <span class="spacer"></span>
+      <select id="channelSelect"><option>stable</option><option>staging</option></select>
+      <button id="reloadChannel">刷新</button></h2>
+    <div class="body" style="padding:0">
+      <table>
+        <thead><tr><th>skill_id</th><th>semver</th><th>projects</th><th>hash</th><th>更新时间</th><th>操作</th></tr></thead>
+        <tbody id="channelRows"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>变更历史 <span class="muted" id="historyChannel"></span>
+      <span class="spacer"></span><button id="reloadHistory">刷新</button></h2>
+    <div class="body" style="padding:0">
+      <table>
+        <thead><tr><th>时间</th><th>skill</th><th>from</th><th>to</th><th>projects</th><th>actor</th><th>reason</th></tr></thead>
+        <tbody id="historyRows"><tr><td colspan="7" class="empty">—</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="full">
+    <h2>上传新版本 <span class="muted">tar.gz，SKILL.md 必须在根</span></h2>
+    <div class="body">
+      <div class="grid-form">
+        <div><label class="hint">namespace</label><input id="upNs" placeholder="ysinsight"></div>
+        <div><label class="hint">name</label><input id="upName" placeholder="my-skill"></div>
+        <div><label class="hint">semver</label><input id="upSemver" placeholder="1.0.0"></div>
+        <div><label class="hint">changelog（可空）</label><input id="upChangelog" placeholder="本次改动"></div>
+        <div class="wide"><label class="hint">artifact（.tar.gz）</label><input id="upFile" type="file" accept=".gz,.tgz,application/gzip"></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="uploadBtn" class="primary">上传并跑硬门</button>
+        <span class="hint">需要 write token；成功后到版本表里点「设指针」发布。</span>
+      </div>
+      <div class="msg" id="uploadMsg"></div>
+      <ul class="checks" id="uploadChecks"></ul>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+<script>
+"use strict";
+const S = { read:"", write:"", skill:null, channel:"stable", skills:[], versions:[], channelRows:[] };
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function toast(text, kind = "ok") {
+  const el = $("toast");
+  el.textContent = text;
+  el.className = "toast show " + kind;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove("show"), 4200);
+}
+
+function loadTokens() {
+  S.read = localStorage.getItem("hub.read") || "";
+  S.write = localStorage.getItem("hub.write") || "";
+  $("readToken").value = S.read;
+  $("writeToken").value = S.write;
+  $("origin").textContent = location.origin;
+}
+
+async function api(path, { method = "GET", body, write = false, form = null } = {}) {
+  const headers = {};
+  const token = write ? S.write : S.read;
+  if (token) headers["Authorization"] = "Bearer " + token;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const resp = await fetch(path, {
+    method,
+    headers,
+    body: form ? form : (body !== undefined ? JSON.stringify(body) : undefined),
+  });
+  const text = await resp.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!resp.ok) {
+    const err = new Error((data && (data.message || data.error)) || ("HTTP " + resp.status));
+    err.status = resp.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function pill(state) {
+  return `<span class="pill ${esc(state)}">${esc(state)}</span>`;
+}
+
+async function loadSkills() {
+  try {
+    const data = await api("/api/v1/skills");
+    S.skills = data.skills || [];
+    $("skillCount").textContent = S.skills.length + " 个";
+    const rows = S.skills.map(s => `
+      <tr data-skill="${esc(s.skill_id)}" class="${S.skill === s.skill_id ? "sel" : ""}">
+        <td class="mono">${esc(s.skill_id)}</td>
+        <td>${esc(s.namespace)}</td>
+        <td class="muted">${esc((s.created_at || "").replace("T", " ").replace("Z", ""))}</td>
+      </tr>`).join("");
+    $("skillRows").innerHTML = rows || `<tr><td colspan="3" class="empty">还没有 skill，先在下方上传</td></tr>`;
+    $("skillRows").querySelectorAll("tr[data-skill]").forEach(tr => {
+      tr.onclick = () => selectSkill(tr.dataset.skill);
+    });
+  } catch (e) {
+    $("skillRows").innerHTML = `<tr><td colspan="3" class="empty">读取失败：${esc(e.message)}</td></tr>`;
+    if (e.status === 401) toast("读接口 401：先填 read token 再点「保存 token」", "err");
+  }
+}
+
+async function selectSkill(skillId) {
+  S.skill = skillId;
+  $("selectedSkill").textContent = skillId;
+  $("pubChannel").value = S.channel;
+  document.querySelectorAll("#skillRows tr[data-skill]").forEach(tr =>
+    tr.classList.toggle("sel", tr.dataset.skill === skillId));
+  $("publishPanel").style.display = "block";
+  await loadVersions();
+}
+
+async function loadVersions() {
+  if (!S.skill) return;
+  const [ns, name] = S.skill.split("/");
+  try {
+    const data = await api(`/api/v1/skills/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/versions`);
+    S.versions = data.versions || [];
+    const rows = S.versions.map(v => {
+      const gate = v.gate && v.gate.passed ? `<span class="checks"><span class="ok">pass</span></span>` : `<span class="no" style="color:var(--err)">fail</span>`;
+      const canDeprecate = v.state === "published" || v.state === "validated";
+      return `<tr data-semver="${esc(v.semver)}">
+        <td class="mono">${esc(v.semver)}</td>
+        <td>${pill(v.state)}</td>
+        <td>${gate}</td>
+        <td class="mono hash" title="${esc(v.content_hash)}">${esc(v.content_hash.slice(0, 12))}</td>
+        <td class="muted">${esc((v.created_at || "").replace("T", " ").replace("Z", ""))}</td>
+        <td><button data-act="pick" data-semver="${esc(v.semver)}">设指针</button>
+            ${canDeprecate ? `<button class="danger" data-act="deprecate" data-semver="${esc(v.semver)}">弃用</button>` : ""}</td>
+      </tr>`;
+    }).join("");
+    $("versionRows").innerHTML = rows || `<tr><td colspan="6" class="empty">该 skill 还没有版本</td></tr>`;
+    $("versionRows").querySelectorAll("button[data-act]").forEach(btn => {
+      btn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const semver = btn.dataset.semver;
+        if (btn.dataset.act === "pick") {
+          $("pubSemver").value = semver;
+          toast(`已选择 ${semver}，填好 projects 后点「设置指针」`, "ok");
+        } else {
+          await deprecate(semver);
+        }
+      };
+    });
+    if (!$("pubSemver").value && S.versions.length) {
+      const published = S.versions.find(v => v.state === "published") || S.versions[S.versions.length - 1];
+      $("pubSemver").value = published.semver;
+    }
+    const latest = S.versions[S.versions.length - 1];
+    if (latest && !$("upNs").value) {
+      const [ns2, name2] = S.skill.split("/");
+      $("upNs").value = ns2; $("upName").value = name2;
+    }
+  } catch (e) {
+    $("versionRows").innerHTML = `<tr><td colspan="6" class="empty">读取失败：${esc(e.message)}</td></tr>`;
+  }
+}
+
+async function loadChannel() {
+  S.channel = $("channelSelect").value;
+  $("historyChannel").textContent = S.channel;
+  try {
+    const data = await api(`/api/v1/channels/${encodeURIComponent(S.channel)}`);
+    S.channelRows = data.entries || [];
+    const rows = S.channelRows.map(e => `
+      <tr>
+        <td class="mono">${esc(e.skill_id)}</td>
+        <td class="mono">${esc(e.semver)}</td>
+        <td>${esc((e.projects || []).join(", ") || "—")}</td>
+        <td class="mono hash" title="${esc(e.content_hash || "")}">${esc((e.content_hash || "").slice(0, 12))}</td>
+        <td class="muted">${esc((e.updated_at || "").replace("T", " ").replace("Z", ""))}</td>
+        <td>
+          <button data-act="select" data-skill="${esc(e.skill_id)}" data-semver="${esc(e.semver)}">选中</button>
+          <button class="danger" data-act="remove" data-skill="${esc(e.skill_id)}">下线</button>
+        </td>
+      </tr>`).join("");
+    $("channelRows").innerHTML = rows || `<tr><td colspan="6" class="empty">该 channel 还没有已发布 skill</td></tr>`;
+    $("channelRows").querySelectorAll("button[data-act]").forEach(btn => {
+      btn.onclick = async () => {
+        if (btn.dataset.act === "select") {
+          $("pubChannel").value = S.channel;
+          await selectSkill(btn.dataset.skill);
+          $("pubSemver").value = btn.dataset.semver;
+        } else {
+          await removeEntry(btn.dataset.skill);
+        }
+      };
+    });
+    await loadHistory();
+  } catch (e) {
+    $("channelRows").innerHTML = `<tr><td colspan="6" class="empty">读取失败：${esc(e.message)}</td></tr>`;
+  }
+}
+
+async function loadHistory() {
+  try {
+    const data = await api(`/api/v1/channels/${encodeURIComponent(S.channel)}/history?limit=20`);
+    const rows = (data.history || []).map(h => `
+      <tr>
+        <td class="muted">${esc((h.at || "").replace("T", " ").replace("Z", ""))}</td>
+        <td class="mono">${esc(h.skill_id)}</td>
+        <td class="mono">${esc(h.from ?? "—")}</td>
+        <td class="mono">${esc(h.to ?? "（下线）")}</td>
+        <td>${esc((h.projects || []).join(", ") || "—")}</td>
+        <td>${esc(h.actor || "—")}</td>
+        <td class="muted">${esc(h.reason || "—")}</td>
+      </tr>`).join("");
+    $("historyRows").innerHTML = rows || `<tr><td colspan="7" class="empty">暂无变更</td></tr>`;
+  } catch (e) {
+    $("historyRows").innerHTML = `<tr><td colspan="7" class="empty">读取失败：${esc(e.message)}</td></tr>`;
+  }
+}
+
+async function publish() {
+  if (!S.skill) { toast("先选择一个 skill", "err"); return; }
+  const semver = $("pubSemver").value.trim();
+  if (!semver) { toast("填 semver", "err"); return; }
+  const channel = $("pubChannel").value;
+  const projects = $("pubProjects").value.split(",").map(s => s.trim()).filter(Boolean);
+  try {
+    const data = await api(`/api/v1/channels/${encodeURIComponent(channel)}/entries/${S.skill.split("/").map(encodeURIComponent).join("/")}`,
+      { method: "PUT", write: true, body: { semver, projects, reason: "ui publish" } });
+    toast(`已发布 ${data.skill_id}@${data.semver} → ${channel}` + (data.previous ? `（原 ${data.previous}）` : ""), "ok");
+    // 切到刚发布到的 channel，否则表里看到的还是另一个通道，容易误判"没生效"
+    const sel = $("channelSelect");
+    if (sel.value !== channel) { sel.value = channel; }
+    await loadChannel();
+  } catch (e) {
+    toast("发布失败：" + e.message + (e.status === 503 ? "\n写接口未启用：Hub 的 HUB_WRITE_TOKEN 没配" : ""), "err");
+  }
+}
+
+async function removeEntry(skillId) {
+  const channel = $("channelSelect").value;
+  if (!confirm(`从 ${channel} 下线 ${skillId}？\n（只影响该 channel 的指针，版本仍在）`)) return;
+  try {
+    await api(`/api/v1/channels/${encodeURIComponent(channel)}/entries/${skillId.split("/").map(encodeURIComponent).join("/")}`,
+      { method: "DELETE", write: true });
+    toast(`已从 ${channel} 下线 ${skillId}`, "ok");
+    await loadChannel();
+  } catch (e) {
+    toast("下线失败：" + e.message, "err");
+  }
+}
+
+async function deprecate(semver) {
+  if (!confirm(`弃用 ${S.skill}@${semver}？`)) return;
+  const [ns, name] = S.skill.split("/");
+  try {
+    await api(`/api/v1/skills/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(semver)}/deprecate`,
+      { method: "POST", write: true });
+    toast(`已弃用 ${semver}`, "ok");
+    await loadVersions();
+  } catch (e) {
+    toast("弃用失败：" + e.message + (e.status === 409 ? "\n仍被 channel 引用，先把指针移走" : ""), "err");
+  }
+}
+
+async function upload() {
+  const ns = $("upNs").value.trim(), name = $("upName").value.trim();
+  const semver = $("upSemver").value.trim(), changelog = $("upChangelog").value.trim();
+  const file = $("upFile").files[0];
+  const msg = $("uploadMsg"), checks = $("uploadChecks");
+  checks.innerHTML = "";
+  msg.className = "msg";
+  if (!ns || !name || !semver || !file) {
+    msg.textContent = "namespace / name / semver / 文件 都必填";
+    msg.className = "msg show err";
+    return;
+  }
+  const form = new FormData();
+  form.append("file", file);
+  form.append("semver", semver);
+  form.append("changelog", changelog);
+  try {
+    const data = await api(`/api/v1/skills/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/versions`,
+      { method: "POST", write: true, form });
+    msg.textContent = `${data.skill_id}@${data.semver} → ${data.state}  hash=${data.content_hash.slice(0, 12)}`;
+    msg.className = "msg show " + (data.gate && data.gate.passed ? "ok" : "err");
+    checks.innerHTML = (data.gate?.checks || []).map(c =>
+      `<li class="${c.ok ? "ok" : "no"}">${c.ok ? "✓" : "✗"} ${esc(c.id)}${c.message ? " — " + esc(c.message) : ""}</li>`).join("");
+    await loadSkills();
+    await selectSkill(data.skill_id);
+    $("upSemver").value = "";
+    $("upFile").value = "";
+  } catch (e) {
+    msg.className = "msg show err";
+    const data = e.data || {};
+    const reason = data.state === "rejected"
+      ? "硬门拒绝（422）：见下方检查项"
+      : (e.message || "上传失败");
+    msg.textContent = (data.state ? `${data.skill_id}@${data.semver} → ${data.state}\n` : "") + reason;
+    if (data.gate?.checks) {
+      checks.innerHTML = data.gate.checks.map(c =>
+        `<li class="${c.ok ? "ok" : "no"}">${c.ok ? "✓" : "✗"} ${esc(c.id)}${c.message ? " — " + esc(c.message) : ""}</li>`).join("");
+    }
+  }
+}
+
+async function refreshAll() {
+  await loadSkills();
+  await loadChannel();
+  if (S.skill) await loadVersions();
+}
+
+$("saveTokens").onclick = () => {
+  S.read = $("readToken").value.trim();
+  S.write = $("writeToken").value.trim();
+  localStorage.setItem("hub.read", S.read);
+  localStorage.setItem("hub.write", S.write);
+  toast("token 已保存到 localStorage", "ok");
+  refreshAll();
+};
+$("refreshAll").onclick = refreshAll;
+$("reloadSkills").onclick = loadSkills;
+$("reloadVersions").onclick = loadVersions;
+$("reloadChannel").onclick = loadChannel;
+$("reloadHistory").onclick = loadHistory;
+$("channelSelect").onchange = loadChannel;
+$("publishBtn").onclick = publish;
+$("uploadBtn").onclick = upload;
+
+loadTokens();
+refreshAll();
+window.HubUI = { state: S, reload: refreshAll, selectSkill, publish, upload, removeEntry, deprecate };
+</script>
+</body>
+</html>

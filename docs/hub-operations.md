@@ -52,6 +52,25 @@ HUB_PUBLIC_URL=http://127.0.0.1:8100 HUB_READ_TOKEN=... HUB_WRITE_TOKEN=... \
 
 ---
 
+## 2.5 管理页 `/ui`
+
+`http://127.0.0.1:8100/ui` 是一个自包含单文件页面（无构建、无 CDN、无外部请求），能力全部打到真实接口：
+
+| 区域 | 操作 | 对应接口 |
+|---|---|---|
+| 顶部 | 填 read/write token → 保存（localStorage） | — |
+| Skills | 列表 / 选中 | `GET /api/v1/skills`、`/versions` |
+| 版本 | 看状态、硬门结果、hash；点「设指针」 | `GET .../versions` |
+| 发布 | 选 channel + semver + projects → 设置指针 | `PUT /api/v1/channels/{ch}/entries/{ns}/{name}` |
+| Channel | 看当前指针；「下线」 | `GET/DELETE /api/v1/channels/...` |
+| 历史 | 指针变更、actor、reason | `GET /api/v1/channels/{ch}/history` |
+| 上传 | tar.gz + semver + changelog → 硬门明细 | `POST /api/v1/skills/.../versions` |
+
+要点：
+- 页面本身**不含数据也不含 token**，所以 `GET /ui` 不需要鉴权；401 只可能出现在它发的 API 调用上。
+- token 存在浏览器 `localStorage`（key `hub.read` / `hub.write`），换浏览器/隐私窗口需重填。
+- 上传后是 `validated`，还需点「设置指针」才对外可见（两步是故意的：硬门与发布分离）。
+
 ## 3. 发布一个版本
 
 ```bash

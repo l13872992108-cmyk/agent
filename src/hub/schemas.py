@@ -56,6 +56,7 @@ class ChannelEntryOut(BaseModel):
     projects: list[str]
     updated_at: str
     previous: str | None = None
+    content_hash: str | None = None
 
 
 class ChannelOut(BaseModel):
