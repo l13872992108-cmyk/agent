@@ -9,11 +9,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from hub import store
 from hub.artifacts import ArtifactError, ArtifactStore
-from hub.auth import require_read
+from hub.auth import client_is_local, require_read
 from hub.db import session
 from hub.errors import not_found
 from hub.policy import assert_channel_allowed
@@ -51,6 +51,29 @@ def root() -> dict[str, object]:
         "artifacts": "/artifacts/{content_hash}",
         "note": "read/write endpoints need Authorization: Bearer <token>",
     }
+
+
+@router.get("/ui/session", include_in_schema=False)
+def ui_session(request: Request) -> Response:
+    """本机免填 token：只有 127.0.0.1/::1 且开关开启时才返回。
+
+    这不是把 token 写进 HTML（那会被缓存/截图），而是页面运行时同源取一次。
+    开关默认关；开启等于「本机浏览器可免鉴权使用管理台」，与"本机进程本来
+    就能读 var/hub/hub.env"相比没有实质扩权，但属于安全决策，需显式打开。
+    """
+    settings = request.app.state.settings
+    mode = settings.ui_local_autologin
+    if mode in ("", "0", "off", "false", "no"):
+        raise not_found("ui_autologin_disabled", "HUB_UI_LOCAL_AUTOLOGIN is off")
+    if not client_is_local(request):
+        raise not_found("ui_local_only", "autologin is limited to localhost")
+    payload: dict[str, str] = {"read_token": settings.read_token}
+    if mode not in ("r", "read"):
+        payload["write_token"] = settings.write_token
+    return JSONResponse(
+        content=payload,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/ui", response_class=HTMLResponse, include_in_schema=False)

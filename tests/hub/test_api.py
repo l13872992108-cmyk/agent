@@ -286,3 +286,39 @@ def test_channel_list_exposes_hash_and_readable_errors(
     )
     assert missing.status_code == 404
     assert "version not found" in missing.json()["message"]
+
+
+def _app_with(tmp_path, **overrides):
+    from fastapi.testclient import TestClient as _Client
+
+    from hub.app import create_app as _create
+
+    base: dict[str, object] = {
+        "db_path": tmp_path / "hub.db",
+        "artifact_dir": tmp_path / "artifacts",
+        "public_url": "http://127.0.0.1:8100",
+        "read_token": "r",
+        "write_token": "w",
+    }
+    base.update(overrides)
+    return _Client(_create(HubSettings(**base)))  # type: ignore[arg-type]
+
+
+def test_ui_session_autologin_returns_tokens(tmp_path: Path) -> None:
+    client = _app_with(tmp_path, ui_local_autologin="rw")
+    resp = client.get("/ui/session")
+    assert resp.status_code == 200
+    assert resp.json() == {"read_token": "r", "write_token": "w"}
+    assert resp.headers["cache-control"] == "no-store"
+
+
+def test_ui_session_autologin_read_only(tmp_path: Path) -> None:
+    client = _app_with(tmp_path, ui_local_autologin="r")
+    body = client.get("/ui/session").json()
+    assert body == {"read_token": "r"}
+
+
+def test_ui_session_autologin_off_by_default(client: TestClient) -> None:
+    resp = client.get("/ui/session")
+    assert resp.status_code == 404
+    assert resp.json()["error"] == "ui_autologin_disabled"

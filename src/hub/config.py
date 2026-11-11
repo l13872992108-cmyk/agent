@@ -68,6 +68,11 @@ class HubSettings:
     max_unpacked_bytes: int = 32 * 1024 * 1024
     max_entries: int = 500
     allowed_channels: tuple[str, ...] = _DEFAULT_CHANNELS
+    # 仅本机（127.0.0.1/::1）有效的免填 token 开关：
+    #   "" / "0" / "off" → 关（默认）
+    #   "r"              → 只自动给 read token
+    #   "1"/"true"/"rw"  → read + write token
+    ui_local_autologin: str = ""
 
     @classmethod
     def from_env(cls, repo_root: Path | None = None) -> HubSettings:
@@ -93,4 +98,5 @@ class HubSettings:
             max_unpacked_bytes=_int_env("HUB_MAX_UNPACKED_BYTES", 32 * 1024 * 1024),
             max_entries=_int_env("HUB_MAX_ENTRIES", 500),
             allowed_channels=channels,
+            ui_local_autologin=os.getenv("HUB_UI_LOCAL_AUTOLOGIN", "").strip().lower(),
         )

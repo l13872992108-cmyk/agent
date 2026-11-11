@@ -192,6 +192,26 @@ function toast(text, kind = "ok") {
   toast._t = setTimeout(() => el.classList.remove("show"), 4200);
 }
 
+async function tryLocalAutologin() {
+  if (S.read) return false;
+  try {
+    const resp = await fetch("/ui/session", { headers: { "Accept": "application/json" } });
+    if (!resp.ok) return false;
+    const data = await resp.json();
+    if (!data.read_token) return false;
+    S.read = data.read_token;
+    S.write = data.write_token || "";
+    localStorage.setItem("hub.read", S.read);
+    if (S.write) localStorage.setItem("hub.write", S.write);
+    $("readToken").value = S.read;
+    $("writeToken").value = S.write;
+    setAuthState(true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function setAuthState(connected) {
   const pill = $("authState");
   pill.textContent = connected ? "已连接" : "未连接";
@@ -510,8 +530,13 @@ $("focusToken").onclick = () => $("readToken").focus();
 window.addEventListener("hashchange", () => {
   if (consumeHashToken()) { loadTokens(); refreshAll(); }
 });
-loadTokens();
-refreshAll();
+(async () => {
+  loadTokens();
+  if (await tryLocalAutologin()) {
+    toast("本机自动登录：HUB_UI_LOCAL_AUTOLOGIN 已开启，无需填 token", "ok");
+  }
+  await refreshAll();
+})();
 window.HubUI = { state: S, reload: refreshAll, selectSkill, publish, upload, removeEntry, deprecate };
 </script>
 </body>

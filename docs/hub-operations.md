@@ -66,7 +66,22 @@ HUB_PUBLIC_URL=http://127.0.0.1:8100 HUB_READ_TOKEN=... HUB_WRITE_TOKEN=... \
 | 历史 | 指针变更、actor、reason | `GET /api/v1/channels/{ch}/history` |
 | 上传 | tar.gz + semver + changelog → 硬门明细 | `POST /api/v1/skills/.../versions` |
 
-打开方式（推荐一条命令，自动带 token）：
+### 本机免填 token（可选）
+
+在 `var/hub/hub.env` 加一行：
+
+```bash
+HUB_UI_LOCAL_AUTOLOGIN=rw     # 0/空=关；r=只自动给 read；rw 或 1=read+write
+```
+
+重启 Hub 后，本机浏览器打开 `/ui` 会自动登录，右上角状态直接变「已连接」。
+
+- 只对 **127.0.0.1 / ::1** 生效；页面运行时同源取一次 `GET /ui/session`（`Cache-Control: no-store`），token 不写进 HTML、不进访问日志。
+- 语义是「本机浏览器免鉴权使用管理台」。本机进程本来就能读 `var/hub/hub.env`，所以不算实质扩权，但它确实降低了本机防护等级——非本机访问、或反代暴露到 0.0.0.0 时必须保持关闭。
+- 关闭后，已经自动登录过的浏览器 localStorage 里仍有旧 token；清一下站点数据或点「保存 token」前先清空即可。
+- 已存 token 时不会覆盖用户手填的值（自动登录只在没有 token 时触发）。
+
+打开方式（手动或脚本）：
 
 ```bash
 .venv/Scripts/python.exe scripts/open_hub_ui.py
@@ -174,6 +189,7 @@ SKILL_HUB_POLL_INTERVAL=300      # 0 = 只启动时拉一次
 | `HUB_MAX_UNPACKED_BYTES` | 33554432 | 解包后上限 |
 | `HUB_MAX_ENTRIES` | 500 | 条目上限 |
 | `HUB_ALLOWED_CHANNELS` | `stable,staging` | 其它 channel 一律 404 |
+| `HUB_UI_LOCAL_AUTOLOGIN` | 空（关） | 本机免填 token：`r` 只给 read，`rw`/`1` 给 read+write；仅 127.0.0.1/::1 |
 
 runtime 侧：`SKILL_HUB_URL` / `SKILL_HUB_TOKEN` / `SKILL_HUB_CHANNEL` / `SKILL_HUB_POLL_INTERVAL` / `SKILL_HUB_TAKEOVER`。
 
