@@ -256,10 +256,12 @@ def test_ui_page_is_self_contained(client: TestClient) -> None:
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/html")
     body = resp.text
-    assert "Skill Hub 管理台" in body
+    assert "Skill Hub" in body
     for marker in (
         "/api/v1/skills", "/api/v1/channels",
-        "connectBar", "尚未连接（401）",   # 首次打开必须告诉用户要填 token
+        'class="sidebar"', 'data-nav="skills"',  # 左侧导航
+        "overviewNotice", "请填写有效的 read token",  # 首次打开必须告诉用户要填 token
+        "#/settings",  # token 配置入口
         "consumeHashToken", "hashchange",  # #token= 一键打开
     ):
         assert marker in body

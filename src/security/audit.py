@@ -77,18 +77,25 @@ class _RestrictedTimedRotatingFileHandler(logging.handlers.TimedRotatingFileHand
     left the file at a looser mode. On rotation, ``os.rename()`` preserves
     perms — the renamed-to-archive file inherits 0o600 from the live file.
 
-    No Windows fallback: the platform deploys on Linux only.
+    Production deploys on Linux. Windows is also supported for local teaching:
+    ``os.fchmod`` is absent there, so the handler falls back to a best-effort
+    path-based ``os.chmod`` without weakening the Linux file-descriptor path.
     """
 
     def _open(self):  # type: ignore[override]
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
         fd = os.open(self.baseFilename, flags, 0o600)
         try:
-            os.fchmod(fd, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            else:
+                # Windows has no fchmod. chmod is only a best-effort local-dev
+                # tightening there; production Linux still uses the opened fd.
+                os.chmod(self.baseFilename, 0o600)
         except OSError:
-            # Best-effort tightening; if fchmod fails (exotic FS, NFS without
-            # perm support) the O_CREAT mode bit above already set the file
-            # to 0o600 on creation. Don't crash the handler.
+            # Exotic FS / Windows ACL semantics may not support POSIX modes.
+            # The O_CREAT mode already protects Linux creation; never make a
+            # local teaching server fail merely because chmod is unsupported.
             pass
         return os.fdopen(fd, "a", encoding=self.encoding or "utf-8")
 

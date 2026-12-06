@@ -194,6 +194,12 @@ def test_restricted_handler_creates_file_at_0600(tmp_path):
         ))
         handler.flush()
         mode = stat.S_IMODE(os.stat(log_path).st_mode)
+        if os.name == "nt":
+            # Windows ACLs do not expose POSIX owner/group mode bits; the
+            # cross-platform contract is "handler opens and writes". Linux CI
+            # below remains the enforcement point for exact 0600.
+            assert log_path.read_text(encoding="utf-8") == "hello\n"
+            return
         # Owner-only read/write; no group or other access.
         assert mode == 0o600, f"expected 0o600, got 0o{mode:o}"
     finally:
@@ -220,6 +226,30 @@ def test_restricted_handler_tightens_preexisting_file(tmp_path):
         ))
         handler.flush()
         mode = stat.S_IMODE(os.stat(log_path).st_mode)
+        if os.name == "nt":
+            assert "new line" in log_path.read_text(encoding="utf-8")
+            return
         assert mode == 0o600, f"perms not tightened: got 0o{mode:o}"
     finally:
         handler.close()
+
+
+def test_restricted_handler_opens_when_fchmod_is_unavailable(tmp_path, monkeypatch):
+    """Windows lacks os.fchmod; local teaching startup must still work."""
+    import os
+
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    log_path = tmp_path / "windows-review.log"
+    handler = audit._RestrictedTimedRotatingFileHandler(
+        log_path, when="midnight", interval=1, backupCount=1, encoding="utf-8",
+    )
+    try:
+        handler.emit(logging.LogRecord(
+            name="t", level=logging.INFO, pathname="", lineno=0,
+            msg="windows-compatible", args=(), exc_info=None,
+        ))
+        handler.flush()
+    finally:
+        handler.close()
+
+    assert "windows-compatible" in log_path.read_text(encoding="utf-8")

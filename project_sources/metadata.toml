@@ -19,6 +19,15 @@ skills = [
 # YSINSIGHT_KNOWLEDGE_QA_URL/TOKEN). An opt-in to an undeployed server is a no-op.
 mcp_servers = ["online"]
 
+[project.smart-voyage]
+name = "SmartVoyage 旅行规划"
+claude = "claude/conversation.md"
+skills = [
+    "skills/workflow/travel-planner",
+]
+# 天气和景点由 SmartVoyage 业务系统查询后作为附件传入，平台不重复调用外部工具。
+mcp_servers = []
+
 [project.datavibe]
 name = "datavibe"
 claude = "claude/conversation.md"

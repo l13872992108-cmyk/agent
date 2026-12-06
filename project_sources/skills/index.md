@@ -22,6 +22,7 @@
 
 无 upstream 快照的 `workflow/` skill：
 - `conversation-style` — 平台自带最小 CSIP 示例。
+- `travel-planner` — SmartVoyage 业务系统接入示例；三类 gate + Markdown 正式行程交付。
 - `datavibe`（单体版）— 早期单 skill 版 datavibe（`[project.datavibe]` 使用），独立于上面的 7-skill datavibe 套件。
 
 ## CHANGELOG / ADAPTATIONS 规则
@@ -34,6 +35,7 @@
 | skill | 分类 | 说明 |
 |---|---|---|
 | `conversation-style` | CSIP 对话式（有 gate） | 1 gate，最小 CSIP 示例 |
+| `travel-planner` | CSIP 对话式（有 gate） | `provide_info` / `choose` / `confirm` 三类 gate，交付 `travel-plan.md` |
 | `datavibe-research-orchestrator` | CSIP 对话式（有 gate） | 4 gate，datavibe 入口工作流 |
 | `datavibe` | CSIP 对话式（有 gate） | 单体版 |
 | `single-site-positioning-workflow` | CSIP 对话式（有 gate） | 8 个 `provide_info` 门，手动逐 Step |

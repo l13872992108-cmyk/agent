@@ -56,13 +56,16 @@ HUB_PUBLIC_URL=http://127.0.0.1:8100 HUB_READ_TOKEN=... HUB_WRITE_TOKEN=... \
 
 `http://127.0.0.1:8100/ui` 是一个自包含单文件页面（无构建、无 CDN、无外部请求），能力全部打到真实接口：
 
+页面左侧是固定导航（概览 / 技能库 / 通道 / 上传版本 / 变更历史 / 连接设置），桌面端常驻，窄屏可抽屉式展开。
+
 | 区域 | 操作 | 对应接口 |
 |---|---|---|
-| 顶部 | 填 read/write token → 保存（localStorage） | — |
-| Skills | 列表 / 选中 | `GET /api/v1/skills`、`/versions` |
-| 版本 | 看状态、硬门结果、hash；点「设指针」 | `GET .../versions` |
+| 连接设置 | 填 read/write token → 保存并连接（localStorage） | — |
+| 概览 | 技能总数、通道指针、最近变更、项目覆盖 | 下方各 GET 接口 |
+| 技能库 | 搜索 / namespace 筛选；点行打开版本抽屉 | `GET /api/v1/skills`、`/versions` |
+| 版本抽屉 | 看状态、硬门结果、hash；发布 / 弃用 | `GET .../versions`、`POST .../deprecate` |
 | 发布 | 选 channel + semver + projects → 设置指针 | `PUT /api/v1/channels/{ch}/entries/{ns}/{name}` |
-| Channel | 看当前指针；「下线」 | `GET/DELETE /api/v1/channels/...` |
+| 通道 | 切换 stable/staging、看当前指针；「下线」 | `GET/DELETE /api/v1/channels/...` |
 | 历史 | 指针变更、actor、reason | `GET /api/v1/channels/{ch}/history` |
 | 上传 | tar.gz + semver + changelog → 硬门明细 | `POST /api/v1/skills/.../versions` |
 
@@ -78,7 +81,7 @@ HUB_UI_LOCAL_AUTOLOGIN=rw     # 0/空=关；r=只自动给 read；rw 或 1=read+
 
 - 只对 **127.0.0.1 / ::1** 生效；页面运行时同源取一次 `GET /ui/session`（`Cache-Control: no-store`），token 不写进 HTML、不进访问日志。
 - 语义是「本机浏览器免鉴权使用管理台」。本机进程本来就能读 `var/hub/hub.env`，所以不算实质扩权，但它确实降低了本机防护等级——非本机访问、或反代暴露到 0.0.0.0 时必须保持关闭。
-- 关闭后，已经自动登录过的浏览器 localStorage 里仍有旧 token；清一下站点数据或点「保存 token」前先清空即可。
+- 关闭后，已经自动登录过的浏览器 localStorage 里仍有旧 token；清一下站点数据，或在「连接设置」里清除本地令牌即可。
 - 已存 token 时不会覆盖用户手填的值（自动登录只在没有 token 时触发）。
 
 打开方式（手动或脚本）：
@@ -89,8 +92,8 @@ HUB_UI_LOCAL_AUTOLOGIN=rw     # 0/空=关；r=只自动给 read；rw 或 1=read+
 # fragment 不会进入 HTTP 请求或 Hub 访问日志。--print 会打印含 token 的完整链接（慎用）。
 ```
 
-手动打开则需在右上角粘贴 `HUB_READ_TOKEN`（发布再填 `HUB_WRITE_TOKEN`）并点「保存 token」；
-未填时页面显示「未连接」引导条，而不是空白表格。
+手动打开则需在左侧「连接设置」粘贴 `HUB_READ_TOKEN`（发布再填 `HUB_WRITE_TOKEN`）并点「保存并连接」；
+未填时顶部状态、侧栏状态和概览引导条都会提示未连接，而不是空白表格。
 
 要点：
 - 页面本身**不含数据也不含 token**，所以 `GET /ui` 不需要鉴权；401 只可能出现在它发的 API 调用上。

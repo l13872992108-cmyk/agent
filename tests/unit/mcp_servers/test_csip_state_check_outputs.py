@@ -8,7 +8,6 @@ proactive counterpart to the server-side outputs gate.
 from __future__ import annotations
 
 import asyncio
-
 import pytest
 
 import _logging
